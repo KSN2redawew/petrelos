@@ -1,0 +1,23 @@
+[package]
+name = "petrel-wifi"
+description = "Wi-Fi: scanning, WPA2 and an address, with the kernel only"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+aes = "0.9.4"
+cmac = "0.8.0"
+hmac = "0.13.0"
+libc = "0.2.192"
+pbkdf2 = "0.13.0"
+rustix = { version = "1.1", features = ["event", "rand", "termios", "time"] }
+sha1 = "0.11.0"
+sha2 = "0.11.3"
+zeroize = "1.9.2"
+
+[lints]
+workspace = true
