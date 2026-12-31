@@ -34,8 +34,8 @@ pub fn groups(text: &str) -> Result<Vec<(String, String)>> {
                 "{line} is there twice"
             );
             groups.push((name.to_owned(), String::new()));
-        } else if line.starts_with(RENAME) {
-            continue; // see `renames`
+        } else if line.starts_with(RENAME) || line.starts_with(IDLE) {
+            continue; // see `renames` and `idle`
         } else if let Some((_, list)) = groups.last_mut() {
             list.push_str(line);
             list.push('\n');
@@ -51,6 +51,17 @@ pub fn renames(text: &str) -> Result<Vec<Rename>> {
     lines(text)
         .filter_map(|line| line.strip_prefix(RENAME))
         .map(Rename::parse)
+        .collect()
+}
+
+/// Starts a line that names a module whose drivers must not get any device: "@idle MODULE". It is
+/// there only because another module uses its functions.
+const IDLE: &str = "@idle ";
+
+pub fn idle(text: &str) -> BTreeSet<String> {
+    lines(text)
+        .filter_map(|line| line.strip_prefix(IDLE))
+        .map(|module| canonical(module.trim()))
         .collect()
 }
 
@@ -237,9 +248,10 @@ mod tests {
             found,
             expected.map(|(name, list)| (name.to_owned(), list.to_owned()))
         );
-        let with_rename = "[a]\nb\n@rename b old new\n";
-        assert_eq!(groups(with_rename).unwrap()[1].1, "b\n");
-        assert_eq!(renames(with_rename).unwrap().len(), 1);
+        let marked = "[a]\nb\n@rename b old new\n@idle  c-d # why\n";
+        assert_eq!(groups(marked).unwrap()[1].1, "b\n");
+        assert_eq!(renames(marked).unwrap().len(), 1);
+        assert_eq!(idle(marked), BTreeSet::from(["c_d".to_owned()]));
         assert!(groups("[a]\n[a]\n").is_err());
         assert!(groups("[../a]\n").is_err());
     }

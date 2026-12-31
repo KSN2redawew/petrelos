@@ -1113,6 +1113,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "petrel-haptics"
+version = "0.0.1"
+dependencies = [
+ "evdev",
+ "rustix 1.1.7",
+]
+
+[[package]]
 name = "petrel-image"
 version = "0.0.1"
 dependencies = [
@@ -1140,6 +1148,10 @@ name = "petrel-motion"
 version = "0.0.1"
 
 [[package]]
+name = "petrel-power"
+version = "0.0.1"
+
+[[package]]
 name = "petrel-render"
 version = "0.0.1"
 dependencies = [
@@ -1157,6 +1169,10 @@ dependencies = [
  "petrel-motion",
  "petrel-render",
 ]
+
+[[package]]
+name = "petrel-torch"
+version = "0.0.1"
 
 [[package]]
 name = "petrel-ui"

@@ -38,3 +38,18 @@ msm_kgsl
 # forever. Under a name the device tree does not have, it finds no fuse and chooses its frequencies
 # by the chip's product code (docs/decisions.md).
 @rename msm_kgsl speed_bin speed_off
+
+# The vibration motor, after the display: they share modules.
+[haptics]
+qcom-hv-haptics
+# OnePlus's charger, only because the vibration driver calls two of its functions. The charger works
+# with firmware that does not run in PetrelOS, so its drivers get no device.
+@idle oplus_chg_v2
+
+# Voltages, currents and temperatures as the power chips measure them.
+[power]
+qcom-spmi-adc5-gen3
+
+# The camera's light, after the vibration motor: it needs the idle charger too.
+[torch]
+leds-qti-flash

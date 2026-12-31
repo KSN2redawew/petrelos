@@ -108,6 +108,7 @@ fn build(options: &BTreeMap<String, String>) -> Result<()> {
     let module_options = text("modules.options")?;
     let groups = modules::groups(&wanted)?;
     let mut renames = modules::renames(&wanted)?;
+    let mut idle = modules::idle(&wanted);
 
     let mut entries = vec![
         Entry::dir("dev"),
@@ -133,6 +134,10 @@ fn build(options: &BTreeMap<String, String>) -> Result<()> {
             }
             entries.push(Entry::file(&format!("{MODULES}{file}"), 0o644, data));
             load += file;
+            if idle.remove(&module) {
+                // petrel-init keeps devices away from its drivers.
+                load += " idle";
+            }
             load.push('\n');
             done.insert(module);
         }
@@ -145,6 +150,9 @@ fn build(options: &BTreeMap<String, String>) -> Result<()> {
     }
     if let Some(rename) = renames.first() {
         bail!("{} is to be changed, but not in the image", rename.module);
+    }
+    if let Some(module) = idle.first() {
+        bail!("{module} is to be idle, but not in the image");
     }
     entries.push(Entry::file(
         &format!("{MODULES}options"),

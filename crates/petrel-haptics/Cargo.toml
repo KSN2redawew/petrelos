@@ -1,0 +1,16 @@
+[package]
+name = "petrel-haptics"
+description = "Short vibrations through the phone's motor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+evdev = "0.13"
+rustix = { version = "1.1", features = ["event"] }
+
+[lints]
+workspace = true

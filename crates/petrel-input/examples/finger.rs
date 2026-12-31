@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A virtual touch panel (uinput) with one finger drawing circles, for tests without a phone.
 //!
-//!   finger [seconds] [power]
+//!   finger [seconds] [power|up|down]
 //!
-//! With `power` it is a power key instead, pressed after 3 and after 5 seconds.
+//! With `power`, `up` or `down` it is the power key or a volume key instead, pressed after 3 and
+//! after 5 seconds. A desktop reacts to these keys too: use them in a virtual machine.
 
 use std::f32::consts::TAU;
 use std::thread::sleep;
@@ -18,19 +19,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let seconds: u64 = std::env::args()
         .nth(1)
         .map_or(Ok(10), |text| text.parse())?;
-    if std::env::args().nth(2).is_some_and(|word| word == "power") {
+    let code = match std::env::args().nth(2).as_deref() {
+        None => None,
+        Some("power") => Some(KeyCode::KEY_POWER),
+        Some("up") => Some(KeyCode::KEY_VOLUMEUP),
+        Some("down") => Some(KeyCode::KEY_VOLUMEDOWN),
+        Some(other) => return Err(format!("unknown key {other}").into()),
+    };
+    if let Some(code) = code {
         let mut keys = AttributeSet::new();
-        keys.insert(KeyCode::KEY_POWER);
+        keys.insert(code);
         let mut key = VirtualDevice::builder()?
             .name("petrel test key")
             .with_keys(&keys)?
             .build()?;
         for wait in [3, 2] {
             sleep(Duration::from_secs(wait));
-            for value in [1, 0] {
-                key.emit(&[*KeyEvent::new(KeyCode::KEY_POWER, value)])?;
-            }
-            println!("power key pressed");
+            key.emit(&[*KeyEvent::new(code, 1)])?;
+            sleep(Duration::from_millis(100));
+            key.emit(&[*KeyEvent::new(code, 0)])?;
+            println!("{code:?} pressed");
         }
         sleep(Duration::from_secs(seconds.saturating_sub(5)));
         return Ok(());
