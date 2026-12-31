@@ -127,6 +127,7 @@ struct Measuring {
     hand: Hand,
     times: Times,
     until: Instant,
+    rush: bool,
 }
 
 /// What the power key did.
@@ -202,7 +203,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         pictures,
         painter: Painter::new(&gpu, size)?,
         shell,
-        hand: Hand::new(arguments.play),
+        hand: Hand::new(arguments.play.then_some(hand::TOUR)),
         // The phone's touch driver starts only after the screen is on, so this is tried again.
         touch: Touch::open().ok(),
         keys: find_keys(),
@@ -218,7 +219,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         arguments,
     };
     if ui.arguments.measure {
-        ui.measure();
+        ui.measure(false);
     }
     let mut screen = Some(screen);
     let end = loop {
@@ -345,16 +346,19 @@ impl Ui<'_> {
         press
     }
 
-    fn measure(&mut self) {
+    fn measure(&mut self, rush: bool) {
+        let round = if rush { hand::RUSH } else { hand::TOUR };
         let hertz = self.shell.refresh_rate();
         let mut fresh = Shell::new();
         fresh.set_refresh_rate(hertz);
         fresh.set_zone(self.shell.zone());
         self.measuring = Some(Measuring {
             shell: std::mem::replace(&mut self.shell, fresh),
-            hand: std::mem::replace(&mut self.hand, Hand::new(true)),
+            hand: std::mem::replace(&mut self.hand, Hand::new(Some(round))),
             times: std::mem::replace(&mut self.times, Times::new(hertz)),
-            until: Instant::now() + Duration::from_secs_f64(hand::ROUND_TIME * 3.0),
+            until: Instant::now()
+                + Duration::from_secs_f64((30.0 / round.time).floor() * round.time),
+            rush,
         });
     }
 
@@ -371,7 +375,11 @@ impl Ui<'_> {
         } else {
             "Stopped".to_owned()
         };
-        self.shell.set_measurement(&result);
+        if before.rush {
+            self.shell.set_rush(&result);
+        } else {
+            self.shell.set_measurement(&result);
+        }
         self.hand = before.hand;
         self.hand.forget();
         self.times = before.times;
@@ -524,8 +532,8 @@ impl Ui<'_> {
                 for request in self.shell.requests() {
                     match request {
                         _ if self.measuring.is_some() => {}
-                        Request::Measure => {
-                            self.measure();
+                        Request::Measure | Request::Rush => {
+                            self.measure(request == Request::Rush);
                             stale = true;
                             break;
                         }

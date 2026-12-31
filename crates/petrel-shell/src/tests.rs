@@ -436,7 +436,7 @@ fn a_cancelled_touch_is_not_a_tap() {
     assert_eq!(phone.showing(), "home");
 }
 
-const POSES: [&str; 32] = [
+const POSES: [&str; 34] = [
     "lock",
     "asking",
     "unlocking",
@@ -457,6 +457,8 @@ const POSES: [&str; 32] = [
     "calculator",
     "monitor",
     "glide",
+    "test",
+    "touch",
     "flying",
     "settings",
     "display",
@@ -678,6 +680,33 @@ fn a_note_is_only_thrown_away_by_a_finger_that_lifts() {
         phone.rest();
         assert_eq!(phone.shell.stage.text(1) == before, menu);
     }
+}
+
+/// A finger that wipes over all of the glass passes the test for touch, and nothing less does.
+#[test]
+fn the_touch_test_needs_every_corner() {
+    let mut phone = Phone::new("test");
+    let first = (200.0, 180.0);
+    phone.tap(first);
+    phone.rest();
+    let wipe = |phone: &mut Phone, rows: std::ops::Range<u8>| {
+        for row in rows {
+            let y = 74.0 + f32::from(row) * 43.8;
+            phone.swipe((4.0, y), (WIDTH - 4.0, y), 0.15);
+        }
+    };
+    let done = (WIDTH / 2.0, 428.0);
+    wipe(&mut phone, 0..17);
+    phone.tap(done);
+    phone.rest();
+    assert!(!phone.shell.stage.text(8).contains("touch"));
+    phone.tap(first);
+    phone.rest();
+    wipe(&mut phone, 0..18);
+    phone.tap(done);
+    phone.rest();
+    assert!(phone.shell.stage.text(8).contains("touch"));
+    assert_eq!(phone.showing(), "Test");
 }
 
 /// Opens and closes apps as fast as hands can, at any moment of the movement before. Whatever is

@@ -16,6 +16,8 @@ const DIR: &str = "/petrel/modules";
 const IDLE: &str = " idle";
 /// Starts a line that names a device, which must not get any driver.
 const HOLD: &str = "hold ";
+/// Starts a line that names a bus, whose devices must not get a driver by themselves.
+const MANUAL: &str = "manual ";
 
 /// The modules every start needs.
 pub fn load_all() {
@@ -44,7 +46,13 @@ fn load_list(list: &str) -> io::Result<String> {
             .map_err(|error| io::Error::other(format!("{device} cannot be held: {error}")))?;
         log!("{device}: held");
     }
-    for line in list.lines().filter(|line| !line.starts_with(HOLD)) {
+    for bus in list.lines().filter_map(|line| line.strip_prefix(MANUAL)) {
+        manual(&Path::new("/sys/bus").join(bus))
+            .map_err(|error| io::Error::other(format!("bus {bus}: {error}")))?;
+        log!("bus {bus}: drivers only by hand");
+    }
+    let marked = |line: &&str| line.starts_with(HOLD) || line.starts_with(MANUAL);
+    for line in list.lines().filter(|line| !marked(line)) {
         let (file, idle) = match line.strip_suffix(IDLE) {
             Some(file) => (file, true),
             None => (line, false),
@@ -84,6 +92,23 @@ fn load(file: &str, parameters: &str) -> io::Result<()> {
         Err(rustix::io::Errno::EXIST) => Ok(()),
         result => Ok(result?),
     }
+}
+
+/// Stops a bus from matching drivers with devices, for good. It must not have done so already.
+fn manual(bus: &Path) -> io::Result<()> {
+    let switch = bus.join("drivers_autoprobe");
+    File::options().write(true).open(&switch)?.write_all(b"0")?;
+    if fs::read_to_string(&switch)?.trim() != "0" {
+        return Err(io::Error::other("the kernel did not take it"));
+    }
+    for device in fs::read_dir(bus.join("devices"))? {
+        let device = device?;
+        if device.path().join("driver").exists() {
+            let name = device.file_name();
+            return Err(io::Error::other(format!("{} has a driver", name.display())));
+        }
+    }
+    Ok(())
 }
 
 /// Keeps every driver away from a device, now and later: it only fits a driver of a name that none
@@ -228,6 +253,21 @@ mod tests {
         paused.end().unwrap();
         assert_eq!((state("platform"), state("i2c")), ("1".into(), "1".into()));
         fs::remove_dir_all(&buses).unwrap();
+    }
+
+    #[test]
+    fn stops_a_bus_or_says_so() {
+        let bus = std::env::temp_dir().join(format!("petrel-manual-{}", std::process::id()));
+        let channel = bus.join("devices/channel");
+        fs::create_dir_all(&channel).unwrap();
+        assert!(manual(&bus).is_err());
+        let switch = bus.join("drivers_autoprobe");
+        fs::write(&switch, "1").unwrap();
+        manual(&bus).unwrap();
+        assert_eq!(fs::read_to_string(&switch).unwrap(), "0");
+        fs::create_dir(channel.join("driver")).unwrap();
+        assert!(manual(&bus).is_err());
+        fs::remove_dir_all(&bus).unwrap();
     }
 
     #[test]

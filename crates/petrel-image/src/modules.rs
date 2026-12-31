@@ -34,11 +34,11 @@ pub fn groups(text: &str) -> Result<Vec<(String, String)>> {
                 "{line} is there twice"
             );
             groups.push((name.to_owned(), String::new()));
-        } else if [RENAME, IDLE, HOLD]
+        } else if [RENAME, IDLE, HOLD, MANUAL]
             .iter()
             .any(|mark| line.starts_with(mark))
         {
-            continue; // see `renames`, `idle` and `holds`
+            continue; // see `renames`, `idle` and `marked`
         } else if let Some((_, list)) = groups.last_mut() {
             list.push_str(line);
             list.push('\n');
@@ -72,17 +72,19 @@ pub fn idle(text: &str) -> BTreeSet<String> {
 /// be made sure, nothing of its group is loaded.
 const HOLD: &str = "@hold ";
 
-/// The devices to hold for one group.
-pub fn holds(text: &str, group: &str) -> Vec<String> {
+/// Starts a line that names a bus: "@manual BUS". Its devices get no driver by themselves from then on,
+/// only when a program chooses one. This too must work before anything of the group is loaded.
+const MANUAL: &str = "@manual ";
+
+/// What petrel-init does before it loads one group: lines of "hold DEVICE" and "manual BUS".
+pub fn marked(text: &str, group: &str) -> Vec<String> {
     let mut current = "";
     let mut found = Vec::new();
     for line in lines(text) {
         if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
             current = name;
-        } else if let Some(device) = line.strip_prefix(HOLD)
-            && current == group
-        {
-            found.push(device.trim().to_owned());
+        } else if current == group && [HOLD, MANUAL].iter().any(|mark| line.starts_with(mark)) {
+            found.push(line[1..].to_owned());
         }
     }
     found
@@ -342,9 +344,9 @@ mod tests {
 
     #[test]
     fn devices_are_held_for_their_group() {
-        let list = "[a]\nb\n[c]\n@hold 1000.modem # why\n@hold soc:x\nd\n";
-        assert_eq!(holds(list, "c"), ["1000.modem", "soc:x"]);
-        assert!(holds(list, "a").is_empty());
+        let list = "[a]\nb\n[c]\n@hold 1000.modem # why\n@manual rpmsg\nd\n";
+        assert_eq!(marked(list, "c"), ["hold 1000.modem", "manual rpmsg"]);
+        assert!(marked(list, "a").is_empty());
         assert_eq!(groups(list).unwrap()[2].1, "d\n");
     }
 }

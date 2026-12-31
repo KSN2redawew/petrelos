@@ -6,8 +6,9 @@
 //!
 //!   modules GROUP             load a group of drivers
 //!   program NAME ARGUMENTS    keep a program from /petrel/system running
+//!   extra GROUP               load drivers that no program needs, once the programs run
 //!
-//! A step that fails ends it: programs may rely on every step before them.
+//! A step that fails ends it: programs may rely on every step before them. Only an extra may fail.
 
 use std::fs;
 use std::io::{self, BufRead, BufReader};
@@ -68,6 +69,7 @@ pub fn given_up() -> bool {
 enum Step<'a> {
     Modules(&'a str),
     Program(&'a str, Vec<&'a str>),
+    Extra(&'a str),
 }
 
 fn parse(text: &str) -> io::Result<Vec<Step<'_>>> {
@@ -79,6 +81,7 @@ fn parse(text: &str) -> io::Result<Vec<Step<'_>>> {
         .filter(|words| !words.is_empty())
         .map(|words| match words[..] {
             ["modules", group] => Ok(Step::Modules(group)),
+            ["extra", group] => Ok(Step::Extra(group)),
             ["program", name, ref arguments @ ..] if !name.contains('/') => {
                 Ok(Step::Program(name, arguments.to_vec()))
             }
@@ -104,6 +107,7 @@ fn steps(text: &str) -> io::Result<()> {
     let steps = parse(text)?;
     move_files(Path::new(SYSTEM), Path::new(PLACE))?;
     fs::write("/sys/module/firmware_class/parameters/path", PLACE)?;
+    let mut extras = Vec::new();
     for step in steps {
         match step {
             Step::Modules(group) => {
@@ -112,6 +116,7 @@ fn steps(text: &str) -> io::Result<()> {
                     log!("{}", gpu::limit()?);
                 }
             }
+            Step::Extra(group) => extras.push(group.to_owned()),
             Step::Program(name, arguments) => state().programs.push(Program {
                 name: name.to_owned(),
                 arguments: arguments.into_iter().map(str::to_owned).collect(),
@@ -129,7 +134,19 @@ fn steps(text: &str) -> io::Result<()> {
             thread::sleep(Duration::from_millis(50));
         }
     });
-    keeper.map(drop)
+    keeper?;
+    let extras = move || {
+        for group in extras {
+            if let Err(error) = modules::load_group(&group) {
+                log!("extra {group}: {error}");
+            }
+        }
+    };
+    // Without them the phone still works.
+    if let Err(error) = thread::Builder::new().name("extras".into()).spawn(extras) {
+        log!("extras: {error}");
+    }
+    Ok(())
 }
 
 /// Both places are in memory, so each file is only there twice for a moment.

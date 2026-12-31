@@ -43,6 +43,8 @@ pub enum Request {
     PowerOff,
     /// Measure how smoothly everything moves.
     Measure,
+    /// The same, while apps open and close as fast as hands can.
+    Rush,
 }
 
 /// What the battery's own gauge says.
@@ -138,6 +140,7 @@ pub(crate) struct System {
     /// Whether smoothness can be measured, and what came out the last time.
     pub can_measure: bool,
     pub measurement: String,
+    pub rush: String,
     pub torch: bool,
     pub passcode: Option<String>,
     pub timer: Timer,
@@ -179,6 +182,7 @@ impl System {
             can_light: false,
             can_measure: false,
             measurement: String::new(),
+            rush: String::new(),
             torch: false,
             passcode: None,
             timer: Timer::Off,

@@ -141,9 +141,9 @@ fn build(options: &BTreeMap<String, String>) -> Result<()> {
     let mut done = BTreeSet::new();
     for (group, chosen) in &groups {
         let mut load = String::new();
-        for device in modules::holds(&wanted, group) {
+        for line in modules::marked(&wanted, group) {
             // petrel-init does this before it loads anything of the group.
-            writeln!(load, "hold {device}")?;
+            writeln!(load, "{line}")?;
         }
         for module in available.select(chosen, &deny)? {
             if done.contains(&module) {

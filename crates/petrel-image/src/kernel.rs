@@ -6,6 +6,8 @@
 //! its place: write it, clear the rest, update the size. The size field stays where it was, so in an
 //! image that was edited before, zeroes separate the two.
 
+use std::io::Write;
+
 use anyhow::{Context, Result, ensure};
 
 const ZSTD_MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
@@ -75,9 +77,21 @@ pub fn unpack_layer(image: &[u8], layer: Layer) -> Result<Vec<u8>> {
     )?)
 }
 
+/// Takes about half a minute, and the largest window that the kernel accepts: 128 MiB.
+fn pack_tightly(archive: &[u8]) -> Result<Vec<u8>> {
+    let mut encoder = zstd::stream::Encoder::new(Vec::new(), 22)?;
+    encoder.window_log(27)?;
+    encoder.long_distance_matching(true)?;
+    encoder.write_all(archive)?;
+    Ok(encoder.finish()?)
+}
+
 pub fn replace_layer(image: &mut [u8], layer: Layer, archive: &[u8]) -> Result<usize> {
     // Level 19 keeps the window at 8 MiB, well under what the kernel's decompressor accepts.
-    let packed = zstd::stream::encode_all(archive, 19)?;
+    let mut packed = zstd::stream::encode_all(archive, 19)?;
+    if packed.len() > layer.room() {
+        packed = pack_tightly(archive)?;
+    }
     ensure!(
         packed.len() <= layer.room(),
         "the new initramfs is {} bytes compressed, and the kernel has room for {}",

@@ -3,3 +3,5 @@ modules display
 modules gpu
 modules touch
 program petrel-ui driver=/run/dev/libvulkan_freedreno.so
+extra haptics
+extra torch

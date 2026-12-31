@@ -3,6 +3,7 @@
 
 mod calculator;
 mod calendar;
+mod check;
 mod clock;
 mod draw;
 mod glide;
@@ -47,7 +48,7 @@ const fn info(name: &'static str, icon: Icon, color: u32) -> Info {
 }
 
 /// In the order in which they are on the home screen at first: four in the dock, then the rest.
-pub(crate) const APPS: [Info; 8] = [
+pub(crate) const APPS: [Info; 9] = [
     info("Clock", icons::CLOCK, 0x1B5263),
     info("Notes", icons::NOTES, 0xB08429),
     info("Draw", icons::DRAW, 0xB9654B),
@@ -56,6 +57,7 @@ pub(crate) const APPS: [Info; 8] = [
     info("Calculator", icons::CALCULATOR, 0x47506B),
     info("Monitor", icons::MONITOR, 0x3B7350),
     info("Glide", icons::BIRD, 0x2C7F86),
+    info("Test", icons::PULSE, 0x6A5A8C),
 ];
 pub(crate) const CLOCK: usize = 0;
 
@@ -69,5 +71,6 @@ pub(crate) fn all() -> Vec<Box<dyn App>> {
         Box::new(calculator::Calculator::default()),
         Box::new(monitor::Monitor::new()),
         Box::new(glide::Glide::new()),
+        Box::new(check::Check::new()),
     ]
 }

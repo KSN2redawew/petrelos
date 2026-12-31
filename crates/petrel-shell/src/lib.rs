@@ -199,6 +199,11 @@ impl Shell {
         result.clone_into(&mut self.system.measurement);
     }
 
+    /// How `Request::Rush` went.
+    pub fn set_rush(&mut self, result: &str) {
+        result.clone_into(&mut self.system.rush);
+    }
+
     pub fn torch(&self) -> bool {
         self.system.torch
     }

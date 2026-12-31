@@ -302,6 +302,8 @@ impl Stage {
             window.place.jump(0.0);
             window.y.jump(0.0);
             window.gone = false;
+            window.leaves = false;
+            window.aside.jump(0.0);
         }
     }
 
@@ -1380,6 +1382,7 @@ impl Stage {
             "calculator" | "opening" => Some(5),
             "monitor" => Some(6),
             "glide" | "flying" => Some(7),
+            "test" | "touch" => Some(8),
             _ => None,
         };
         let (mut lock, mut pull) = (1.0, 0.0);
@@ -1417,6 +1420,8 @@ impl Stage {
             window.place.jump(0.0);
             window.y.jump(0.0);
             window.gone = false;
+            window.leaves = false;
+            window.aside.jump(0.0);
         }
         self.row.clear();
         if let Some(i) = app {

@@ -12,7 +12,7 @@ use petrel_shell::{Charge, Health, Shell, WIDTH};
 use crate::vulkan::{Context, host_buffer};
 
 const SIZE: (u32, u32) = (1440, 3168);
-const STATES: [&str; 32] = [
+const STATES: [&str; 34] = [
     "lock",
     "asking",
     "unlocking",
@@ -33,6 +33,8 @@ const STATES: [&str; 32] = [
     "calculator",
     "monitor",
     "glide",
+    "test",
+    "touch",
     "flying",
     "settings",
     "display",
