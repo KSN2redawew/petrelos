@@ -99,16 +99,18 @@ enum End {
 }
 
 struct Ui<'a> {
+    // These three are dropped in this order, also after an error: the light goes off first, and the
+    // painter waits for the GPU before the pictures go.
+    hardware: Hardware,
+    painter: Painter<'a>,
+    pictures: Vec<SharedImage>,
     arguments: Arguments,
     gpu: &'a Gpu,
-    pictures: Vec<SharedImage>,
-    painter: Painter<'a>,
     shell: Shell,
     hand: Hand,
     touch: Option<Touch>,
     keys: Option<Keys>,
     phone: Phone,
-    hardware: Hardware,
     torch: bool,
     times: Times,
     began: Instant,
@@ -142,6 +144,9 @@ const LONG: Duration = Duration::from_millis(500);
 
 /// The screen goes off after this time, even if the picture is still sinking.
 const SINK: Duration = Duration::from_millis(500);
+
+/// How often in a minute the screen may fail before this program gives up.
+const RETRIES: usize = 3;
 
 /// Signs of life for PID 1, if it is PetrelOS's. It restarts the phone sooner without them.
 fn tell_alive() {
@@ -222,15 +227,32 @@ fn main() -> Result<(), Box<dyn Error>> {
         ui.measure(false);
     }
     let mut screen = Some(screen);
+    let mut failures: Vec<Instant> = Vec::new();
     let end = loop {
-        let now = match screen.take() {
-            Some(screen) => screen,
-            None => Screen::open_for_images(ui.arguments.which, ui.shell.refresh_rate())?,
+        let result = match screen.take() {
+            Some(screen) => Ok(screen),
+            None => Screen::open_for_images(ui.arguments.which, ui.shell.refresh_rate()),
         };
-        println!("screen on");
-        let end = ui.awake(now)?;
+        let result = result.map_err(Into::into).and_then(|screen| {
+            println!("screen on");
+            ui.awake(screen)
+        });
         // The screen is off now.
         ui.phone.set_fast(false);
+        let end = match result {
+            Ok(end) => end,
+            // Starting this program again would lose everything that is open in it.
+            Err(error) => {
+                failures.retain(|at| at.elapsed() < Duration::from_secs(60));
+                failures.push(Instant::now());
+                if failures.len() > RETRIES {
+                    return Err(error);
+                }
+                println!("the screen failed, trying again: {error}");
+                std::thread::sleep(Duration::from_millis(200));
+                continue;
+            }
+        };
         match end {
             End::Asleep => {
                 println!("screen off");
@@ -249,10 +271,16 @@ fn main() -> Result<(), Box<dyn Error>> {
     if let Some(rest) = ui.times.rest() {
         println!("at rest for {:.1} s", rest.as_secs_f64());
     }
-    // First the painter goes, which waits for the GPU, then the pictures.
-    drop(ui.painter);
-    drop(ui.hardware); // the light goes off
-    drop(ui.pictures);
+    // The light goes off, the painter waits for the GPU, and then the pictures can go.
+    let Ui {
+        hardware,
+        painter,
+        pictures,
+        ..
+    } = ui;
+    drop(hardware);
+    drop(painter);
+    drop(pictures);
     match end {
         // Nothing is mounted from storage, so there is nothing to write first.
         End::Restart => reboot(RebootCommand::Restart)?,
@@ -273,6 +301,9 @@ impl Ui<'_> {
 
     /// Waits for the power key while the screen is off. False if the program shall end.
     fn asleep(&mut self) -> Result<bool, Box<dyn Error>> {
+        // Opened anew when it wakes: if the kernel ever dropped the event of a finger that lifted, that
+        // finger would stay down here and hold the whole interface.
+        self.touch = None;
         loop {
             if self.over() {
                 return Ok(false);
@@ -386,13 +417,24 @@ impl Ui<'_> {
         self.stale = true;
     }
 
+    /// The user's own shell, which waits elsewhere while smoothness is measured.
+    fn own_shell(&mut self) -> &mut Shell {
+        match &mut self.measuring {
+            Some(measuring) => &mut measuring.shell,
+            None => &mut self.shell,
+        }
+    }
+
     fn tell_time(&mut self) -> bool {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |time| time.as_secs() as i64);
         let wall = (now > EARLIEST).then_some(now);
-        self.shell
-            .set_time(self.began.elapsed().as_secs_f64(), wall)
+        let time = self.began.elapsed().as_secs_f64();
+        if let Some(measuring) = &mut self.measuring {
+            measuring.shell.set_time(time, wall); // a timer goes on in there
+        }
+        self.shell.set_time(time, wall)
     }
 
     /// Draws and answers until the screen shall go off.
@@ -424,6 +466,8 @@ impl Ui<'_> {
         let (mut asked, mut measured): (Option<Instant>, Option<Instant>) = (None, None);
         let mut brightness = self.shell.brightness();
         let mut sinks: Option<Instant> = None;
+        // It sinks because nobody touched it, not because of the key.
+        let mut tired = false;
         self.phone.set_fast(true);
         loop {
             let now = Instant::now();
@@ -437,18 +481,20 @@ impl Ui<'_> {
                 if self.keys.is_none() {
                     self.keys = find_keys();
                 }
-                for found in self.hardware.found() {
+                let found: Vec<_> = self.hardware.found().collect();
+                for found in found {
                     match found {
-                        Found::Motor => self.shell.set_can_vibrate(),
-                        Found::Light => self.shell.set_can_light(),
+                        Found::Motor => self.own_shell().set_can_vibrate(),
+                        Found::Light => self.own_shell().set_can_light(),
                         Found::Lit(on) => {
                             self.torch = on;
-                            stale |= self.shell.set_torch(on);
+                            stale |= self.own_shell().set_torch(on);
                         }
                     }
                 }
                 let limit = self.shell.timeout().map(Duration::from_secs);
                 if !self.arguments.play && limit.is_some_and(|limit| touched.elapsed() > limit) {
+                    tired |= sinks.is_none();
                     sinks.get_or_insert(now);
                 }
                 if let Some(text) = self.times.second() {
@@ -474,12 +520,7 @@ impl Ui<'_> {
                 stale |= self.shell.set_health(health);
             }
             if let Some(charge) = self.phone.charge() {
-                // While smoothness is measured, the user's own shell waits elsewhere.
-                let shell = match &mut self.measuring {
-                    Some(measuring) => &mut measuring.shell,
-                    None => &mut self.shell,
-                };
-                stale |= shell.set_charge(charge);
+                stale |= self.own_shell().set_charge(charge);
             }
             if self.shell.rings() {
                 touched = now; // it stays on until somebody stops it
@@ -488,7 +529,11 @@ impl Ui<'_> {
             if let Some(measuring) = &self.measuring {
                 let touches = |panel: &Touch| panel.fingers().next().is_some();
                 let touched_now = self.touch.as_ref().is_some_and(touches);
-                if press.take().is_some() || touched_now || now >= measuring.until {
+                if press.take().is_some()
+                    || touched_now
+                    || now >= measuring.until
+                    || measuring.shell.rings()
+                {
                     self.stop_measuring();
                 }
                 touched = now;
@@ -500,7 +545,7 @@ impl Ui<'_> {
                     touched = now;
                     stale = true;
                 }
-                Some(Press::Short) => sinks = Some(now),
+                Some(Press::Short) => (sinks, tired) = (Some(now), false),
                 Some(Press::Long) => {
                     self.shell.show_power_menu();
                     touched = now;
@@ -518,6 +563,10 @@ impl Ui<'_> {
             stale |= std::mem::take(&mut self.stale);
             if self.fingers_changed() {
                 touched = now;
+                if std::mem::take(&mut tired) && sinks.take().is_some() {
+                    self.shell.rise();
+                    stale = true;
+                }
                 if !fast {
                     fast = true;
                     self.phone.set_fast(true);
