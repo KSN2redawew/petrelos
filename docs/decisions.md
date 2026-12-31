@@ -2,6 +2,22 @@
 
 Newest first. Each entry says what was decided, why, and what it rests on.
 
+## 2026-12-31: Pictures go from the GPU to the display without a copy
+
+`petrel-gpu` draws into three dma-bufs, and `petrel-display` shows them. The GPU's driver allocates them, because Turnip can export its memory but the display's cannot be drawn to by every GPU. The display waits for the GPU by itself, with a fence, so the CPU can sleep.
+
+**On the phone the fence needs Qualcomm's property.** Atomic KMS has `IN_FENCE_FD` for this. `msm_drm` of test-102 has that property too, but its function for reading fences (`msm_dma_resv_get_excl`) always returns nothing, so it would show unfinished pictures without any error. Its own property, `input_fence`, works according to the source. `petrel-display` prefers it where it exists. Not tested on the phone yet; the demo's `wait` option lets the CPU wait instead.
+
+**Compressed pictures (UBWC)** are used only if both drivers list the same layout. The phone's display takes them with red as the first byte (`XB24`, `AB24`), not in the order that the screen's plain pictures have (`XR24`).
+
+## 2026-12-31: Programs that use the GPU are linked dynamically
+
+Turnip is loaded at run time, and a static musl program cannot do that. `tools/package-gpu.sh` links such programs with the musl that comes with Turnip. All other programs stay static. Rust's unwinder is linked in, so `libgcc_s` is not needed.
+
+There is no Vulkan loader on the phone: `petrel-gpu` opens the driver file itself, through the interface that the loader uses.
+
+Shaders are checked in as SPIR-V next to their sources, with checksums, so building needs no shader compiler. `tools/shaders.sh` makes them.
+
 ## 2026-12-31: The GPU driver, and what it asks of the secure world and the fuses
 
 **Proposed. The maintainer has to agree before the first test.** Checked in the driver's source (OnePlus's for this phone) and in test-102's binary. Nothing here ran on a phone.
@@ -21,7 +37,7 @@ The driver calls the secure world by itself, as it does in Android:
 
 Memory is handed to protected owners (`hyp_assign`) only for protected content, which PetrelOS does not ask for. No call writes a fuse. The GPU stays off, and no firmware is read, until a program opens `/dev/kgsl-3d0`.
 
-**The fuse.** The driver reads its speed grade from a fuse (`speed_bin`), like the display driver. Here the stand-in for the fuse driver is not enough: the driver takes "not there yet" for an answer that may change, gives up, and is never tried again with success. There would be no `/dev/kgsl-3d0`, and no other harm.
+**The fuse.** The driver reads its speed grade from a fuse (`speed_bin`), like the display driver. Here the stand-in for the fuse driver is not enough: the kernel's answer is "not there yet", and the driver then puts its start off, again and again. There would be no `/dev/kgsl-3d0`, and no other harm.
 
 So `petrel-image` changes the name that the module asks for (`@rename` in `boot/modules-phone.txt`, three bytes). The device tree has no fuse of that name, and the driver has an answer for that: speed grade 0. No fuse is read. The changed module loses its signature. This kernel is built to load unsigned modules.
 
