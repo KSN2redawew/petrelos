@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Fingers on the touch panel, and the power key, through the kernel's evdev interface.
+//! Fingers on the touch panel, the power key and the volume keys, through the kernel's evdev interface.
 
 mod keys;
 
-pub use keys::PowerKey;
+pub use keys::{Key, KeyEvent, Keys, PowerKey};
 
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd};
