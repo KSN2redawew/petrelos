@@ -76,10 +76,25 @@ impl DenyList {
     }
 
     pub fn denies(&self, module: &str) -> bool {
-        self.0.iter().any(|rule| match rule.strip_suffix('*') {
-            Some(prefix) => module.starts_with(prefix),
-            None => module == rule,
-        })
+        self.0.iter().any(|rule| matches(rule, module))
+    }
+
+    /// A misspelt rule protects nothing, so each must fit a module that exists.
+    pub fn check(&self, available: &Available) -> Result<()> {
+        for rule in &self.0 {
+            ensure!(
+                available.files.keys().any(|module| matches(rule, module)),
+                "the deny list has {rule}, but there is no such module"
+            );
+        }
+        Ok(())
+    }
+}
+
+fn matches(rule: &str, module: &str) -> bool {
+    match rule.strip_suffix('*') {
+        Some(prefix) => module.starts_with(prefix),
+        None => module == rule,
     }
 }
 
@@ -263,5 +278,13 @@ mod tests {
         let error = available().select("disk", &deny).unwrap_err();
         assert!(error.to_string().contains("needed by disk"), "{error}");
         assert!(DenyList::parse("# nothing\n").is_err());
+    }
+
+    #[test]
+    fn refuses_a_misspelt_rule() {
+        let check = |rules| DenyList::parse(rules).unwrap().check(&available());
+        assert!(check("ufs-qcom\nphy*").is_ok());
+        let error = check("ufs-qcom\nqcom_ufs").unwrap_err();
+        assert!(error.to_string().contains("qcom_ufs"), "{error}");
     }
 }

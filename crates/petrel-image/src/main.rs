@@ -134,6 +134,7 @@ fn build(options: &BTreeMap<String, String>) -> Result<()> {
         let steps = read(required(options, "start")?)?;
         entries.push(Entry::file("petrel/start", 0o644, steps));
     }
+    deny.check(&available)?;
     let mut done = BTreeSet::new();
     for (group, wanted) in &groups {
         let mut load = String::new();
