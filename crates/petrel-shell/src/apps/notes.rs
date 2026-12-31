@@ -536,7 +536,7 @@ mod tests {
     #[test]
     fn the_longest_date_leaves_room_for_the_button() {
         let (mut scene, mut text) = (petrel_render::Scene::default(), petrel_render::Text::new());
-        let p = &mut Painter::over(&mut scene, &mut text, (1440, 3168), 3.6);
+        let p = &mut Painter::new(&mut scene, &mut text, (1440, 3168), 3.6, true);
         for month in 0..12 {
             let day = time::day((30 + month * 30) * 86_400);
             let wide = p.width(&day, 38.0, crate::HEAVY);

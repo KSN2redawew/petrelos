@@ -15,7 +15,7 @@ use crate::folder::Folder;
 use crate::vulkan::{Context, host_buffer};
 
 const SIZE: (u32, u32) = (1440, 3168);
-const STATES: [&str; 57] = [
+const STATES: [&str; 58] = [
     "lock",
     "asking",
     "unlocking",
@@ -63,6 +63,7 @@ const STATES: [&str; 57] = [
     "files-text",
     "files-edit",
     "files-picture",
+    "files-picture-covered",
     "files-details",
     "files-system",
     "files-names",
@@ -104,7 +105,7 @@ fn way(state: &str) -> Vec<Tap> {
         "files-documents" => vec![DOCUMENTS],
         "files-text" => vec![DOCUMENTS, row(INSIDE, 3)],
         "files-edit" => vec![DOCUMENTS, row(INSIDE, 3), (WIDTH - 62.0, HEIGHT - 86.0, 3)],
-        "files-picture" => vec![row(HOME, 2), row(208.0, 0)],
+        "files-picture" | "files-picture-covered" => vec![row(HOME, 2), row(208.0, 0)],
         "files-details" => vec![row(HOME, 1), row(208.0, 0)],
         "files-system" => vec![(200.0, 510.0, 3)],
         "files-names" => vec![(200.0, 510.0, 3), row(INSIDE, 0)],
@@ -340,11 +341,26 @@ pub fn save(folder: &Path, states: &[String]) -> Result<(), Box<dyn Error>> {
                 time = frames(&mut shell, &mut scene, 120);
             }
             // Reading a picture takes a moment, and a photo takes several frames to arrive.
-            if matches!(named, "files-picture" | "draw-saved") {
+            if named.starts_with("files-picture") || named == "draw-saved" {
                 std::thread::sleep(Duration::from_millis(800));
+                time = frames(&mut shell, &mut scene, 120);
+            }
+            if named == "files-picture-covered" {
+                // Something in front of it that blurs it, also while it arrives.
+                shell.touch(0, Phase::Down, 300.0, 12.0, time);
+                for step in 1..=20 {
+                    time = frames(&mut shell, &mut scene, 1);
+                    let y = 12.0 + 20.0 * step as f32;
+                    shell.touch(0, Phase::Move, 300.0, y, time);
+                }
+                shell.touch(0, Phase::Up, 300.0, 412.0, time);
                 frames(&mut shell, &mut scene, 120);
             }
-            for _ in 0..if named == "files-picture" { 8 } else { 0 } {
+            for _ in 0..if named.starts_with("files-picture") {
+                8
+            } else {
+                0
+            } {
                 let commands = context.begin(0)?;
                 renderer.record(commands, 0, &scene, &mut text, &target);
                 device.end_command_buffer(commands)?;

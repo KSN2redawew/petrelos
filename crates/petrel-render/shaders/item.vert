@@ -11,7 +11,16 @@ void main() {
     Item item = items[index];
     int kind = int(item.look.y) & 7;
     mask = (int(item.look.y) >> 3) - 1;
-    float room = kind == GLYPH ? 0.0 : kind == SHADOW ? item.more.x * 2.0 : 1.5;
+    if (kind == VEIL || kind == PICTURE && item.more.w < 0.5) {
+        // Ten vertices around the hole, from the edge of the screen to the edge of the hole and back.
+        int turn = (gl_VertexIndex >> 1) & 3;
+        vec2 to = vec2(turn == 1 || turn == 2, turn >= 2);
+        at = (gl_VertexIndex & 1) == 0 ? to * screen.size : mix(screen.hole.xy, screen.hole.zw, to);
+        mask = -1;
+        gl_Position = vec4(at / screen.size * 2.0 - 1.0, 0.0, 1.0);
+        return;
+    }
+    float room = kind == GLYPH ? 0.0 : kind == SHADOW ? item.more.x * 2.0 : 1.5 * screen.pixel;
     vec2 low = max(item.rect.xy - room, item.clip.xy);
     vec2 high = min(item.rect.xy + item.rect.zw + room, item.clip.zw);
     if (mask >= 0) {

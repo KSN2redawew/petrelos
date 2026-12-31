@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::filing::Disk;
+use petrel_render::{Behind, Planner};
 
 const FRAME: f64 = 1.0 / 120.0;
 pub(crate) const BOTTOM: f32 = HEIGHT - 8.0;
@@ -1069,7 +1070,7 @@ fn strange_names_stay_in_their_places() {
     }
     let mut text = Text::new();
     let mut scene = Scene::default();
-    let mut p = Painter::world(&mut scene, &mut text, (1440, 3168), 1440.0 / WIDTH);
+    let mut p = Painter::new(&mut scene, &mut text, (1440, 3168), 1440.0 / WIDTH, true);
     for name in ["網".repeat(32), "W".repeat(32)] {
         let short = wifi::fit(&mut p, &name, 17.0, MEDIUM, 276.0);
         assert!(short.ends_with('…') && p.width(&short, 17.0, MEDIUM) <= 276.0);
@@ -1234,7 +1235,7 @@ fn an_empty_note_goes_away_with_its_card() {
 #[test]
 fn a_long_timer_stays_in_its_sign() {
     let (mut scene, mut text) = (Scene::default(), Text::new());
-    let mut p = Painter::world(&mut scene, &mut text, (1440, 3168), 1440.0 / WIDTH);
+    let mut p = Painter::new(&mut scene, &mut text, (1440, 3168), 1440.0 / WIDTH, true);
     let short = stage::pill_for(&mut p, "59:59");
     let long = stage::pill_for(&mut p, "11:59:59");
     assert_eq!((short.w, long.center().0), (84.0, WIDTH / 2.0));
@@ -1274,4 +1275,159 @@ fn a_swipe_that_locks_at_once_does_not_move_the_calendar() {
     phone.shell.touch(0, Phase::Move, 280.0, 400.0, phone.now);
     lock_and_unlock(&mut phone);
     assert_eq!(phone.scene.len(), month);
+}
+
+/// How far out of focus things are, and how much is done for that.
+impl Phone {
+    fn blur(&self) -> (f32, f32) {
+        let at = |behind| self.scene.strength(behind);
+        (at(Behind::Apps), at(Behind::Front))
+    }
+
+    fn blur_passes(&self) -> usize {
+        Planner::default().plan(&self.scene).blur_passes()
+    }
+}
+
+#[test]
+fn nothing_at_rest_is_blurred_unless_something_is_in_front() {
+    let open = ["controls", "recents", "asking", "power", "alert", "beside"];
+    for pose in POSES {
+        if pose.starts_with("controls") || open.contains(&pose) || pose == "flying" {
+            continue;
+        }
+        let mut phone = Phone::new(pose);
+        if ["unlocking", "opening", "pulling"].contains(&pose) {
+            assert!(phone.blur_passes() > 0, "{pose}");
+            continue;
+        }
+        phone.rest();
+        assert_eq!(phone.blur_passes(), 0, "{pose}");
+    }
+    // And it goes away again after everything that brings it.
+    let mut phone = Phone::new("lock");
+    phone.swipe((200.0, 700.0), (200.0, 500.0), 0.1);
+    phone.rest();
+    assert_eq!(phone.blur_passes(), 0);
+    phone.open(3);
+    phone.rest();
+    assert_eq!(phone.blur_passes(), 0);
+    phone.close();
+    phone.rest();
+    assert_eq!(phone.blur_passes(), 0);
+    phone.swipe((300.0, 20.0), (300.0, 330.0), 0.25);
+    phone.rest();
+    assert!(phone.blur_passes() > 0);
+    phone.swipe((200.0, 840.0), (200.0, 600.0), 0.1);
+    phone.rest();
+    assert_eq!(phone.blur_passes(), 0);
+}
+
+/// Drags a finger up and down along `x` between two heights, and returns the strengths on the way.
+fn wander(phone: &mut Phone, x: f32, (from, to): (f32, f32)) -> Vec<(f32, f32)> {
+    phone.shell.touch(0, Phase::Down, x, from, phone.now);
+    let mut all = Vec::new();
+    for i in 0..=720 {
+        // Slowly and fast, and back before it arrives.
+        let t = i as f32 / 720.0;
+        let y = lerp(from, to, (t * t * 22.0).sin().abs() * 0.9);
+        phone.shell.touch(0, Phase::Move, x, y, phone.now);
+        phone.frame();
+        all.push(phone.blur());
+    }
+    phone.shell.touch(0, Phase::Cancel, x, from, phone.now);
+    for _ in 0..120 {
+        phone.frame();
+        all.push(phone.blur());
+    }
+    all
+}
+
+#[test]
+fn blur_follows_a_finger_without_jumps() {
+    let ways: [(&str, f32, (f32, f32)); 5] = [
+        ("home", 300.0, (20.0, 440.0)),
+        ("settings", 300.0, (20.0, 440.0)),
+        ("lock", 200.0, (760.0, 330.0)),
+        ("settings", 200.0, (BOTTOM, 620.0)),
+        ("home", 200.0, (BOTTOM, BOTTOM - 30.0)),
+    ];
+    for (pose, x, way) in ways {
+        let mut phone = Phone::new("home");
+        // Something for the cards.
+        phone.open(3);
+        phone.rest();
+        phone.close();
+        phone.rest();
+        match pose {
+            "lock" => phone.shell.lock(),
+            "settings" => phone.open(3),
+            _ => {}
+        }
+        phone.rest();
+        let all = wander(&mut phone, x, way);
+        let most = all.iter().map(|s| s.0.max(s.1)).fold(0.0, f32::max);
+        assert!(most > 0.8, "{pose} {way:?}: only {most}");
+        for (i, pair) in all.windows(2).enumerate() {
+            let (a, b) = (pair[0], pair[1]);
+            // Behind an app that fills the screen there is nothing to blur.
+            let hidden = a.0 == 0.0 || b.0 == 0.0;
+            let apps = if hidden && pose == "settings" {
+                0.0
+            } else {
+                (a.0 - b.0).abs()
+            };
+            let front = (a.1 - b.1).abs();
+            // The finger's own speed is at most 27 points a frame here.
+            assert!(
+                apps < 0.75 && front < 0.75,
+                "{pose} at {i}: {a:?}, then {b:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_blur_belongs_to_where_the_finger_is() {
+    let mut phone = Phone::new("home");
+    let at = |phone: &mut Phone, y: f32| {
+        phone.shell.touch(0, Phase::Move, 300.0, y, phone.now);
+        phone.frame();
+        phone.blur().1
+    };
+    phone.shell.touch(0, Phase::Down, 300.0, 20.0, phone.now);
+    let way: Vec<f32> = (0..20).map(|i| 30.0 + i as f32 * 20.0).collect();
+    let down: Vec<f32> = way.iter().map(|&y| at(&mut phone, y)).collect();
+    let up: Vec<f32> = way.iter().rev().map(|&y| at(&mut phone, y)).collect();
+    assert!(down.windows(2).all(|pair| pair[0] < pair[1]), "{down:?}");
+    assert!(down.iter().eq(up.iter().rev()), "{down:?}, back {up:?}");
+}
+
+#[test]
+fn without_blur_it_only_gets_darker() {
+    let mut phone = Phone::new("home");
+    phone.open(3);
+    phone.rest();
+    phone.tap((200.0, 178.0)); // Display
+    phone.rest();
+    phone.tap((200.0, 495.0)); // Blur
+    assert!(!phone.shell.system.blur);
+    phone.shell.touch(0, Phase::Down, 300.0, 20.0, phone.now);
+    for step in 0..30 {
+        let y = 20.0 + step as f32 * 12.0;
+        phone.shell.touch(0, Phase::Move, 300.0, y, phone.now);
+        phone.frame();
+        assert_eq!((phone.blur_passes(), phone.blur()), (0, (0.0, 0.0)));
+    }
+    phone.shell.touch(0, Phase::Up, 300.0, 368.0, phone.now);
+    phone.rest();
+    assert_eq!(phone.showing(), "controls");
+    for pose in POSES {
+        let phone = Phone::new(&format!("plain-{pose}"));
+        assert_eq!(phone.blur_passes(), 0, "{pose}");
+    }
+    // It is back at once, too.
+    phone.shell.system.blur = true;
+    phone.frame();
+    assert!(phone.blur_passes() > 0);
 }

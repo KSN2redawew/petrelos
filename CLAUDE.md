@@ -27,10 +27,10 @@ cargo build --release -p petrel-init --target aarch64-unknown-linux-musl --featu
 - `crates/petrel-init`: PID 1. The `dev` feature adds the USB development channel. `start.rs` runs what the image brings.
 - `crates/petrel-image`: puts PetrelOS into a prebuilt kernel `Image` and packs a boot image.
 - `crates/petrel-motion`: springs, finger speed and soft edges. No clock, no drawing.
-- `crates/petrel-render`: draws with Vulkan. After changing a shader, run `tools/shaders.sh` and commit the `.spv` files.
+- `crates/petrel-render`: draws with Vulkan. After changing a shader, run `tools/shaders.sh` and commit the `.spv` files. `plan.rs` decides what is blurred and what is kept, and needs no GPU.
 - `crates/petrel-shell`: lock screen, home, recent apps, controls and all apps. `stage.rs` has the gestures, `ui.rs` the toolkit, `apps/` one file for each app.
 - `crates/petrel-files`: does what the shell asks for with files, on threads of its own. Only `/home` can be changed, and the kernel checks that (`disk.rs`).
-- `crates/petrel-window`: the shell in a PC window. `cargo run --release -p petrel-window`, or `-- shot <dir>` for pictures at the phone's resolution.
+- `crates/petrel-window`: the shell in a PC window. `cargo run --release -p petrel-window`, or `-- shot <dir> [state]..` for pictures at the phone's resolution, also of a movement on its way (`opening@0.3`).
 - `crates/petrel-display`: the screen, through KMS. Shows memory drawn by the CPU, or the GPU's pictures.
 - `crates/petrel-gpu`: opens Vulkan, and shares pictures and fences with the display.
 - `crates/petrel-ui`: the shell on the phone's screen, with touch, keys, motor and light. `play` moves it by itself and measures.

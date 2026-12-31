@@ -2,18 +2,20 @@
 //! The Vulkan side. All memory is set up once. A frame only writes its items and records commands.
 
 use std::mem::size_of;
+use std::ops::Range;
 use std::slice;
 
 use ash::{Device, Instance, prelude::VkResult, vk};
 
 use crate::paper::{Land, Paper};
-use crate::scene::{FUSED, Item, KINDS, OF_PHOTO, PICTURE, PLATE, Photo, Scene};
+use crate::plan::{HALF, Planner, QUARTER};
+use crate::scene::{Item, PLATE, Photo, Scene};
 use crate::text::{ATLAS, TALL, Text};
 
 /// How many frames can be in progress at once.
 pub const SLOTS: usize = 2;
 const MOST_ITEMS: usize = 16384;
-/// Levels of blur, each half the size of the one before.
+/// Levels of blur, each half the size of the one before. The first is sharp.
 const LEVELS: u32 = 7;
 /// How many rows of a photo go to the GPU in one frame, so that no frame takes long.
 const STRIP: u32 = 256;
@@ -50,6 +52,7 @@ struct Buffer {
 }
 
 struct Picture {
+    size: vk::Extent2D,
     image: vk::Image,
     memory: vk::DeviceMemory,
     all: vk::ImageView,
@@ -61,10 +64,8 @@ struct Slot {
     atlas: Buffer,
     /// Some rows of a photo.
     strip: Buffer,
-    /// What the lower and the upper layer read.
-    sets: [vk::DescriptorSet; 2],
-    /// The same with the photo in place of what is behind.
-    photo: vk::DescriptorSet,
+    /// What is read by the items up to the front veil, from there on, and by the photo.
+    sets: [vk::DescriptorSet; 3],
 }
 
 #[repr(C)]
@@ -72,6 +73,10 @@ struct Slot {
 struct Screen {
     size: [f32; 2],
     density: f32,
+    pixel: f32,
+    hole: [f32; 4],
+    first: f32,
+    zoom: f32,
 }
 
 pub struct Renderer {
@@ -81,12 +86,18 @@ pub struct Renderer {
     slots: Vec<Slot>,
     atlas: Picture,
     wallpaper: Picture,
-    world: Picture,
+    /// What is behind a veil, drawn small. It begins at half of the size, so its levels are one less.
+    small: Picture,
+    /// What each veil shows.
+    softs: [Picture; 2],
     /// The last photo, which one it is, and how many of its rows are there.
     plate: Picture,
     photo: (u64, u32),
-    /// Reads one level of the wallpaper or the world, to make the next.
+    planner: Planner,
+    /// Reads one level of the wallpaper or the small picture, to make the next.
     shrink_sets: [Vec<vk::DescriptorSet>; 2],
+    /// Reads all levels of the small picture.
+    soften_set: vk::DescriptorSet,
     pool: vk::DescriptorPool,
     samplers: vk::Sampler,
     item_set: vk::DescriptorSetLayout,
@@ -96,6 +107,7 @@ pub struct Renderer {
     items_out: vk::Pipeline,
     items_deep: vk::Pipeline,
     shrink: vk::Pipeline,
+    soften: vk::Pipeline,
     paint_wallpaper: vk::Pipeline,
     clock: vk::QueryPool,
     clock_period: f32,
@@ -128,7 +140,13 @@ impl Renderer {
             let levels = LEVELS.min(32 - width.min(height).leading_zeros());
             let drawn = vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::SAMPLED;
             let wallpaper = make.picture(size, levels, DEEP, drawn)?;
-            let world = make.picture(size, levels, DEEP, drawn)?;
+            let shrunk = |level: u32| vk::Extent2D {
+                width: (width >> level).max(1),
+                height: (height >> level).max(1),
+            };
+            let small = make.picture(shrunk(HALF), (levels - 1).max(1), DEEP, drawn)?;
+            let soft = || make.picture(shrunk(QUARTER), 1, DEEP, drawn);
+            let softs = [soft()?, soft()?];
             let square = vk::Extent2D {
                 width: ATLAS,
                 height: TALL,
@@ -141,7 +159,6 @@ impl Renderer {
                 height: PLATE,
             };
             let plate = make.picture(square, 1, vk::Format::R8G8B8A8_UNORM, copied)?;
-
             let samplers = device.create_sampler(
                 &vk::SamplerCreateInfo::default()
                     .mag_filter(vk::Filter::LINEAR)
@@ -168,6 +185,7 @@ impl Renderer {
                     binding(0, storage, both),
                     binding(1, sampled, fragment),
                     binding(2, sampled, fragment),
+                    binding(3, sampled, fragment),
                 ]),
                 None,
             )?;
@@ -199,22 +217,32 @@ impl Renderer {
             let item_frag = make.shader(include_bytes!("../shaders/item.frag.spv"))?;
             let full_vert = make.shader(include_bytes!("../shaders/full.vert.spv"))?;
             let shrink_frag = make.shader(include_bytes!("../shaders/shrink.frag.spv"))?;
+            let soften_frag = make.shader(include_bytes!("../shaders/soften.frag.spv"))?;
             let paper_frag = make.shader(include_bytes!("../shaders/wallpaper.frag.spv"))?;
             let strip = vk::PrimitiveTopology::TRIANGLE_STRIP;
             let list = vk::PrimitiveTopology::TRIANGLE_LIST;
             let items_out = make.pipeline(item_layout, item_vert, item_frag, format, strip)?;
             let items_deep = make.pipeline(item_layout, item_vert, item_frag, DEEP, strip)?;
             let shrink = make.pipeline(full_layout, full_vert, shrink_frag, DEEP, list)?;
+            let soften = make.pipeline(full_layout, full_vert, soften_frag, DEEP, list)?;
             let paint_wallpaper = make.pipeline(full_layout, full_vert, paper_frag, DEEP, list)?;
-            for shader in [item_vert, item_frag, full_vert, shrink_frag, paper_frag] {
+            for shader in [
+                item_vert,
+                item_frag,
+                full_vert,
+                shrink_frag,
+                soften_frag,
+                paper_frag,
+            ] {
                 device.destroy_shader_module(shader, None);
             }
 
-            let shrinks = 2 * (levels - 1);
-            let per_layer = 3 * SLOTS as u32; // two layers, and the photo
+            let pictures = [&wallpaper, &small];
+            let shrinks: u32 = pictures.map(|p| p.levels.len() as u32 - 1).iter().sum();
+            let per_layer = 3 * SLOTS as u32;
             let pool = device.create_descriptor_pool(
                 &vk::DescriptorPoolCreateInfo::default()
-                    .max_sets(per_layer + shrinks)
+                    .max_sets(per_layer + shrinks + 1)
                     .pool_sizes(&[
                         vk::DescriptorPoolSize {
                             ty: storage,
@@ -222,7 +250,7 @@ impl Renderer {
                         },
                         vk::DescriptorPoolSize {
                             ty: sampled,
-                            descriptor_count: per_layer * 2 + shrinks,
+                            descriptor_count: per_layer * 3 + shrinks + 1,
                         },
                     ]),
                 None,
@@ -256,10 +284,14 @@ impl Renderer {
                     make.buffer((ATLAS * TALL) as u64, vk::BufferUsageFlags::TRANSFER_SRC)?;
                 let row = (PLATE * 4) as u64;
                 let strip = make.buffer(row * STRIP as u64, vk::BufferUsageFlags::TRANSFER_SRC)?;
-                let sets = [set(item_set)?, set(item_set)?];
-                let photo = set(item_set)?;
-                let all = [(sets[0], &wallpaper), (sets[1], &world), (photo, &plate)];
-                for (set, behind) in all {
+                let sets = [set(item_set)?, set(item_set)?, set(item_set)?];
+                // The photo is read from where everything else finds what is behind it.
+                let read = [
+                    (&wallpaper, &softs[0]),
+                    (&small, &softs[1]),
+                    (&plate, &softs[0]),
+                ];
+                for (set, (behind, soft)) in sets.into_iter().zip(read) {
                     let info = vk::DescriptorBufferInfo {
                         buffer: items.buffer,
                         offset: 0,
@@ -273,23 +305,25 @@ impl Renderer {
                     device.update_descriptor_sets(&[write], &[]);
                     show(set, 1, atlas.all);
                     show(set, 2, behind.all);
+                    show(set, 3, soft.all);
                 }
                 slots.push(Slot {
                     items,
                     atlas: upload,
                     strip,
                     sets,
-                    photo,
                 });
             }
             let mut shrink_sets = [Vec::new(), Vec::new()];
-            for (sets, picture) in shrink_sets.iter_mut().zip([&wallpaper, &world]) {
-                for view in &picture.levels[..levels as usize - 1] {
+            for (sets, picture) in shrink_sets.iter_mut().zip(pictures) {
+                for view in &picture.levels[..picture.levels.len() - 1] {
                     let set = set(shrink_set)?;
                     show(set, 0, *view);
                     sets.push(set);
                 }
             }
+            let soften_set = set(shrink_set)?;
+            show(soften_set, 0, small.all);
             let clock = device.create_query_pool(
                 &vk::QueryPoolCreateInfo::default()
                     .query_type(vk::QueryType::TIMESTAMP)
@@ -303,10 +337,13 @@ impl Renderer {
                 slots,
                 atlas,
                 wallpaper,
-                world,
+                small,
+                softs,
                 plate,
                 photo: (0, 0),
+                planner: Planner::default(),
                 shrink_sets,
+                soften_set,
                 pool,
                 samplers,
                 item_set,
@@ -316,6 +353,7 @@ impl Renderer {
                 items_out,
                 items_deep,
                 shrink,
+                soften,
                 paint_wallpaper,
                 clock,
                 clock_period: limits.timestamp_period,
@@ -339,27 +377,12 @@ impl Renderer {
         let device = self.device.clone();
         let read = L::SHADER_READ_ONLY_OPTIMAL;
         let draw = L::COLOR_ATTACHMENT_OPTIMAL;
-        let lower = scene.world.len().min(MOST_ITEMS);
-        let upper = scene.over.len().min(MOST_ITEMS - lower);
+        let count = scene.items.len().min(MOST_ITEMS);
         // SAFETY: the caller promises that this slot is idle, so nothing reads its buffers. The writes
-        // stay within them, because the counts are limited above.
+        // stay within them, because the count is limited above.
         unsafe {
             let items = self.slots[slot].items.map.cast::<Item>();
-            items.copy_from_nonoverlapping(scene.world.as_ptr(), lower);
-            items
-                .add(lower)
-                .copy_from_nonoverlapping(scene.over.as_ptr(), upper);
-            // Shapes that flow together name their members by position in the whole list, and what is
-            // cut to a shape names that.
-            for i in lower..lower + upper {
-                let item = &mut *items.add(i);
-                if item.look[1] % KINDS == FUSED {
-                    item.more[0] += lower as f32;
-                }
-                if item.look[1] >= KINDS {
-                    item.look[1] += KINDS * lower as f32;
-                }
-            }
+            items.copy_from_nonoverlapping(scene.items.as_ptr(), count);
 
             let first_query = 2 * slot as u32;
             device.cmd_reset_query_pool(commands, self.clock, first_query, 2);
@@ -425,6 +448,9 @@ impl Renderer {
             if let Some(photo) = &scene.photo {
                 self.send(commands, slot, photo);
             }
+            let whole = self.whole_photo();
+            let most = self.small.levels.len() as u32;
+            let plan = self.planner.plan_up_to(scene, whole, most);
 
             let paper = scene
                 .paper
@@ -447,36 +473,71 @@ impl Renderer {
                     );
                     device.cmd_draw(commands, 3, 1, 0, 0);
                 });
-                self.blur(commands, 0);
+                self.turn(commands, self.wallpaper.image, 0, 1, draw, read);
+                self.shrink(commands, 0, 0..self.wallpaper.levels.len() - 1);
             }
             if !self.started {
                 self.started = true;
-                // The upper layer's inputs must have a valid layout even in a frame that skips it.
-                let levels = self.world.levels.len() as u32;
-                self.turn(commands, self.world.image, 0, levels, L::UNDEFINED, read);
+                // What the shaders could read must have a valid layout, also in frames without blur.
+                for picture in [&self.small, &self.softs[0], &self.softs[1]] {
+                    let levels = picture.levels.len() as u32;
+                    self.turn(commands, picture.image, 0, levels, L::UNDEFINED, read);
+                }
             }
 
-            if upper > 0 {
-                self.turn(commands, self.world.image, 0, 1, L::UNDEFINED, draw);
-                self.pass(commands, self.world.levels[0], self.size, || {
-                    self.layer(commands, self.items_deep, slot, 0, &scene.world[..lower], 0)
-                });
-                self.blur(commands, 1);
+            let sets = self.slots[slot].sets;
+            for (which, soft) in plan.softs.iter().enumerate() {
+                let Some(soft) = soft else {
+                    continue;
+                };
+                if let Some((range, level)) = &soft.draw {
+                    let at = (level - HALF).min(most - 1);
+                    let size = self.small.sized(at);
+                    let range = range.start..range.end.min(count);
+                    // The blur beside an app must not know that the app hides a part.
+                    let hole = scene.hole.filter(|_| which == 1);
+                    self.turn(commands, self.small.image, at, 1, L::UNDEFINED, draw);
+                    self.pass(commands, self.small.levels[at as usize], size, || {
+                        self.items(
+                            commands,
+                            self.items_deep,
+                            sets,
+                            (scene, range, hole),
+                            *level,
+                        )
+                    });
+                    self.turn(commands, self.small.image, at, 1, draw, read);
+                }
+                let (from, to) = soft.shrink;
+                self.shrink(commands, 1, (from - HALF) as usize..(to - HALF) as usize);
+                if let Some(level) = soft.mix {
+                    let picture = &self.softs[which];
+                    self.turn(commands, picture.image, 0, 1, L::UNDEFINED, draw);
+                    self.pass(commands, picture.all, picture.size, || {
+                        let level = level - HALF as f32;
+                        device.cmd_push_constants(
+                            commands,
+                            self.full_layout,
+                            vk::ShaderStageFlags::FRAGMENT,
+                            0,
+                            bytemuck::bytes_of(&level),
+                        );
+                        self.full(commands, self.soften, self.soften_set);
+                    });
+                    self.turn(commands, picture.image, 0, 1, draw, read);
+                }
             }
+
             self.turn(commands, target.image, 0, 1, L::UNDEFINED, draw);
             self.pass(commands, target.view, self.size, || {
-                if upper > 0 {
-                    self.layer(
-                        commands,
-                        self.items_out,
-                        slot,
-                        1,
-                        &scene.over[..upper],
-                        lower,
-                    );
-                } else {
-                    self.layer(commands, self.items_out, slot, 0, &scene.world[..lower], 0);
-                }
+                let range = plan.first..count;
+                self.items(
+                    commands,
+                    self.items_out,
+                    sets,
+                    (scene, range, scene.hole),
+                    0,
+                )
             });
             self.turn(commands, target.image, 0, 1, draw, target.layout);
             device.cmd_write_timestamp2(
@@ -569,33 +630,6 @@ impl Renderer {
         }
     }
 
-    /// Draws a layer, the lower (0) or the upper one (1). `first` is the place of its items in the list
-    /// of both.
-    fn layer(
-        &self,
-        commands: vk::CommandBuffer,
-        pipeline: vk::Pipeline,
-        slot: usize,
-        which: usize,
-        items: &[Item],
-        first: usize,
-    ) {
-        let slot = &self.slots[slot];
-        let mut from = 0;
-        for (i, item) in items.iter().enumerate() {
-            // The photo is read from where everything else finds what is behind it.
-            if item.look[1] % KINDS == PICTURE && item.more[3] == OF_PHOTO {
-                self.items(commands, pipeline, slot.sets[which], first + from, i - from);
-                if self.photo.1 == u32::MAX {
-                    self.items(commands, pipeline, slot.photo, first + i, 1);
-                }
-                from = i + 1;
-            }
-        }
-        let rest = items.len() - from;
-        self.items(commands, pipeline, slot.sets[which], first + from, rest);
-    }
-
     /// Copies the next rows of a photo to the GPU, if some are missing.
     ///
     /// # Safety
@@ -661,78 +695,108 @@ impl Renderer {
         self.photo.1 = if whole { u32::MAX } else { top + rows };
     }
 
+    /// Which photo is there with all of its rows.
+    fn whole_photo(&self) -> Option<u64> {
+        (self.photo.1 == u32::MAX).then_some(self.photo.0)
+    }
+
+    /// Draws some of the items, but not the wallpaper and the first veil where the hole is.
     fn items(
         &self,
         commands: vk::CommandBuffer,
         pipeline: vk::Pipeline,
-        set: vk::DescriptorSet,
-        first: usize,
-        count: usize,
+        sets: [vk::DescriptorSet; 3],
+        (scene, range, hole): (&Scene, Range<usize>, Option<[f32; 4]>),
+        level: u32,
     ) {
-        if count == 0 {
-            return;
-        }
-        let screen = Screen {
-            size: [self.size.width as f32, self.size.height as f32],
-            density: self.density,
-        };
+        let (w, h) = (self.size.width as f32, self.size.height as f32);
+        let zoom = scene.ground.map_or(1.0, |i| scene.items[i].more[0]);
+        let none = [w / 2.0, h / 2.0, w / 2.0, h / 2.0];
         let graphics = vk::PipelineBindPoint::GRAPHICS;
         let stages = vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT;
+        // SAFETY: called within a pass, with a pipeline and sets of the same layout.
+        unsafe {
+            self.device.cmd_bind_pipeline(commands, graphics, pipeline);
+            let mut bound = None;
+            for run in scene.runs(range) {
+                if run.photo && self.whole_photo().is_none() {
+                    continue;
+                }
+                let set = if run.photo { 2 } else { usize::from(run.front) };
+                if bound != Some((set, run.front)) {
+                    bound = Some((set, run.front));
+                    let screen = Screen {
+                        size: [w, h],
+                        density: self.density,
+                        pixel: (1_u32 << level) as f32,
+                        hole: hole.filter(|_| !run.front).unwrap_or(none),
+                        first: if run.front { HALF as f32 } else { 0.0 },
+                        zoom: if run.front { 1.0 } else { zoom },
+                    };
+                    self.device.cmd_bind_descriptor_sets(
+                        commands,
+                        graphics,
+                        self.item_layout,
+                        0,
+                        &[sets[set]],
+                        &[],
+                    );
+                    self.device.cmd_push_constants(
+                        commands,
+                        self.item_layout,
+                        stages,
+                        0,
+                        bytemuck::bytes_of(&screen),
+                    );
+                }
+                let vertices = if run.ring { 10 } else { 4 };
+                let (first, count) = (run.items.start as u32, run.items.len() as u32);
+                self.device.cmd_draw(commands, vertices, count, 0, first);
+            }
+        }
+    }
+
+    /// Fills a whole target with what a shader makes of one picture.
+    fn full(&self, commands: vk::CommandBuffer, pipeline: vk::Pipeline, set: vk::DescriptorSet) {
+        let graphics = vk::PipelineBindPoint::GRAPHICS;
         // SAFETY: called within a pass, with a pipeline and a set of the same layout.
         unsafe {
             self.device.cmd_bind_pipeline(commands, graphics, pipeline);
             self.device.cmd_bind_descriptor_sets(
                 commands,
                 graphics,
-                self.item_layout,
+                self.full_layout,
                 0,
                 &[set],
                 &[],
             );
-            self.device.cmd_push_constants(
-                commands,
-                self.item_layout,
-                stages,
-                0,
-                bytemuck::bytes_of(&screen),
-            );
-            self.device
-                .cmd_draw(commands, 4, count as u32, 0, first as u32);
+            self.device.cmd_draw(commands, 3, 1, 0, 0);
         }
     }
 
-    /// Makes the smaller levels of the wallpaper (0) or the world (1), and leaves all of them readable.
-    fn blur(&self, commands: vk::CommandBuffer, which: usize) {
+    /// Makes smaller levels of the wallpaper (0) or the small picture (1), each from the one before.
+    fn shrink(&self, commands: vk::CommandBuffer, which: usize, from: Range<usize>) {
         use vk::ImageLayout as L;
-        let picture = [&self.wallpaper, &self.world][which];
-        let read = L::SHADER_READ_ONLY_OPTIMAL;
-        let draw = L::COLOR_ATTACHMENT_OPTIMAL;
-        self.turn(commands, picture.image, 0, 1, draw, read);
-        for (i, set) in self.shrink_sets[which].iter().enumerate() {
-            let level = i as u32 + 1;
-            let size = vk::Extent2D {
-                width: (self.size.width >> level).max(1),
-                height: (self.size.height >> level).max(1),
-            };
+        let picture = [&self.wallpaper, &self.small][which];
+        for (i, set) in self.shrink_sets[which][from.clone()].iter().enumerate() {
+            let level = (from.start + i + 1) as u32;
+            let (read, draw) = (L::SHADER_READ_ONLY_OPTIMAL, L::COLOR_ATTACHMENT_OPTIMAL);
             self.turn(commands, picture.image, level, 1, L::UNDEFINED, draw);
-            self.pass(commands, picture.levels[level as usize], size, || {
-                let graphics = vk::PipelineBindPoint::GRAPHICS;
-                // SAFETY: called within a pass, with a pipeline and a set of the same layout.
-                unsafe {
-                    self.device
-                        .cmd_bind_pipeline(commands, graphics, self.shrink);
-                    self.device.cmd_bind_descriptor_sets(
-                        commands,
-                        graphics,
-                        self.full_layout,
-                        0,
-                        &[*set],
-                        &[],
-                    );
-                    self.device.cmd_draw(commands, 3, 1, 0, 0);
-                }
+            let view = picture.levels[level as usize];
+            self.pass(commands, view, picture.sized(level), || {
+                self.full(commands, self.shrink, *set)
             });
             self.turn(commands, picture.image, level, 1, draw, read);
+        }
+    }
+}
+
+impl Picture {
+    /// How large a level is.
+    fn sized(&self, level: u32) -> vk::Extent2D {
+        vk::Extent2D {
+            width: (self.size.width >> level).max(1),
+            height: (self.size.height >> level).max(1),
         }
     }
 }
@@ -749,7 +813,15 @@ impl std::ops::Drop for Renderer {
                     device.free_memory(buffer.memory, None);
                 }
             }
-            for picture in [&self.atlas, &self.wallpaper, &self.world, &self.plate] {
+            let [soft, other] = &self.softs;
+            for picture in [
+                &self.atlas,
+                &self.wallpaper,
+                &self.small,
+                soft,
+                other,
+                &self.plate,
+            ] {
                 for view in picture.levels.iter().chain([&picture.all]) {
                     device.destroy_image_view(*view, None);
                 }
@@ -760,6 +832,7 @@ impl std::ops::Drop for Renderer {
                 self.items_out,
                 self.items_deep,
                 self.shrink,
+                self.soften,
                 self.paint_wallpaper,
             ] {
                 device.destroy_pipeline(pipeline, None);
@@ -868,6 +941,7 @@ impl Maker<'_> {
                 self.device.create_image_view(&info, None)
             };
             Ok(Picture {
+                size,
                 image,
                 memory,
                 all: view(0, levels)?,

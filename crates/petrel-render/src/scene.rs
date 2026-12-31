@@ -85,8 +85,12 @@ pub(crate) const FUSED: f32 = 3.0;
 pub(crate) const SHADOW: f32 = 4.0;
 pub(crate) const MEMBER: f32 = 5.0;
 pub(crate) const LINE: f32 = 6.0;
+pub(crate) const VEIL: f32 = 7.0;
 /// The place of the mask, plus one, is added to the kind as a multiple of this.
 pub(crate) const KINDS: f32 = 8.0;
+
+/// The blur level of glass that is as soft as the veil it is on. As in item.glsl.
+pub(crate) const OF_VEIL: f32 = 100.0;
 
 /// Where the light on a shape is.
 #[derive(Clone, Copy, Debug)]
@@ -106,13 +110,23 @@ pub enum Light {
     },
 }
 
+/// What a shape lets through of the things behind it, always blurred.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Glass {
+    /// Nothing: it is plain paint.
+    None,
+    /// Blurred this far. Each step doubles it, and a whole number needs half the work.
+    Own(f32),
+    /// As soft as the veil that the shape is on. That is the cheapest.
+    OfVeil,
+}
+
 /// How a shape looks.
 #[derive(Clone, Copy, Debug)]
 pub struct Look {
     pub radius: f32,
     pub fill: Color,
-    /// How far what is behind the shape is blurred. Each step doubles it. `None` for plain paint.
-    pub glass: Option<f32>,
+    pub glass: Glass,
     pub light: Light,
 }
 
@@ -121,14 +135,14 @@ impl Look {
         Self {
             radius,
             fill,
-            glass: None,
+            glass: Glass::None,
             light: Light::None,
         }
     }
 
-    pub fn glass(tint: Color, radius: f32, blur: f32) -> Self {
+    pub fn glass(tint: Color, radius: f32, glass: Glass) -> Self {
         Self {
-            glass: Some(blur),
+            glass,
             ..Self::paint(tint, radius)
         }
     }
@@ -177,11 +191,48 @@ pub(crate) const PLATE: u32 = 2048;
 /// In the last number of a picture's item: it shows the photo.
 pub(crate) const OF_PHOTO: f32 = 2.0;
 
-/// Two layers. When `over` has anything in it, `world` is drawn first and can be blurred behind it.
+/// The two places where a veil can hang. Each blurs everything that was drawn before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Behind {
+    /// Between the home screen and the apps.
+    Apps,
+    /// Between all of that and the controls.
+    Front,
+}
+
+/// A blur over the whole screen that comes and goes without a jump.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Veil {
+    /// 0 is sharp. Up to 1 a slightly soft picture comes in over the sharp one, and from there on each
+    /// step blurs twice as far.
+    pub strength: f32,
+    /// Lies over all of it.
+    pub tint: Color,
+}
+
+/// Where a veil hangs, and what is asked of it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Hung {
+    /// Everything before this item is behind it. If the veil can be seen, this is the veil itself.
+    pub at: usize,
+    pub seen: bool,
+    pub strength: f32,
+    /// Some glass shows the same as the veil.
+    pub shared: bool,
+    /// The lowest and the highest level that glass in front of it wants for itself.
+    pub own: Option<(f32, f32)>,
+}
+
+/// All things from back to front, with up to two veils between them.
 #[derive(Clone, Default)]
 pub struct Scene {
-    pub(crate) world: Vec<Item>,
-    pub(crate) over: Vec<Item>,
+    pub(crate) items: Vec<Item>,
+    pub(crate) veils: [Option<Hung>; 2],
+    /// Where the wallpaper is in the list.
+    pub(crate) ground: Option<usize>,
+    /// Left, top, right and bottom of what an app covers. The wallpaper and the veil on it are not
+    /// drawn there.
+    pub(crate) hole: Option<[f32; 4]>,
     pub(crate) paper: Option<Paper>,
     pub(crate) photo: Option<Arc<Photo>>,
 }
@@ -199,16 +250,23 @@ impl Scene {
     }
 
     pub fn clear(&mut self) {
-        self.world.clear();
-        self.over.clear();
+        self.items.clear();
+        self.veils = [None; 2];
+        self.ground = None;
+        self.hole = None;
     }
 
     /// How many things there are to draw.
     pub fn len(&self) -> usize {
-        self.world.len() + self.over.len()
+        self.items.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.world.is_empty() && self.over.is_empty()
+        self.items.is_empty()
+    }
+
+    /// How strong a veil is, or 0 where none hangs.
+    pub fn strength(&self, behind: Behind) -> f32 {
+        self.veils[behind as usize].map_or(0.0, |veil| veil.strength)
     }
 }

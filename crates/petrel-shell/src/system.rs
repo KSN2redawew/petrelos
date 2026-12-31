@@ -222,6 +222,8 @@ pub(crate) struct System {
     /// Shows where the fingers are.
     pub touches: bool,
     pub hertz: u32,
+    /// Whether what is behind something goes out of focus. Otherwise it only gets darker.
+    pub blur: bool,
     /// The screen goes off when nobody touched it for this many seconds.
     pub timeout: u64,
     /// Local time, in minutes from UTC.
@@ -291,6 +293,7 @@ impl System {
             slow: false,
             touches: false,
             hertz: 120,
+            blur: true,
             timeout: 60,
             zone: 0,
             long_hours: true,

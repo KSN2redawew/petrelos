@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #extension GL_GOOGLE_include_directive : require
 #include "item.glsl"
+#include "blur.glsl"
 layout(set = 0, binding = 1) uniform sampler2D atlas;
 layout(set = 0, binding = 2) uniform sampler2D behind; // each level is blurred twice as far
+layout(set = 0, binding = 3) uniform sampler2D soft;   // what the veil shows
 layout(location = 0) flat in int index;
 layout(location = 1) in vec2 at;
 layout(location = 2) flat in int mask;
@@ -28,24 +30,10 @@ float fuse(float a, float b, float reach) {
     return min(a, b) - h * h * h * reach / 6.0;
 }
 
-vec3 cubic(vec2 uv, float level) {
-    vec2 size = vec2(textureSize(behind, int(level)));
-    vec2 p = uv * size - 0.5, f = fract(p);
-    p -= f;
-    vec2 f2 = f * f, f3 = f2 * f, g = 1.0 - f;
-    vec2 w0 = g * g * g / 6.0, w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0, w3 = f3 / 6.0, w2 = 1.0 - w0 - w1 - w3;
-    vec2 s0 = w0 + w1, s1 = w2 + w3;
-    vec2 a = (p - 0.5 + w1 / s0) / size, b = (p + 1.5 + w3 / s1) / size;
-    return mix(mix(textureLod(behind, b, level).rgb, textureLod(behind, vec2(a.x, b.y), level).rgb, s0.x),
-               mix(textureLod(behind, vec2(b.x, a.y), level).rgb, textureLod(behind, a, level).rgb, s0.x), s0.y);
-}
-vec3 blurred(vec2 uv, float level) {
-    if (level < 0.02) return textureLod(behind, uv, 0.0).rgb;
-    float low = floor(level);
-    return mix(cubic(uv, low), cubic(uv, low + 1.0), level - low);
-}
 // Breaks up the bands that slow gradients get on a screen with 8 bits per colour.
 float grain() { return (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0; }
+
+float letter(vec2 uv) { return textureLod(atlas, uv / vec2(textureSize(atlas, 0)), 0.0).r; }
 
 void main() {
     Item item = items[index];
@@ -53,21 +41,37 @@ void main() {
     float opacity = item.look.w;
     if (mask >= 0) {
         vec4 r = items[mask].rect;
-        opacity *= clamp(0.5 - box(at - r.xy - r.zw * 0.5, r.zw * 0.5, items[mask].look.x), 0.0, 1.0);
+        opacity *= clamp(0.5 - box(at - r.xy - r.zw * 0.5, r.zw * 0.5, items[mask].look.x) / screen.pixel, 0.0, 1.0);
         if (opacity <= 0.0) discard;
+    }
+    if (kind == VEIL) {
+        // What is there stays as far as neither the soft picture nor the tint covers it.
+        float seen = item.more.x, tint = item.fill.a;
+        vec3 c = seen > 0.0 ? textureLod(soft, at / screen.size, 0.0).rgb * seen * (1.0 - tint) : vec3(0.0);
+        color = vec4(c + item.fill.rgb * tint + grain(), 1.0 - (1.0 - seen) * (1.0 - tint));
+        return;
     }
     vec2 half_size = item.rect.zw * 0.5, p = at - item.rect.xy - half_size;
 
     if (kind == GLYPH) {
         vec2 uv = mix(item.more.xy, item.more.zw, (at - item.rect.xy) / item.rect.zw);
-        float a = textureLod(atlas, uv / vec2(textureSize(atlas, 0)), 0.0).r * item.fill.a * opacity;
+        float a = 0.0;
+        if (screen.pixel > 1.0) {
+            // Many pixels of the letter are in one of these. Four reads, each in the middle of four, are enough.
+            vec2 step = (item.more.zw - item.more.xy) / item.rect.zw * screen.pixel * 0.25;
+            for (int i = 0; i < 4; i++) {
+                vec2 to = uv + vec2((i & 1) * 2 - 1, (i & 2) - 1) * step;
+                a += letter(clamp(to, item.more.xy + 0.5, item.more.zw - 0.5)) * 0.25; // not its neighbours
+            }
+        } else a = letter(uv);
+        a *= item.fill.a * opacity;
         color = vec4(item.fill.rgb * a, a);
         return;
     }
     if (kind == LINE) {
         vec2 along = item.more.zw - item.more.xy, from = at - item.more.xy;
         float t = clamp(dot(from, along) / max(dot(along, along), 1e-4), 0.0, 1.0);
-        float a = clamp(0.5 + item.look.x - distance(from, along * t), 0.0, 1.0) * item.fill.a * opacity;
+        float a = clamp(0.5 + (item.look.x - distance(from, along * t)) / screen.pixel, 0.0, 1.0) * item.fill.a * opacity;
         if (a <= 0.0) discard;
         color = vec4(item.fill.rgb * a, a);
         return;
@@ -81,9 +85,8 @@ void main() {
     }
     if (kind == PICTURE) {
         vec2 uv = item.more.w > 0.5 ? (at - item.rect.xy) / item.rect.zw : (at / screen.size - 0.5) / item.more.x + 0.5;
-        uv.x += item.more.z;
-        vec3 c = mix(blurred(uv, item.more.y), item.fill.rgb, item.fill.a);
-        float a = item.look.x > 0.0 ? clamp(0.5 - box(p, half_size, item.look.x), 0.0, 1.0) : 1.0;
+        vec3 c = mix(textureLod(behind, uv, log2(screen.pixel)).rgb, item.fill.rgb, item.fill.a);
+        float a = item.look.x > 0.0 ? clamp(0.5 - box(p, half_size, item.look.x) / screen.pixel, 0.0, 1.0) : 1.0;
         a *= opacity;
         color = vec4((c + grain()) * a, a);
         return;
@@ -103,6 +106,11 @@ void main() {
     vec2 slope = vec2(dFdx(d), dFdy(d));
     float cover = clamp(0.5 - d / max(length(slope), 0.35), 0.0, 1.0);
     if (cover <= 0.0) discard;
+    if (screen.pixel > 1.0) {
+        // What is thinner than a pixel must not count as one.
+        float thin = min(item.rect.z, item.rect.w);
+        if (thin < screen.pixel) cover *= 4.0 * screen.pixel * thin / ((screen.pixel + thin) * (screen.pixel + thin));
+    }
 
     vec4 paint = item.fill;
     if (kind == SHAPE && item.more.w > 0.5) {
@@ -116,7 +124,8 @@ void main() {
     vec3 c = paint.rgb;
     float a = paint.a;
     if (item.look.z >= 0.0) {
-        vec3 b = blurred(at / screen.size, item.look.z);
+        vec2 uv = at / screen.size;
+        vec3 b = item.look.z >= OF_VEIL ? textureLod(soft, uv, 0.0).rgb : blurred(behind, (uv - 0.5) / screen.zoom + 0.5, item.look.z - screen.first);
         b = max(mix(vec3(dot(b, vec3(0.299, 0.587, 0.114))), b, 1.25), 0.0);
         c = mix(b, paint.rgb, paint.a);
         a = 1.0;
