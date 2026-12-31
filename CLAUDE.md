@@ -24,25 +24,32 @@ cargo build --release -p petrel-init --target aarch64-unknown-linux-musl --featu
 
 ## Layout
 
-- `crates/petrel-init`: PID 1. The `dev` feature adds the USB development channel.
+- `crates/petrel-init`: PID 1. The `dev` feature adds the USB development channel. `start.rs` runs what the image brings.
 - `crates/petrel-image`: puts PetrelOS into a prebuilt kernel `Image` and packs a boot image.
 - `crates/petrel-motion`: springs, finger speed and soft edges. No clock, no drawing.
 - `crates/petrel-render`: draws with Vulkan. After changing a shader, run `tools/shaders.sh` and commit the `.spv` files.
-- `crates/petrel-shell`: lock screen, home, app opening and controls.
+- `crates/petrel-shell`: lock screen, home, recent apps, controls and all apps. `stage.rs` has the gestures, `ui.rs` the toolkit, `apps/` one file for each app.
 - `crates/petrel-window`: the shell in a PC window. `cargo run --release -p petrel-window`, or `-- shot <dir>` for pictures at the phone's resolution.
 - `crates/petrel-display`: the screen, through KMS. Shows memory drawn by the CPU, or the GPU's pictures.
 - `crates/petrel-gpu`: opens Vulkan, and shares pictures and fences with the display.
-- `crates/petrel-ui`: the shell on the phone's screen, with touch. `play` moves it by itself and measures.
+- `crates/petrel-ui`: the shell on the phone's screen, with touch, keys, motor and light. `play` moves it by itself and measures.
 - `crates/petrel-haptics`: short vibrations. Its test needs `/dev/uinput`: `cargo test -p petrel-haptics -- --ignored`.
 - `crates/petrel-power`: what is known about the battery. A voltage is never turned into a level.
 - `crates/petrel-torch`: the camera light. Whoever restarts the phone switches it off first.
 - `crates/petrel-gpu-demo`: test program for the GPU. `tools/package-gpu.sh` packs it for the phone.
-- `boot/`: which kernel modules an image has, and which it must never have.
+- `boot/`: which kernel modules an image has, which it must never have, and what it starts by itself.
 
 ## State
 
-Milestones 0 to 2 are done: PID 1, the USB channel, the power key, the screen at 120 Hz and ten-finger touch all work on the phone, and storage stays out of reach. See `docs/phone-tests.md` for the numbers. `petrel-demo` is the test program.
+Milestones 0 to 2 are done: PID 1, the USB channel, the power key, the screen at 120 Hz and ten-finger touch all work on the phone, and storage stays out of reach. The GPU draws the interface there too. See `docs/phone-tests.md` for the numbers.
 
 ## Next
 
-Milestone 3, the system core: service manager, IPC, compositor and toolkit, on the PC and the phone. The maintainer chooses the visual direction from screenshots first.
+Milestone 3, the system core. There is a toolkit, and PID 1 keeps programs running. IPC and apps as programs of their own are missing. The apps of milestone 4 run inside the shell until then.
+
+## The shell's rules
+
+- Only show what works. No made-up values, no buttons without a function.
+- A page is described anew in each frame, and asks for its taps while it draws. What is seen is what can be touched.
+- Everything that moves has its own spring, so all of it can move at once and be caught at any time.
+- An app closes only from the bottom edge.

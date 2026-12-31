@@ -2,6 +2,36 @@
 
 Newest first. Each entry says what was decided, why, and what it rests on.
 
+## 2026-12-31: PetrelOS starts its interface by itself
+
+Tested in QEMU with a program that always fails, not on the phone yet.
+
+An image can bring programs and a list of steps (`boot/start-phone.txt`). PID 1 loads the driver groups in the order that was tested by hand, sets the GPU's speed limit, and keeps the programs running. If a step fails, those after it are not done: without the speed limit nothing may use the GPU.
+
+The rules for a test without a PC are about never being stuck:
+
+- The failsafe ends when a finger touches the screen, because only then somebody sees something.
+- The interface writes a file once a second. While it does, PID 1 leaves the held power key to the interface's menu for five seconds. Without it the phone restarts after 1.2 seconds, as before.
+- A program that fails five times in a minute is given up, and the phone restarts.
+
+The time comes from the phone's own clock plus a fixed distance on the command line. The clock kept its distance to the PC's time in four starts, to within 0.6 seconds.
+
+## 2026-12-31: The shell describes its pages anew in each frame
+
+Checked on a PC, with 12,000 random touches of three fingers in the tests.
+
+The first shell kept pictures of pages and moved them. Buttons were drawn in one place and tested for touches in another, and that went wrong. Now an app has one function that draws its page and asks for its taps there. The places of buttons are noted while they are drawn and used for the next touch, so they cannot differ from what is seen.
+
+What lasts between frames is kept by name: springs, scroll positions, the text field in use. Each app window has four springs of its own (icon to app, app to card, place in the row, height). So an app can open while another one closes and the row still moves, and each can be caught on its way.
+
+Groups are cut to round corners by a mask in the shader. Only what lies near a corner pays for it.
+
+## 2026-12-31: The wallpaper is drawn for the hour
+
+Checked on a PC.
+
+Sky, light and land come from one small shader with nine moods for the hours of a day, mixed in between. It costs no storage and no loading, and fits any screen. It is painted once and kept, and painted again only when the light has changed.
+
 ## 2026-12-31: Vibration, with a charger module that stays idle
 
 Not tested on the phone.

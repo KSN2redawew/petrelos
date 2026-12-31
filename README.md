@@ -4,15 +4,23 @@ A mobile operating system for the OnePlus 13, with a userspace written from scra
 
 Named after the petrel, a seabird that glides just above the waves.
 
-**Status: early groundwork. It starts on the phone, talks to a PC over USB, and a test program draws on the screen and follows fingers. There is no user interface yet.**
+![The interface at different hours, with recent apps, notes and settings](docs/pictures/interface.webp)
+
+**Status: early. It starts on the phone, and its interface runs there, drawn by the GPU and moved by your fingers. It is not a phone you can use yet: no calls, Wi-Fi or sound, and nothing is kept after a restart.**
 
 | | State |
 |:--|:--|
 | Putting our own `/init` into a prebuilt 6.18 kernel | Works on the phone |
-| `petrel-init` (PID 1) | Works on the phone ([tests](docs/phone-tests.md)) |
-| USB development channel, power key | Works on the phone |
-| Screen (1440x3168 at 120 Hz) and touch (ten fingers) | Works on the phone, with a test program |
-| UI, apps | Not started |
+| `petrel-init` (PID 1), USB development channel | Works on the phone ([tests](docs/phone-tests.md)) |
+| Screen (1440x3168 at 120 Hz) and touch (ten fingers) | Works on the phone |
+| Drawing with the GPU, through Mesa's Turnip | Works on the phone |
+| Lock screen, home, recent apps, controls, power menu | An earlier version ran on the phone, this one on a PC |
+| Clock, Notes, Draw, Calendar, Calculator, Monitor, Settings, and a game | Work on a PC |
+| Starting the interface without a PC | Works in QEMU |
+| Vibration, volume keys, torch | Written, not tested on the phone |
+| Battery level, Wi-Fi, sound, calls, storage | Not there yet |
+
+To try the interface on a Linux PC with Vulkan: `cargo run --release -p petrel-window`.
 
 ## How it runs
 

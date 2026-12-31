@@ -2,6 +2,19 @@
 
 What was tried on a phone, and what it showed. Newest first.
 
+## 5. The GPU, and the first interface, 2026-12-31
+
+An image with the `[gpu]` group and `petrel.failsafe=180`. Turnip and the firmware came from the PC into the phone's memory.
+
+- The GPU started, and PID 1 limited it to 1100 MHz first. Pictures of 1440x3168 differed from the CPU's by at most 3 of 255.
+- The display waited for the GPU's fences by itself, with linear and with compressed pictures.
+- The interface ran and followed fingers.
+- With the driver's own governor 36% to 60% of the frames came too late: it stayed at 222 MHz. At 660 MHz it was 0.28% in runs of 9 seconds. The interface now asks for that speed while something moves.
+- The CPU needed 0.1 to 0.2 ms for a frame, and 2 ms at worst for 99% of them.
+- At the GPU's first start its controller reported `HFI Error Received: 8 1345` once. Nothing visible followed. The cause is not known.
+- The power key did nothing in this version, and most buttons were only pictures. Both are why the shell was written anew.
+- Boot partitions and slot were unchanged.
+
 ## 4. Screen off and on, and touch, 2026-12-31
 
 The same as test 3, with `debugcc-sun` in the display group and the stand-in for the fuse driver in PID 1. `petrel-demo` ran three times. The screen went off after each run and came back for the next.

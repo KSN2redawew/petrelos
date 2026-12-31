@@ -28,12 +28,30 @@ fastboot boot out/petrel-boot.img
 
 The bring-up image draws nothing: the bootloader's logo stays on the screen.
 
+## An image that starts by itself
+
+The image above waits for a PC. With programs in it, PetrelOS loads its drivers and starts the interface alone:
+
+```sh
+tools/package-gpu.sh <Turnip directory> <firmware directory>
+cargo run --release -p petrel-image -- build \
+    ... \
+    --system out/gpu --start boot/start-phone.txt \
+    --cmdline "petrel.failsafe=180 petrel.clock=SECONDS petrel.zone=MINUTES"
+```
+
+- **Such an image contains the phone's firmware. Never publish it.**
+- PID 1 starts a program again when it ends. After five failures in a minute it gives up, and restarts the phone ten seconds later.
+- The phone's clock cannot be set and counts from an unknown start. `petrel.clock` is how far it is behind the real time. It was the same in four starts, to within a second. To find it, compare `setting system clock to` in PetrelOS' kernel log with the PC's time.
+- `petrel.zone` is the local time's distance from UTC.
+
 ## Getting back to Android
 
 Any of these restarts into Android, since nothing was flashed:
 
-- Hold **Power** for about a second and a half, once PetrelOS runs.
-- Wait: with `petrel.failsafe=60`, PetrelOS restarts after 60 to 110 seconds unless somebody connects.
+- Hold **Power** for half a second and choose Restart, if the interface runs.
+- Hold **Power** for about a second and a half if it does not run, or for five seconds if it does.
+- Wait: with `petrel.failsafe=60`, PetrelOS restarts after 60 to 110 seconds unless somebody connects or touches the screen.
 - If it hangs, hold **Power + Volume Up** until the screen goes dark and the logo returns.
 
 If Android does not come back, stop and report what is on the screen. Do not flash anything.
