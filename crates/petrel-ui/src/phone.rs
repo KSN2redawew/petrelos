@@ -329,7 +329,7 @@ mod tests {
     fn speeds() {
         let dir = std::env::temp_dir().join(format!("petrel-ui-gpu-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
-        let steps = "1100000000 734000000 660000000 607000000 160000000 \n";
+        let steps = "1100000000 900000000 832000000 734000000 160000000 \n";
         fs::write(dir.join("gpu_available_frequencies"), steps).unwrap();
         set_fast(&dir, true);
         assert_eq!(text(dir.join("min_pwrlevel")).unwrap(), "2");
