@@ -1,0 +1,17 @@
+[package]
+name = "petrel-gpu"
+description = "PetrelOS access to the GPU: Vulkan, and pictures shared with the display"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+ash = "0.38"
+libloading = "0.8"
+rustix = { version = "1.1", features = ["event", "fs", "mm"] }
+
+[lints]
+workspace = true
