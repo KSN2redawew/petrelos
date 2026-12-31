@@ -4,6 +4,7 @@
 use std::ffi::CString;
 use std::fs::{self, File};
 use std::io;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use rustix::system::finit_module;
@@ -11,6 +12,8 @@ use rustix::system::finit_module;
 use crate::log::log;
 
 const DIR: &str = "/petrel/modules";
+/// Follows a file name in a list: the module's drivers must not get any device.
+const IDLE: &str = " idle";
 
 /// The modules every start needs.
 pub fn load_all() {
@@ -34,11 +37,23 @@ fn load_list(list: &str) -> io::Result<String> {
     let cmdline = fs::read_to_string("/proc/cmdline").unwrap_or_default();
     let start = Instant::now();
     let (mut loaded, mut failed) = (0, 0);
-    for file in list.lines() {
+    for line in list.lines() {
+        let (file, idle) = match line.strip_suffix(IDLE) {
+            Some(file) => (file, true),
+            None => (line, false),
+        };
         let began = Instant::now();
         // Written first: if a driver hangs the phone, the log's last line names it.
-        log!("module {file}");
-        match load(file, &parameters(file, &options, &cmdline)) {
+        log!("module {line}");
+        let parameters = parameters(file, &options, &cmdline);
+        if idle {
+            // What comes after it is useless without it, and unsafe if it did get a device.
+            load_idle(file, &parameters)
+                .map_err(|error| io::Error::other(format!("{file}, meant to be idle: {error}")))?;
+            loaded += 1;
+            continue;
+        }
+        match load(file, &parameters) {
             Ok(()) => loaded += 1,
             Err(error) => {
                 failed += 1;
@@ -62,6 +77,78 @@ fn load(file: &str, parameters: &str) -> io::Result<()> {
         Err(rustix::io::Errno::EXIST) => Ok(()),
         result => Ok(result?),
     }
+}
+
+/// Loads a module only for its functions. Its drivers register while the kernel does not match
+/// drivers with devices. Devices that exist by then are not offered to them later either.
+fn load_idle(file: &str, parameters: &str) -> io::Result<()> {
+    let paused = Paused::new(Path::new("/sys/bus"))?;
+    let result = load(file, parameters);
+    paused.end()?;
+    result?;
+    let drivers = Path::new("/sys/module")
+        .join(canonical(file))
+        .join("drivers");
+    match bound(&drivers)?.as_slice() {
+        [] => Ok(()),
+        devices => Err(io::Error::other(format!(
+            "its drivers have devices: {}",
+            devices.join(", ")
+        ))),
+    }
+}
+
+/// While this exists, new drivers and new devices on these buses are not matched.
+struct Paused(Vec<PathBuf>);
+
+impl Paused {
+    fn new(buses: &Path) -> io::Result<Self> {
+        let mut paused = Self(Vec::new());
+        for bus in ["platform", "i2c"] {
+            let switch = buses.join(bus).join("drivers_autoprobe");
+            fs::write(&switch, "0")?;
+            paused.0.push(switch);
+        }
+        Ok(paused)
+    }
+
+    fn end(mut self) -> io::Result<()> {
+        self.resume()
+    }
+
+    fn resume(&mut self) -> io::Result<()> {
+        // Every one is tried, even if another fails.
+        let results: Vec<_> = self.0.drain(..).map(|s| fs::write(s, "1")).collect();
+        results.into_iter().collect()
+    }
+}
+
+impl Drop for Paused {
+    fn drop(&mut self) {
+        if let Err(error) = self.resume() {
+            log!("modules: drivers stay without devices: {error}");
+        }
+    }
+}
+
+/// The devices that a module's drivers have. A driver's directory links to each of them.
+fn bound(drivers: &Path) -> io::Result<Vec<String>> {
+    let entries = match fs::read_dir(drivers) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut devices = Vec::new();
+    for driver in entries {
+        for entry in fs::read_dir(driver?.path())? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if entry.file_type()?.is_symlink() && name != "module" {
+                devices.push(name);
+            }
+        }
+    }
+    Ok(devices)
 }
 
 fn canonical(name: &str) -> String {
@@ -93,7 +180,46 @@ fn parameters(file: &str, options: &str, cmdline: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::symlink;
+
     use super::*;
+
+    #[test]
+    fn pauses_both_buses_and_always_resumes() {
+        let buses = std::env::temp_dir().join(format!("petrel-buses-{}", std::process::id()));
+        let switch = |bus: &str| buses.join(bus).join("drivers_autoprobe");
+        let state = |bus| fs::read_to_string(switch(bus)).unwrap();
+        fs::create_dir_all(buses.join("platform")).unwrap();
+        fs::write(switch("platform"), "1").unwrap();
+        // Without the second bus nothing may be loaded, and the first one works again.
+        assert!(Paused::new(&buses).is_err());
+        assert_eq!(state("platform"), "1");
+
+        fs::create_dir_all(buses.join("i2c")).unwrap();
+        fs::write(switch("i2c"), "1").unwrap();
+        let paused = Paused::new(&buses).unwrap();
+        assert_eq!((state("platform"), state("i2c")), ("0".into(), "0".into()));
+        paused.end().unwrap();
+        assert_eq!((state("platform"), state("i2c")), ("1".into(), "1".into()));
+        fs::remove_dir_all(&buses).unwrap();
+    }
+
+    #[test]
+    fn finds_the_devices_of_a_module() {
+        let module = std::env::temp_dir().join(format!("petrel-bound-{}", std::process::id()));
+        let driver = module.join("real");
+        let drivers = module.join("drivers");
+        fs::create_dir_all(&driver).unwrap();
+        fs::create_dir_all(&drivers).unwrap();
+        assert!(bound(&module.join("none")).unwrap().is_empty());
+        symlink(&driver, drivers.join("platform:charger")).unwrap();
+        fs::write(driver.join("bind"), "").unwrap();
+        symlink(&module, driver.join("module")).unwrap();
+        assert!(bound(&drivers).unwrap().is_empty());
+        symlink(&module, driver.join("soc:charger")).unwrap();
+        assert_eq!(bound(&drivers).unwrap(), ["soc:charger"]);
+        fs::remove_dir_all(&module).unwrap();
+    }
 
     #[test]
     fn parameters_from_both_sources() {
