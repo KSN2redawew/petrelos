@@ -805,6 +805,97 @@ fn seen((open, r): &(f64, Rect)) -> f32 {
     ((r.x + r.w).min(WIDTH) - r.x.max(0.0)).max(0.0)
 }
 
+/// Puts a finger down, moves it there in some steps and leaves it on the glass.
+fn hold(phone: &mut Phone, from: (f32, f32), to: (f32, f32)) {
+    phone.shell.touch(0, Phase::Down, from.0, from.1, phone.now);
+    for i in 1..=20 {
+        phone.frame();
+        let t = i as f32 / 20.0;
+        let (x, y) = (lerp(from.0, to.0, t), lerp(from.1, to.1, t));
+        phone.shell.touch(0, Phase::Move, x, y, phone.now);
+    }
+    phone.frame();
+}
+
+fn lock_and_unlock(phone: &mut Phone) {
+    phone.shell.lock();
+    phone.rest();
+    phone.swipe((200.0, 700.0), (200.0, 400.0), 0.1);
+    phone.rest();
+}
+
+#[test]
+fn a_page_half_way_back_is_let_go_when_it_locks() {
+    let mut phone = Phone::new("display");
+    let whole = phone.scene.len();
+    hold(&mut phone, (6.0, 400.0), (150.0, 400.0));
+    lock_and_unlock(&mut phone);
+    assert_eq!(phone.showing(), "Settings");
+    assert_eq!(phone.scene.len(), whole, "one page, and not two halves");
+    // The same for a month in the calendar: it would never come to rest.
+    let mut phone = Phone::new("calendar");
+    hold(&mut phone, (300.0, 400.0), (150.0, 400.0));
+    lock_and_unlock(&mut phone);
+}
+
+#[test]
+fn an_icon_in_the_hand_is_let_go_when_an_app_opens() {
+    let mut phone = Phone::new("home");
+    let (from, other) = (phone.shell.stage.icon(4), phone.shell.stage.icon(0));
+    phone.shell.touch(0, Phase::Down, from.0, from.1, phone.now);
+    phone.frames(60);
+    let (x, y) = (from.0 + 30.0, from.1 - 160.0);
+    phone.shell.touch(0, Phase::Move, x, y, phone.now);
+    phone.frame();
+    phone
+        .shell
+        .touch(1, Phase::Down, other.0, other.1, phone.now);
+    phone.frame();
+    phone.shell.touch(1, Phase::Up, other.0, other.1, phone.now);
+    phone.frames(200);
+    assert_eq!(phone.showing(), "Clock");
+    phone.shell.touch(0, Phase::Up, x, y, phone.now);
+    phone.rest();
+    phone.close();
+    phone.rest();
+    assert_eq!(phone.shell.stage.icon(4), from);
+}
+
+#[test]
+fn the_brightness_is_let_go_when_it_locks() {
+    let mut phone = Phone::new("controls");
+    let (x, y) = controls::TRACK.center();
+    hold(&mut phone, (x, y), (x + 60.0, y));
+    lock_and_unlock(&mut phone);
+    // The slider follows what is set elsewhere again.
+    phone.shell.system.brightness = 0.2;
+    phone.rest();
+    assert_eq!(phone.shell.stage.controls.brightness(), 0.2);
+}
+
+#[test]
+fn an_app_caught_while_it_opens_goes_on_under_the_power_menu() {
+    for up in [0.0, 120.0] {
+        let mut phone = Phone::new("home");
+        for i in [0, 5] {
+            phone.open(i);
+            phone.rest();
+            phone.close();
+            phone.rest();
+        }
+        phone.open(5);
+        phone.frames(6);
+        assert!(phone.window(5).0 < 0.95);
+        hold(&mut phone, (200.0, BOTTOM), (200.0, BOTTOM - up));
+        phone.shell.show_power_menu();
+        phone.rest();
+        phone.tap((60.0, 700.0));
+        phone.rest();
+        assert_eq!(phone.window(5), (1.0, 0.0, 0.0), "after {up} points");
+        assert!(phone.window(0).2 == 0.0, "after {up} points");
+    }
+}
+
 #[test]
 fn an_empty_note_goes_away_with_its_card() {
     let mut phone = Phone::new("home");
@@ -822,4 +913,15 @@ fn an_empty_note_goes_away_with_its_card() {
     phone.open(1);
     phone.rest();
     assert_eq!(phone.scene.len(), empty);
+}
+
+#[test]
+fn a_swipe_that_locks_at_once_does_not_move_the_calendar() {
+    let mut phone = Phone::new("calendar");
+    phone.rest();
+    let month = phone.scene.len();
+    phone.shell.touch(0, Phase::Down, 300.0, 400.0, phone.now);
+    phone.shell.touch(0, Phase::Move, 280.0, 400.0, phone.now);
+    lock_and_unlock(&mut phone);
+    assert_eq!(phone.scene.len(), month);
 }

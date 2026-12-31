@@ -246,6 +246,9 @@ impl Controls {
         slider.held.set_target(0.0);
         slider.pull.release(0.0);
         slider.pull.set_target(0.0);
+        for toggle in &mut self.toggles {
+            toggle.press.set_target(0.0);
+        }
     }
 
     /// `pull` is how far down the controls are: 0 away, 1 in place, more when pulled further.

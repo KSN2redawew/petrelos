@@ -270,24 +270,28 @@ impl Stage {
     /// Lets go of whatever a finger held, as if it had not been there.
     fn cancel(&mut self, memory: &mut Memory) {
         memory.let_go(memory.now);
-        if let Some(touch) = self.touch.take() {
+        if self.touch.take().is_some() {
             for spring in [&mut self.lock, &mut self.pad, &mut self.pull] {
                 spring.release(0.0);
             }
             self.release(0.0, 0.0, 0.0);
             self.controls.let_go();
-            if let Grip::Pull {
-                part: Some(Part::Toggle(i)),
-                ..
-            } = touch.grip
-            {
-                self.controls.press(i, false);
+            // The app may have been caught while it opened, and others have come in beside it.
+            let front = &mut self.windows[self.front];
+            front.open.release(0.0);
+            let lift = front.lift.target();
+            for &i in &self.row {
+                if self.windows[i].stays() {
+                    self.windows[i].lift.set_target(lift);
+                }
             }
+            self.arrange();
         }
     }
 
     pub fn lock(&mut self) {
         self.touch = None;
+        self.controls.let_go();
         self.lock.jump(0.0);
         self.pad.jump(0.0);
         self.pull.jump(0.0);
