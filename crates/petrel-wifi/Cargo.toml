@@ -9,7 +9,7 @@ publish.workspace = true
 repository.workspace = true
 
 [dependencies]
-aes = "0.9.4"
+aes = { version = "0.9.4", features = ["zeroize"] }
 cmac = "0.8.0"
 hmac = "0.13.0"
 libc = "0.2.192"

@@ -76,6 +76,8 @@ pub struct Bss {
     pub protection: Option<Protection>,
     /// Its whole RSN element, to compare it with the one in the handshake.
     pub rsn: Option<Vec<u8>>,
+    /// We are connected with it.
+    pub associated: bool,
 }
 
 impl Bss {
@@ -227,6 +229,7 @@ pub fn bss(private: bool, elements: &[u8]) -> Bss {
         security: Security::Unsupported,
         protection: None,
         rsn: None,
+        associated: false,
     };
     bss.read(private, elements);
     bss

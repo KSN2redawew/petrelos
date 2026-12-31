@@ -201,8 +201,11 @@ impl Radio {
     }
 
     /// The signal of the access point in dBm.
-    pub fn signal(&mut self) -> Option<i8> {
-        let message = self.message(command::GET_STATION, DUMP);
+    pub fn signal(&mut self, bssid: [u8; 6]) -> Option<i8> {
+        // Qualcomm's driver has something else in a list of all stations.
+        let message = self
+            .message(command::GET_STATION, 0)
+            .attribute(attribute::MAC, &bssid);
         let answers = self.requests.request(message).ok()?;
         let all = Attributes(answers.first()?.body.get(4..)?);
         let info = Attributes(all.get(attribute::STA_INFO)?);
@@ -298,6 +301,7 @@ fn read_bss(reply: &Reply) -> Option<Bss> {
         security: Security::Unsupported,
         protection: None,
         rsn: None,
+        associated: bss.number(9) == Some(1),
     };
     let private = bss.short(5).unwrap_or(0) & PRIVACY != 0;
     let elements = bss.get(6).or_else(|| bss.get(11)).unwrap_or(&[]);

@@ -70,7 +70,8 @@ pub fn status() -> io::Result<()> {
         return Ok(());
     };
     println!("network {}", shown(&name));
-    if let Some(signal) = radio.signal() {
+    let ours = radio.found()?.into_iter().find(|bss| bss.associated);
+    if let Some(signal) = ours.and_then(|bss| radio.signal(bss.bssid)) {
         println!("signal {signal} dBm");
     }
     for (address, prefix) in routes.addresses(interface.index)? {

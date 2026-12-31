@@ -34,7 +34,7 @@ const HANDSHAKE_TIME: Duration = Duration::from_secs(10);
 const ADDRESS_TIME: Duration = Duration::from_secs(20);
 const SIGNAL_PAUSE: Duration = Duration::from_secs(15);
 /// The kernel forgets access points after 30 seconds. To connect they must have been heard lately.
-const FRESH: u32 = 15_000;
+const FRESH: Duration = Duration::from_secs(15);
 /// So often a network is tried before a problem is shown.
 const TRIES: u32 = 3;
 
@@ -111,6 +111,8 @@ struct Worker {
     scan: Option<Duration>,
     scan_wanted: bool,
     found: Vec<Bss>,
+    /// When that was. None if it is not to be relied on.
+    found_at: Option<Duration>,
     target: Option<Target>,
     phase: Phase,
     link: Link,
@@ -132,6 +134,7 @@ pub fn run(shared: &Shared, commands: &Receiver<Command>) -> io::Result<()> {
         scan: None,
         scan_wanted: false,
         found: Vec::new(),
+        found_at: None,
         target: None,
         phase: Phase::Idle,
         link: Link::None,
@@ -439,7 +442,10 @@ impl Worker {
         self.scan = None;
         if let Some(radio) = &mut self.radio {
             match radio.found() {
-                Ok(found) => self.found = found,
+                Ok(found) => {
+                    self.found = found;
+                    self.found_at = Some(now());
+                }
                 Err(error) => eprintln!("wifi: no scan results: {error}"),
             }
         }
@@ -455,8 +461,12 @@ impl Worker {
             Some(_) => Security::Personal,
             None => Security::Open,
         };
+        let since = self.found_at.ok_or(Problem::NoAnswer)?;
+        let since = now().saturating_sub(since);
         let same = || {
-            let same = |bss: &&Bss| bss.ssid == target.ssid && bss.age_milliseconds < FRESH;
+            let fresh =
+                |bss: &Bss| since + Duration::from_millis(bss.age_milliseconds.into()) < FRESH;
+            let same = move |bss: &&Bss| bss.ssid == target.ssid && fresh(bss);
             self.found.iter().filter(same)
         };
         let usable = same().filter(|bss| bss.security == wanted);
@@ -751,7 +761,11 @@ impl Worker {
                 Stage::Address => return self.fail(Problem::NoAddress),
                 Stage::Online => {
                     connection.until = now() + SIGNAL_PAUSE;
-                    if let Some(signal) = self.radio.as_mut().and_then(Radio::signal) {
+                    if let Some(signal) = self
+                        .radio
+                        .as_mut()
+                        .and_then(|radio| radio.signal(connection.bss.bssid))
+                    {
                         // Calm, so that the bars do not flicker.
                         connection.signal = (connection.signal + i32::from(signal) * 100) / 2;
                     }
@@ -799,7 +813,7 @@ impl Worker {
         self.disconnect(false);
         self.waiting();
         // What was found before is no proof that it is still there.
-        self.found.clear();
+        self.found_at = None;
         if self.target.is_some() {
             self.phase = Phase::Pause(now() + Duration::from_secs(1));
         }
