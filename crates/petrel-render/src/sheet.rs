@@ -117,8 +117,15 @@ impl Sheet {
         }
         let y = self.rows.last().map_or(0, |row| row.1 + row.2);
         if y + h > HIGH {
-            self.full = true;
-            return None;
+            // Beside something taller is better than nowhere.
+            let fits = |row: &&mut (u32, u32, u32)| row.0 + w <= WIDE && h <= row.2;
+            let row = self.rows.iter_mut().filter(fits).min_by_key(|row| row.2);
+            let Some(row) = row else {
+                self.full = true;
+                return None;
+            };
+            row.0 += w;
+            return Some((row.0 - w, row.1));
         }
         self.rows.push((w, y, h));
         Some((0, y))
@@ -162,6 +169,16 @@ mod tests {
         sheet.begin();
         assert!(sheet.place(&last).is_some());
         assert_eq!(sheet.begun, 1);
+    }
+
+    #[test]
+    fn small_ones_find_room_beside_a_large_one() {
+        let mut sheet = Sheet::default();
+        let stamp = |w: u32, h: u32| Stamp::new((w, h), vec![9; (w * h * 4) as usize]).unwrap();
+        sheet.place(&stamp(620, Stamp::MOST)).unwrap();
+        for _ in 0..20 {
+            assert!(sheet.place(&stamp(60, 60)).is_some());
+        }
     }
 
     #[test]
