@@ -21,7 +21,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::log::log;
-use crate::{gpu, modules};
+use crate::{gpu, modules, wifi};
 
 const STEPS: &str = "/petrel/start";
 const SYSTEM: &str = "/petrel/system";
@@ -137,7 +137,11 @@ fn steps(text: &str) -> io::Result<()> {
     keeper?;
     let extras = move || {
         for group in extras {
-            if let Err(error) = modules::load_group(&group) {
+            let mut result = modules::load_group(&group).map(drop);
+            if result.is_ok() && group == "wifi" {
+                result = wifi::start();
+            }
+            if let Err(error) = result {
                 log!("extra {group}: {error}");
             }
         }
@@ -155,6 +159,11 @@ fn move_files(from: &Path, to: &Path) -> io::Result<()> {
     for entry in fs::read_dir(from)? {
         let entry = entry?;
         let new = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            move_files(&entry.path(), &new)?;
+            fs::remove_dir(entry.path())?;
+            continue;
+        }
         fs::copy(entry.path(), &new)?;
         fs::set_permissions(&new, fs::Permissions::from_mode(0o755))?;
         fs::remove_file(entry.path())?;
@@ -295,11 +304,16 @@ mod tests {
     fn moves_files() {
         let work = std::env::temp_dir().join(format!("petrel-start-{}", std::process::id()));
         let (from, to) = (work.join("from"), work.join("to"));
-        fs::create_dir_all(&from).unwrap();
+        fs::create_dir_all(from.join("chip")).unwrap();
         fs::write(from.join("a"), "text").unwrap();
+        fs::write(from.join("chip/firmware"), "code").unwrap();
         move_files(&from, &to).unwrap();
         assert_eq!(fs::read_to_string(to.join("a")).unwrap(), "text");
-        assert!(!from.join("a").exists());
+        assert_eq!(
+            fs::read_to_string(to.join("chip/firmware")).unwrap(),
+            "code"
+        );
+        assert_eq!(fs::read_dir(&from).unwrap().count(), 0);
         fs::remove_dir_all(&work).unwrap();
     }
 }

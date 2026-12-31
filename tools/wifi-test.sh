@@ -106,6 +106,7 @@ check "the scan finds it" grep -qE '2412 MHz +-[0-9]+ dBm +Personal +Petrel$' "$
 echo "before" > /etc/resolv.conf
 join "$work/right" Petrel "$password"
 check "the right password joins" line 20 "$work/right" '^joined Petrel, 4 bars, address 10\.9\.0\.'
+check "an address of our own" fails has 'link/ether 02:00:00:00:00:00' ip link show wlan0
 check "ping" ping -c 3 -i 0.2 -W 2 10.9.0.1
 check "the route" has 'default via 10.9.0.1' ip route
 check "the name server" grep -q '^nameserver 10.9.0.1$' /etc/resolv.conf

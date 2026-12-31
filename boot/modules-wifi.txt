@@ -8,3 +8,6 @@
 qrtr-mhi
 cnss2
 qca_cld3_peach_v2
+# The device tree has the driver ask the modem for the phone's own address, and it asks for 11 seconds
+# at every start. The modem does not run here, and PetrelOS makes up an address anyway.
+@rename cnss2 use-nv-mac use-no-mac

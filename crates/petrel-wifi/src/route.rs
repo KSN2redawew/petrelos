@@ -55,6 +55,15 @@ impl Routes {
         Ok(())
     }
 
+    /// The interface has to be off for this.
+    pub fn set_hardware_address(&mut self, interface: u32, address: [u8; 6]) -> io::Result<()> {
+        let mut link = [0; 16];
+        link[4..8].copy_from_slice(&interface.to_ne_bytes());
+        let message = Message::new(NEW_LINK, 0).raw(&link).attribute(1, &address);
+        self.0.request(message)?;
+        Ok(())
+    }
+
     /// The IPv4 addresses and the lengths of their prefixes.
     pub fn addresses(&mut self, interface: u32) -> io::Result<Vec<(Ipv4Addr, u8)>> {
         let message = Message::new(GET_ADDRESS, DUMP).raw(&[INET, 0, 0, 0, 0, 0, 0, 0]);

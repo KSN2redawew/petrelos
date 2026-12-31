@@ -17,6 +17,7 @@ mod power;
 mod progress;
 mod start;
 mod usb;
+mod wifi;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;

@@ -22,7 +22,7 @@ use crate::elements::{self, Bss, bars, shown};
 use crate::handshake::{Refused, Step, Supplicant};
 use crate::netlink::Netlink;
 use crate::nl80211::{Event, Radio};
-use crate::route::{self, Resolver, Routes};
+use crate::route::{self, Interface, Resolver, Routes};
 use crate::sys;
 use crate::{Command, Link, Network, Problem, Security, Shared, State};
 
@@ -48,6 +48,16 @@ fn random(bytes: &mut [u8; 32]) {
     // For 32 bytes it can only wait, not fail, and only before the kernel has collected enough.
     let got = getrandom(&mut bytes[..], GetRandomFlags::empty());
     assert_eq!(got, Ok(32), "no random numbers");
+}
+
+/// An address nobody else has, marked as made up: the second digit says so, and that it is one device.
+fn made_up_address() -> [u8; 6] {
+    let mut bytes = [0; 32];
+    random(&mut bytes);
+    let mut address = [0; 6];
+    address.copy_from_slice(&bytes[..6]);
+    address[0] = address[0] & !0b11 | 0b10;
+    address
 }
 
 /// The network that the user wants.
@@ -103,6 +113,8 @@ struct Worker {
     radio: Option<Radio>,
     interface: u32,
     hardware: [u8; 6],
+    /// Ours, new at every start of the phone: there is no storage to keep one in.
+    address: [u8; 6],
     on: bool,
     up: bool,
     /// Switching it on failed.
@@ -128,6 +140,7 @@ pub fn run(shared: &Shared, commands: &Receiver<Command>) -> io::Result<()> {
         radio: None,
         interface: 0,
         hardware: [0; 6],
+        address: made_up_address(),
         on: false,
         up: false,
         retry: None,
@@ -319,9 +332,7 @@ impl Worker {
             self.up = false;
             self.waiting();
         }
-        if !interface.up
-            && let Err(error) = self.routes.set_up(self.interface, true)
-        {
+        if let Err(error) = self.switch_on(&interface) {
             return self.try_again("cannot switch it on", &error);
         }
         // Whatever a program that died has left.
@@ -339,6 +350,27 @@ impl Worker {
         } else {
             self.scan_wanted = true;
         }
+    }
+
+    /// Under our own address: the driver's is the same on every phone, or follows its owner around.
+    fn switch_on(&mut self, interface: &Interface) -> io::Result<()> {
+        if interface.address != self.address {
+            if interface.up {
+                self.routes.set_up(self.interface, false)?;
+            }
+            let set =
+                |routes: &mut Routes| routes.set_hardware_address(self.interface, self.address);
+            if set(&mut self.routes).is_err() {
+                // Some drivers only listen while their chip is awake, and going off again leaves it
+                // awake for a while.
+                self.routes.set_up(self.interface, true)?;
+                self.routes.set_up(self.interface, false)?;
+                if let Err(error) = set(&mut self.routes) {
+                    eprintln!("wifi: the driver keeps its own address: {error}");
+                }
+            }
+        }
+        self.routes.set_up(self.interface, true)
     }
 
     fn try_again(&mut self, what: &str, error: &io::Error) {
@@ -915,6 +947,15 @@ fn networks(found: &[Bss]) -> Vec<Network> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn addresses_are_made_up() {
+        let addresses = [made_up_address(), made_up_address()];
+        assert_ne!(addresses[0], addresses[1]);
+        for address in addresses {
+            assert_eq!(address[0] & 0b11, 0b10, "{address:x?}");
+        }
+    }
 
     #[test]
     fn networks_are_merged_and_sorted() {
