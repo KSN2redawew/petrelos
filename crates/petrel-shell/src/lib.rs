@@ -422,4 +422,6 @@ impl Shell {
 }
 
 #[cfg(test)]
+mod monkey;
+#[cfg(test)]
 mod tests;

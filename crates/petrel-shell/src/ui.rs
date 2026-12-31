@@ -543,6 +543,17 @@ impl Memory {
     }
 }
 
+#[cfg(test)]
+impl Memory {
+    /// Whether all numbers are numbers: what moves, what scrolls and what can be touched.
+    pub fn is_sound(&self) -> bool {
+        let springs = self.springs.values().map(|moving| moving.spring.value());
+        let scrolls = self.scrolls.values().map(|scroll| scroll.offset);
+        let hits = self.hits.iter().flat_map(|hit| hit.area).map(f64::from);
+        springs.chain(scrolls).chain(hits).all(f64::is_finite)
+    }
+}
+
 fn sample(finger: &Finger, phase: Phase, time: f64) -> Sample {
     let lifts = phase == Phase::Up;
     let speed = |tracker: &VelocityTracker| {

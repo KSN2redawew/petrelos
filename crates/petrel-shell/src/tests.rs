@@ -4,17 +4,17 @@
 use super::*;
 
 const FRAME: f64 = 1.0 / 120.0;
-const BOTTOM: f32 = HEIGHT - 8.0;
+pub(crate) const BOTTOM: f32 = HEIGHT - 8.0;
 
-struct Phone {
-    shell: Shell,
+pub(crate) struct Phone {
+    pub shell: Shell,
     scene: Scene,
     text: Text,
-    now: f64,
+    pub now: f64,
 }
 
 impl Phone {
-    fn new(pose: &str) -> Self {
+    pub fn new(pose: &str) -> Self {
         let mut phone = Self {
             shell: Shell::new(),
             scene: Scene::default(),
@@ -27,7 +27,7 @@ impl Phone {
         phone
     }
 
-    fn frame(&mut self) -> bool {
+    pub fn frame(&mut self) -> bool {
         self.now += FRAME;
         self.shell
             .set_time(self.now, Some(1_798_744_500 + self.now as i64));
@@ -41,7 +41,7 @@ impl Phone {
         }
     }
 
-    fn rest(&mut self) {
+    pub fn rest(&mut self) {
         let end = (0..1500).position(|_| !self.frame());
         assert!(
             end.is_some(),
@@ -50,7 +50,16 @@ impl Phone {
         );
     }
 
-    fn tap(&mut self, (x, y): (f32, f32)) {
+    /// The same, unless the game goes on by itself.
+    pub fn rest_or_fly(&mut self) {
+        if self.showing() == "Glide" {
+            self.frames(200);
+        } else {
+            self.rest();
+        }
+    }
+
+    pub fn tap(&mut self, (x, y): (f32, f32)) {
         self.shell.touch(0, Phase::Down, x, y, self.now);
         self.frames(3);
         self.shell.touch(0, Phase::Up, x, y, self.now);
@@ -58,7 +67,7 @@ impl Phone {
     }
 
     /// Moves a finger in a straight line at an even speed.
-    fn swipe(&mut self, from: (f32, f32), to: (f32, f32), seconds: f64) {
+    pub fn swipe(&mut self, from: (f32, f32), to: (f32, f32), seconds: f64) {
         self.drag(from, to, seconds, 0.0);
     }
 
@@ -77,19 +86,19 @@ impl Phone {
         self.frame();
     }
 
-    fn open(&mut self, i: usize) {
+    pub fn open(&mut self, i: usize) {
         self.tap(self.shell.stage.icon(i));
     }
 
-    fn close(&mut self) {
+    pub fn close(&mut self) {
         self.swipe((200.0, BOTTOM), (200.0, BOTTOM - 220.0), 0.1);
     }
 
-    fn showing(&self) -> &'static str {
+    pub fn showing(&self) -> &'static str {
         self.shell.showing()
     }
 
-    fn window(&self, i: usize) -> (f64, f64, f64) {
+    pub fn window(&self, i: usize) -> (f64, f64, f64) {
         self.shell.stage.is_open(i)
     }
 }
