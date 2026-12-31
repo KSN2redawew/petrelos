@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The apps. Each one keeps its own state and describes its page in `show`.
 
+mod android;
 mod calculator;
 mod calendar;
 mod check;
@@ -10,15 +11,20 @@ mod files;
 mod glide;
 mod monitor;
 mod notes;
+mod package;
 mod settings;
 mod sheet;
 mod viewer;
 mod wifi;
 
-use petrel_render::Icon;
+use std::sync::Arc;
 
-use crate::icons;
+use petrel_render::{Icon, Look, Painter, Rect, Stamp, rgb};
+
+use crate::android::GUESTS;
+use crate::system::System;
 use crate::ui::Ui;
+use crate::{FOAM, faded, icons};
 
 pub(crate) use clock::left as time_left;
 
@@ -26,6 +32,12 @@ pub(crate) trait App {
     /// Draws the app and answers touches. The page is `WIDTH` by `HEIGHT` points; the top 48 belong to
     /// the status bar, and the last 30 to the edge that closes the app.
     fn show(&mut self, ui: &mut Ui);
+
+    /// It comes to the front.
+    fn opened(&mut self) {}
+
+    /// The frame is done. Called also if the app was not in it.
+    fn after(&mut self, _system: &mut System) {}
 
     /// Its card was thrown away. It begins at its first page the next time, but forgets nothing that
     /// somebody made in it.
@@ -67,6 +79,55 @@ pub(crate) const APPS: [Info; 10] = [
     info("Test", icons::PULSE, 0x6A5A8C),
     info("Files", icons::FOLDER, 0x3F6E9A),
 ];
+/// All places for apps: these, and then the Android apps that somebody put on the home screen.
+pub(crate) const ALL: usize = APPS.len() + GUESTS;
+
+/// The place among the Android apps.
+pub(crate) fn slot(app: usize) -> Option<usize> {
+    app.checked_sub(APPS.len())
+}
+
+/// How an app looks from outside. `None` if there is nothing in that place.
+pub(crate) struct Face {
+    pub name: String,
+    pub icon: Icon,
+    pub color: u32,
+    /// Its own coloured picture, instead of the icon.
+    pub stamp: Option<Arc<Stamp>>,
+}
+
+pub(crate) fn face(system: &System, app: usize) -> Option<Face> {
+    if let Some(info) = APPS.get(app) {
+        return Some(Face {
+            name: info.name.to_owned(),
+            icon: info.icon,
+            color: info.color,
+            stamp: None,
+        });
+    }
+    system.guest(slot(app)?).map(|guest| Face {
+        name: guest.info.name.clone(),
+        icon: icons::PACKAGE,
+        color: 0x3B7350,
+        stamp: guest.info.icon.clone(),
+    })
+}
+
+/// Draws an app's sign on its tile.
+pub(crate) fn tile(p: &mut Painter, face: &Face, r: Rect, radius: f32, opacity: f32) {
+    let (x, y) = r.center();
+    if let Some(stamp) = &face.stamp {
+        // Android's icons bring their own shape. A light tile makes them all alike.
+        p.shape(r, Look::paint(faded(FOAM, opacity), radius));
+        let before = p.enter((0.0, 0.0), 1.0, (0.0, 0.0), opacity);
+        p.stamped(r.grow(-r.w * 0.13), r.w * 0.1, stamp);
+        p.leave(before);
+        return;
+    }
+    p.shape(r, Look::paint(rgb(face.color, opacity), radius));
+    p.icon(x, y, face.icon, r.w / 2.0, faded(FOAM, opacity));
+}
+
 pub(crate) const CLOCK: usize = 0;
 pub(crate) const NOTES: usize = 1;
 pub(crate) const DRAW: usize = 2;
@@ -74,7 +135,7 @@ pub(crate) const SETTINGS: usize = 3;
 pub(crate) const FILES: usize = 9;
 
 pub(crate) fn all() -> Vec<Box<dyn App>> {
-    vec![
+    let mut all: Vec<Box<dyn App>> = vec![
         Box::new(clock::Clock::new()),
         Box::new(notes::Notes::new()),
         Box::new(draw::Draw::new()),
@@ -85,5 +146,7 @@ pub(crate) fn all() -> Vec<Box<dyn App>> {
         Box::new(glide::Glide::new()),
         Box::new(check::Check::new()),
         Box::new(files::Files::new()),
-    ]
+    ];
+    all.extend((0..GUESTS).map(|slot| Box::new(android::Android::new(slot)) as Box<dyn App>));
+    all
 }

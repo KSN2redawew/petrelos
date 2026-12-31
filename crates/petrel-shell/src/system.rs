@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use petrel_render::{Color, Land, Photo, rgb};
 
+use crate::android::Guests;
 use crate::files::{Asker, FileAnswer, FileCommand, Work};
 
 /// The colours to choose from for what stands out.
@@ -278,6 +279,7 @@ pub(crate) struct System {
     pub work: Option<Work>,
     /// The picture from a file that is shown in this frame.
     pub photo: Option<Arc<Photo>>,
+    pub android: Guests,
     file_commands: Vec<(Asker, FileCommand)>,
     file_answers: Vec<(Asker, FileAnswer)>,
     asked: u64,
@@ -329,6 +331,7 @@ impl System {
             has_files: false,
             work: None,
             photo: None,
+            android: Guests::default(),
             file_commands: Vec::new(),
             file_answers: Vec::new(),
             asked: 0,

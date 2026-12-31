@@ -6,6 +6,7 @@
 use crate::filing::Disk;
 use crate::system::{TIMES, Timer};
 use crate::tests::{BOTTOM, Phone};
+use crate::visiting::invite;
 use crate::{Charge, HEIGHT, Phase, Request, WIDTH, apps::APPS, keyboard};
 
 struct Random(u64);
@@ -60,6 +61,8 @@ impl Monkey {
         phone.shell.set_can_vibrate();
         phone.disk = Some(Disk::new());
         phone.shell.set_can_light();
+        invite(&mut phone, "One");
+        invite(&mut phone, "Two");
         phone.shell.set_measurement("");
         if random.below(4) == 0 {
             phone.shell.system.passcode = Some("2580".to_owned());
@@ -194,7 +197,7 @@ impl Monkey {
                 }
             }
             14 | 15 => {
-                let icon = self.random.below(APPS.len());
+                let icon = self.random.below(APPS.len() + 2);
                 let at = self.phone.shell.stage.icon(icon);
                 let finger = self.press(at);
                 self.frame();

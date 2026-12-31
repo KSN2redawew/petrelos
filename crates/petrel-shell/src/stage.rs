@@ -5,12 +5,13 @@
 use petrel_motion::{Spring, VelocityTracker, project, rubber_band};
 use petrel_render::{Align, Behind, Glass, Look, Painter, Rect, Veil, mix, rgb};
 
-use crate::apps::{APPS, App, CLOCK, SETTINGS, time_left};
+use crate::apps::{self, ALL, APPS, App, CLOCK, SETTINGS, time_left};
 use crate::controls::{self, Controls, Part};
 use crate::home::{Home, TILE};
 use crate::keyboard::Keyboard;
 use crate::system::{Charge, LIGHTS, Link, Request, System, Timer};
 use crate::ui::{Feel, Memory, Style, Theme, Ui, id, nth};
+use crate::wifi::fit;
 use crate::{
     BOLD, FOAM, HEAVY, HEIGHT, INK, MARGIN, MEDIUM, WIDTH, ease, faded, icons, lerp, part, time,
 };
@@ -212,7 +213,7 @@ impl Stage {
         };
         Self {
             apps: crate::apps::all(),
-            windows: (0..APPS.len()).map(window).collect(),
+            windows: (0..ALL).map(window).collect(),
             front: 0,
             row: Vec::new(),
             home: Home::new(),
@@ -284,7 +285,7 @@ impl Stage {
         } else if self.overview() {
             "recents"
         } else if self.opened() {
-            APPS[self.front].name
+            APPS.get(self.front).map_or("Android", |app| app.name)
         } else {
             "home"
         }
@@ -377,6 +378,7 @@ impl Stage {
             }
         }
         self.front = i;
+        self.apps[i].opened();
         self.row.retain(|&app| app != i);
         self.row.push(i);
         let window = &mut self.windows[i];
@@ -463,6 +465,41 @@ impl Stage {
             }
         }
         self.arrange();
+    }
+
+    /// The screen goes off, and with it all apps out of sight.
+    pub fn rest(&mut self, system: &mut System) {
+        for app in &mut self.apps {
+            app.after(system);
+        }
+    }
+
+    /// What apps asked for while they were drawn.
+    pub fn after(&mut self, memory: &mut Memory, system: &mut System) {
+        self.rest(system);
+        let over = std::mem::take(&mut system.android.over);
+        if over && self.opened() && apps::slot(self.front).is_some() {
+            self.go_home(memory, 0.0);
+            memory.wake();
+        }
+        if let Some(i) = system.android.leaves.take() {
+            self.forget(i);
+            memory.wake();
+        }
+        if let Some(i) = system.android.opens.take() {
+            self.open(i);
+            memory.wake();
+        }
+    }
+
+    /// An app that is not on the home screen any more has no card either.
+    fn forget(&mut self, i: usize) {
+        if let Some(at) = self.position(i) {
+            self.row.remove(at);
+            self.apps[i].closed();
+            self.windows[i].open.jump(0.0);
+            self.arrange();
+        }
     }
 
     /// Whether everything that moves was moved for `dt` seconds. False once it all rests.
@@ -1099,7 +1136,7 @@ impl Stage {
         self.lock_screen(ui, lock, pad);
         ui.group((0.0, rise), 1.0, center, shown, |ui| {
             // The front one last. Apps that close are in front of cards.
-            let others = (0..APPS.len()).filter(|&i| i != self.front);
+            let others = (0..ALL).filter(|&i| i != self.front);
             for i in others.chain([self.front]).collect::<Vec<_>>() {
                 if self.windows[i].open.value() > 0.002 {
                     self.app(ui, i, (back, center), pull);
@@ -1119,7 +1156,7 @@ impl Stage {
     /// Leaves out what is behind the largest app.
     fn cover(&self, p: &mut Painter, rise: f32, back: (f32, (f32, f32))) {
         let mut largest = (0.0, Rect::default());
-        for i in 0..APPS.len() {
+        for i in 0..ALL {
             if self.windows[i].open.value() <= 0.002 {
                 continue;
             }
@@ -1227,9 +1264,16 @@ impl Stage {
             let dark = rgb(0x02090D, 0.45 * part(a, 0.0, 0.3));
             ui.p.shadow_around(frame, radius, 24.0, dark);
         }
-        let info = &APPS[i];
+        let Some(info) = apps::face(ui.system, i) else {
+            return;
+        };
         let theme = ui.theme;
-        let color = mix(rgb(info.color, 1.0), theme.paper, page);
+        let tile = if info.stamp.is_some() {
+            FOAM
+        } else {
+            rgb(info.color, 1.0)
+        };
+        let color = mix(tile, theme.paper, page);
         ui.p.shape(frame, Look::paint(color, radius));
         let (x, y) = frame.center();
         ui.group(
@@ -1237,7 +1281,13 @@ impl Stage {
             frame.w / TILE,
             (x, y),
             1.0 - part(a, 0.02, 0.26),
-            |ui| ui.p.icon(x, y, info.icon, 32.0, FOAM),
+            |ui| match &info.stamp {
+                Some(stamp) => {
+                    let r = Rect::new(x - TILE / 2.0, y - TILE / 2.0, TILE, TILE);
+                    ui.p.stamped(r.grow(-TILE * 0.13), TILE * 0.1, stamp);
+                }
+                None => ui.p.icon(x, y, info.icon, 32.0, FOAM),
+            },
         );
         ui.scope = nth(id("app"), i);
         ui.deaf = !ready || pull > 0.05 || locked;
@@ -1260,20 +1310,11 @@ impl Stage {
         let named = part(lift, 0.55, 1.0) * a;
         if named > 0.0 {
             let tile = Rect::new(frame.x + 6.0, frame.y - 40.0, 28.0, 28.0);
-            let color = rgb(info.color, named);
-            ui.p.shape(tile, Look::paint(color, 9.0));
-            let (x, y) = tile.center();
-            ui.p.icon(x, y, info.icon, 16.0, faded(FOAM, named));
+            apps::tile(ui.p, &info, tile, 9.0, named);
+            let y = tile.center().1;
+            let name = fit(ui.p, &info.name, 16.0, BOLD, frame.w - 60.0);
             let ink = faded(FOAM, named);
-            ui.p.text(
-                tile.x + 37.0,
-                y + 5.5,
-                info.name,
-                16.0,
-                BOLD,
-                ink,
-                Align::Left,
-            );
+            ui.p.text(tile.x + 37.0, y + 5.5, &name, 16.0, BOLD, ink, Align::Left);
         }
     }
 
@@ -1432,7 +1473,7 @@ impl Stage {
         let a = self.covered() * l;
         let in_app = part(a, 0.55, 0.95) * (1.0 - part(q, 0.0, 0.35));
         // The game has a sky of its own.
-        let ink = if APPS[self.front].name == "Glide" {
+        let ink = if APPS.get(self.front).is_some_and(|app| app.name == "Glide") {
             FOAM
         } else {
             mix(INK, FOAM, ui.theme.dark)

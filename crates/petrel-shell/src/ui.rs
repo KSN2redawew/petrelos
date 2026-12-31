@@ -537,6 +537,11 @@ impl Memory {
         true
     }
 
+    /// Another frame is needed.
+    pub fn wake(&mut self) {
+        self.moving = true;
+    }
+
     /// Takes everything away from the fingers, because something came in front.
     pub fn let_go(&mut self, time: f64) {
         while let Some(finger) = self.fingers.first() {

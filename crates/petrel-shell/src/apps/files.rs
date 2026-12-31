@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use petrel_render::{Align, Color, Icon, Look, Rect, rgb};
 
+use crate::android::AndroidCommand;
 use crate::apps::viewer::Viewer;
 use crate::apps::{App, FILES};
 use crate::files::{
@@ -418,9 +419,13 @@ impl Files {
         self.step = Some(Step::To(Page::About(key)));
     }
 
-    /// Every way to open a file that ends in .apk leads here. It shows the file's details. Whatever
-    /// can do more with such a file starts from this place.
+    /// Every way to open a file that ends in .apk leads here. It shows what the app is, and offers to
+    /// run it.
     fn open_apk(&mut self, ui: &mut Ui, path: &Path) {
+        if ui.system.android.can_run {
+            let look = AndroidCommand::Look(path.to_owned());
+            ui.system.android.commands.push(look);
+        }
         self.about(ui, path.to_owned());
     }
 
@@ -736,6 +741,9 @@ impl Files {
         let name = last(&about.path);
         let title = fit(ui.p, &name, TITLE, HEAVY, WIDTH - 84.0);
         let cut = title != name;
+        let package =
+            matches!(&about.details, Some(Ok(details)) if details.kind == FileKind::Package);
+        let package = (package && ui.system.android.can_run).then(|| about.path.clone());
         let come = f32::from(u8::from(about.details.is_some()));
         let come = ui.to(nth(page, 1), come, 0.18, 1.0).clamp(0.0, 1.0);
         let went = ui.page(page, &title, true, |ui| {
@@ -749,6 +757,9 @@ impl Files {
                 None => return ui.y,
             };
             ui.group((0.0, 0.0), 1.0, (0.0, 0.0), come, |ui| {
+                if let Some(path) = &package {
+                    super::package::show(ui, path);
+                }
                 let mut rows = vec![("Kind", kind_name(details.kind).to_owned())];
                 let more = if details.more { "More than " } else { "" };
                 rows.extend(details.size.map(|size| ("Size", format!("{more}{}", bytes(size)))));

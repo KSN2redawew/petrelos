@@ -1,0 +1,288 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Android apps under fingers. The apps are only made up here: `petrel-android` runs real ones.
+
+use std::sync::Arc;
+
+use petrel_render::Stamp;
+
+use crate::android::{AndroidCommand, AndroidDraw, AndroidFrame, AndroidInfo, AndroidNews, GUESTS};
+use crate::apps::{APPS, FILES};
+use crate::tests::Phone;
+use crate::{HEIGHT, Phase, Shell, WIDTH, keyboard, rgb};
+
+const FIRST: usize = APPS.len();
+const BACK: (f32, f32) = (34.0, 70.0);
+
+/// An app that counts taps, writes what is typed, and stops when it reads "x".
+pub(crate) struct Runner {
+    pub log: Vec<AndroidCommand>,
+    /// For each place on the home screen: whether it runs, taps, and text.
+    runs: [Option<(usize, String)>; GUESTS],
+    news: Vec<AndroidNews>,
+    icon: Arc<Stamp>,
+}
+
+impl Runner {
+    pub fn new() -> Self {
+        Self {
+            log: Vec::new(),
+            runs: Default::default(),
+            news: Vec::new(),
+            icon: Arc::new(Stamp::new((8, 8), vec![200; 256]).unwrap()),
+        }
+    }
+
+    fn picture(&self, slot: usize) -> Option<AndroidNews> {
+        let (taps, text) = self.runs[slot].as_ref()?;
+        let mut draws = vec![
+            // Clips that nobody closes must not reach what the shell draws after it.
+            AndroidDraw::Clip {
+                x: 0.0,
+                y: 0.0,
+                w: 90.0,
+                h: 900.0,
+            },
+            AndroidDraw::Pop,
+            AndroidDraw::Pop,
+        ];
+        draws.push(AndroidDraw::Text {
+            x: 20.0,
+            baseline: 60.0,
+            size: 20.0,
+            bold: true,
+            color: rgb(0, 1.0),
+            text: format!("{taps} {text}"),
+        });
+        draws.push(AndroidDraw::Outline {
+            x: 20.0,
+            y: 100.0,
+            w: 100.0,
+            h: 50.0,
+            radius: 10.0,
+            width: 2.0,
+            color: rgb(0, 1.0),
+        });
+        draws.push(AndroidDraw::Picture {
+            x: 20.0,
+            y: 200.0,
+            w: 100.0,
+            h: 50.0,
+            picture: Arc::clone(&self.icon),
+        });
+        draws.push(AndroidDraw::Clip {
+            x: 0.0,
+            y: 0.0,
+            w: 1.0,
+            h: 1.0,
+        });
+        let types = *taps > 1;
+        let frame = Arc::new(AndroidFrame { draws, types });
+        Some(AndroidNews::Frame { slot, frame })
+    }
+
+    pub fn exchange(&mut self, shell: &mut Shell) -> bool {
+        for command in shell.android_commands() {
+            let mut changed = None;
+            match &command {
+                AndroidCommand::Look(path) => {
+                    let info = AndroidInfo {
+                        package: "org.example.taps".to_owned(),
+                        name: "Taps".to_owned(),
+                        version: "1.0".to_owned(),
+                        icon: Some(Arc::clone(&self.icon)),
+                        wants: vec!["Internet".to_owned()],
+                    };
+                    self.news.push(AndroidNews::Looked {
+                        path: path.clone(),
+                        info: Ok(info),
+                    });
+                }
+                AndroidCommand::Start { slot, .. } => {
+                    self.runs[*slot] = Some((0, String::new()));
+                    changed = Some(*slot);
+                }
+                AndroidCommand::Touch { slot, phase, .. } => {
+                    if let Some(run) = &mut self.runs[*slot]
+                        && *phase == Phase::Up
+                    {
+                        run.0 += 1;
+                        changed = Some(*slot);
+                    }
+                }
+                AndroidCommand::Type { slot, text } if text == "x" => {
+                    self.runs[*slot] = None;
+                    let why = Some("It did something wrong.".to_owned());
+                    self.news.push(AndroidNews::Over { slot: *slot, why });
+                }
+                AndroidCommand::Type { slot, text } => {
+                    if let Some(run) = &mut self.runs[*slot] {
+                        run.1.push_str(text);
+                        changed = Some(*slot);
+                    }
+                }
+                AndroidCommand::Back(slot) => {
+                    self.runs[*slot] = None;
+                    let slot = *slot;
+                    self.news.push(AndroidNews::Over { slot, why: None });
+                }
+                AndroidCommand::Stop(slot) => self.runs[*slot] = None,
+                AndroidCommand::Delete(_) | AndroidCommand::Show { .. } => {}
+            }
+            self.news
+                .extend(changed.and_then(|slot| self.picture(slot)));
+            self.log.push(command);
+        }
+        shell.set_android(std::mem::take(&mut self.news))
+    }
+}
+
+/// Puts an app on the home screen.
+pub(crate) fn invite(phone: &mut Phone, name: &str) {
+    phone.android.get_or_insert_with(Runner::new);
+    let info = AndroidInfo {
+        package: name.to_owned(),
+        name: name.to_owned(),
+        ..AndroidInfo::default()
+    };
+    let android = &mut phone.shell.system.android;
+    assert!(android.add("/home/Taps.apk".into(), info).is_some());
+}
+
+/// A phone with the app on the home screen, open.
+fn visited() -> Phone {
+    let mut phone = Phone::new("home");
+    invite(&mut phone, "Taps");
+    phone.rest();
+    phone.open(FIRST);
+    phone.rest();
+    phone
+}
+
+fn log(phone: &mut Phone) -> Vec<AndroidCommand> {
+    std::mem::take(&mut phone.android.as_mut().unwrap().log)
+}
+
+#[test]
+fn an_app_opens_counts_and_rests_out_of_sight() {
+    let mut phone = visited();
+    assert_eq!(phone.showing(), "Android");
+    assert!(matches!(
+        log(&mut phone)[..],
+        [AndroidCommand::Start { slot: 0, .. }]
+    ));
+    phone.tap((200.0, 300.0));
+    phone.rest();
+    assert_eq!(phone.shell.stage.text(FIRST), "1 ");
+    let touch = log(&mut phone);
+    let AndroidCommand::Touch { phase, x, y, .. } = touch[0] else {
+        panic!("{touch:?}");
+    };
+    assert_eq!(phase, Phase::Down);
+    assert!((x - 200.0).abs() + (y - 208.0).abs() < 0.01, "{x} {y}");
+
+    phone.close();
+    phone.rest();
+    assert_eq!(phone.showing(), "home");
+    let show = |seen| AndroidCommand::Show { slot: 0, seen };
+    assert_eq!(log(&mut phone).last(), Some(&show(false)));
+    phone.open(FIRST);
+    phone.rest();
+    assert_eq!(log(&mut phone), [show(true)], "it still runs");
+    assert_eq!(phone.shell.stage.text(FIRST), "1 ");
+    phone.shell.lock();
+    assert_eq!(phone.shell.android_commands(), [show(false)]);
+}
+
+#[test]
+fn typing_reaches_it_and_a_broken_app_starts_again() {
+    let mut phone = visited();
+    phone.tap((200.0, 300.0));
+    phone.tap((200.0, 300.0));
+    phone.rest();
+    let board = HEIGHT - keyboard::TALL;
+    assert!(phone.shell.memory.focus.is_some(), "the keyboard is up");
+    // Somewhere on its second row are letters.
+    phone.tap((WIDTH / 2.0, board + 90.0));
+    phone.rest();
+    let text = phone.shell.stage.text(FIRST);
+    assert!(text.starts_with("2 ") && text.len() == 3, "{text:?}");
+
+    phone.shell.write(crate::Key::Char('x'));
+    phone.frames(2);
+    phone.rest();
+    assert_eq!(phone.showing(), "Android");
+    assert_eq!(
+        phone.shell.stage.text(FIRST),
+        "2 y".replace('y', &text[2..])
+    );
+    log(&mut phone);
+    // The button is the only thing there, so it is found from top to bottom.
+    for y in (260..500).step_by(20) {
+        phone.tap((WIDTH / 2.0, y as f32));
+    }
+    phone.rest();
+    let starts = |command: &AndroidCommand| matches!(command, AndroidCommand::Start { .. });
+    assert!(log(&mut phone).iter().any(starts));
+}
+
+#[test]
+fn back_ends_it_and_a_thrown_card_stops_it() {
+    let mut phone = visited();
+    phone.tap(BACK);
+    phone.frames(4);
+    phone.rest();
+    assert_eq!(phone.showing(), "home");
+    log(&mut phone);
+    phone.open(FIRST);
+    phone.rest();
+    assert!(matches!(
+        log(&mut phone)[..],
+        [AndroidCommand::Start { .. }]
+    ));
+    phone.swipe((200.0, HEIGHT - 8.0), (200.0, HEIGHT - 280.0), 0.5);
+    phone.rest();
+    if phone.showing() != "recents" {
+        phone.shell.stage.cards();
+        phone.rest();
+    }
+    phone.swipe((200.0, 450.0), (200.0, 60.0), 0.08);
+    phone.rest();
+    assert!(log(&mut phone).contains(&AndroidCommand::Stop(0)));
+}
+
+#[test]
+fn files_offers_to_open_and_to_remove_it() {
+    let mut phone = Phone::new("home");
+    phone.disk = Some(crate::filing::Disk::new());
+    phone.android = Some(Runner::new());
+    phone.open(FILES);
+    phone.rest();
+    // Downloads, and the only file in it.
+    for at in [(200.0, 348.0), (200.0, 208.0)] {
+        phone.tap(at);
+        phone.frames(4);
+        phone.rest();
+    }
+    let button = (WIDTH / 2.0, 287.0);
+    phone.tap(button);
+    phone.rest();
+    assert_eq!(
+        phone.showing(),
+        "Android",
+        "{}",
+        phone.shell.stage.text(FILES)
+    );
+    phone.close();
+    phone.rest();
+    phone.open(FILES);
+    phone.rest();
+    phone.tap((WIDTH / 2.0, 370.0));
+    phone.rest();
+    assert!(phone.shell.system.guest(0).is_none());
+    assert!(log(&mut phone).contains(&AndroidCommand::Stop(0)));
+    phone.close();
+    phone.rest();
+    phone.open(FIRST);
+    phone.rest();
+    assert_eq!(phone.showing(), "home", "nothing is left in its place");
+}

@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::filing::Disk;
+use crate::visiting::Runner;
 use petrel_render::{Behind, Planner};
 
 const FRAME: f64 = 1.0 / 120.0;
@@ -15,6 +16,8 @@ pub(crate) struct Phone {
     pub now: f64,
     /// Without one there are no files.
     pub disk: Option<Disk>,
+    /// Without one no Android app can run.
+    pub android: Option<Runner>,
 }
 
 impl Phone {
@@ -25,6 +28,7 @@ impl Phone {
             text: Text::new(),
             now: 0.0,
             disk: None,
+            android: None,
         };
         phone.shell.set_time(0.0, Some(1_798_744_500));
         assert!(phone.shell.pose(pose));
@@ -40,7 +44,9 @@ impl Phone {
             .shell
             .frame(FRAME, &mut self.scene, &mut self.text, (1440, 3168));
         let disk = self.disk.as_mut();
-        moves | disk.is_some_and(|disk| disk.exchange(&mut self.shell))
+        let files = disk.is_some_and(|disk| disk.exchange(&mut self.shell));
+        let android = self.android.as_mut();
+        moves | files | android.is_some_and(|runner| runner.exchange(&mut self.shell))
     }
 
     /// How many things are drawn.

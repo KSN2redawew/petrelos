@@ -5,6 +5,7 @@
 //! speed. Drawing only reads them, so every movement can be caught and turned around at any point, and
 //! any number of them can run at the same time.
 
+mod android;
 mod apps;
 mod controls;
 mod files;
@@ -27,13 +28,16 @@ use stage::Stage;
 use system::{LANDS, System, Timer};
 use ui::Memory;
 
+pub use android::{
+    ANDROID_SIZE, AndroidCommand, AndroidDraw, AndroidFrame, AndroidInfo, AndroidNews, android_face,
+};
 pub use files::{
     Asker, Contents, DOCUMENTS, DOWNLOADS, Details, Drawing, DrawnLine, FileAnswer, FileCommand,
     FileEntry, FileKind, HOME, Listing, Opened, PICTURES, Sort, Space, Verb, View, Work, Zone,
     bytes, label,
 };
 pub use meter::Meter;
-pub use petrel_render::Photo;
+pub use petrel_render::{Photo, Stamp};
 pub use system::{Charge, Health, Link, Network, Problem, Request, Security, Wifi, WifiCommand};
 pub use ui::{Feel, Key};
 
@@ -217,6 +221,17 @@ impl Shell {
         self.system.tell_files(answers, work)
     }
 
+    /// What shall be done with Android apps since the last call.
+    pub fn android_commands(&mut self) -> Vec<AndroidCommand> {
+        std::mem::take(&mut self.system.android.commands)
+    }
+
+    /// What they did. Before the first call there is nobody who runs any, and nothing in the shell
+    /// offers it. True if the picture changes with it.
+    pub fn set_android(&mut self, news: Vec<AndroidNews>) -> bool {
+        self.system.android.tell(news)
+    }
+
     /// Tells that the phone has a motor that works.
     pub fn set_can_vibrate(&mut self) {
         self.system.can_vibrate = true;
@@ -291,6 +306,8 @@ impl Shell {
         self.system.watches_wifi = false;
         self.memory.let_go(self.memory.now);
         self.stage.lock();
+        // No frame comes after this one, so apps hear now that nobody sees them.
+        self.stage.rest(&mut self.system);
     }
 
     /// What is in front, or on its way there.
@@ -447,6 +464,7 @@ impl Shell {
         if self.stage.has_front() {
             self.stage.front(&mut p, memory, system, theme);
         }
+        self.stage.after(memory, system);
         if system.watches_wifi && !watched {
             system.next_scan = 0.0;
         }
@@ -472,3 +490,5 @@ mod filing;
 mod monkey;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod visiting;

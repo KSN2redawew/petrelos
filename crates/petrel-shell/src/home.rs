@@ -4,8 +4,9 @@
 use petrel_motion::Spring;
 use petrel_render::{Align, Glass, Look, Rect, rgb};
 
-use crate::apps::APPS;
+use crate::apps::{self, ALL};
 use crate::ui::{Feel, Id, Kind, Ui, id, nth};
+use crate::wifi::fit;
 use crate::{FOAM, HEAVY, MARGIN, MEDIUM, Phase, WIDTH, ease, faded, lerp, part, time};
 
 pub(crate) const TILE: f32 = 64.0;
@@ -17,7 +18,7 @@ const STEP: f32 = DOCK.w / COLUMNS as f32;
 const ICON: Id = id("icon");
 
 pub(crate) struct Home {
-    /// The place of each app.
+    /// The place of each app. Those of Android apps that are not there are free.
     places: Vec<usize>,
     /// Where each icon is now, by its middle.
     at: Vec<(Spring, Spring)>,
@@ -37,7 +38,7 @@ fn middle(place: usize) -> (f32, f32) {
 
 impl Home {
     pub fn new() -> Self {
-        let places: Vec<usize> = (0..APPS.len()).collect();
+        let places: Vec<usize> = (0..ALL).collect();
         let at = places.iter().map(|&place| {
             let (x, y) = middle(place);
             let spring = |v: f32| Spring::new(f64::from(v), 0.34, 0.82);
@@ -105,7 +106,7 @@ impl Home {
         );
         let mut opened = None;
         let last = self.held.map(|held| held.0);
-        let order = (0..APPS.len()).filter(|&i| Some(i) != last).chain(last);
+        let order = (0..ALL).filter(|&i| Some(i) != last).chain(last);
         for i in order.collect::<Vec<_>>() {
             if let Some(app) = self.tile(ui, i, arrived, front, away(i)) {
                 opened = Some(app);
@@ -122,6 +123,7 @@ impl Home {
         front: Option<(usize, f32)>,
         away: bool,
     ) -> Option<usize> {
+        let app = apps::face(ui.system, i)?;
         let key = nth(ICON, i);
         if ui.long(key) {
             let (x, y) = (self.at[i].0.value() as f32, self.at[i].1.value() as f32);
@@ -159,7 +161,6 @@ impl Home {
         if away {
             return tapped.then_some(i); // the icon is the app now
         }
-        let app = &APPS[i];
         let down = ui.pressed(key);
         let lifted = ui.to(nth(key, 1), f32::from(u8::from(held)), 0.28, 0.7);
         // Each icon comes in a little after the one to its left and below.
@@ -186,14 +187,14 @@ impl Home {
                 let shade = rgb(0x02090D, 0.42 * lifted.min(1.0));
                 ui.p.shadow(r, 21.0, 18.0, shade);
             }
-            ui.p.shape(r, Look::paint(rgb(app.color, 1.0), 21.0));
-            ui.p.icon(cx, cy, app.icon, 32.0, FOAM);
+            apps::tile(ui.p, &app, r, 21.0, 1.0);
             // The dock needs no names. A name fades while its icon is on the way there.
             let named = part(DOCK.y - 8.0 - cy, 0.0, 30.0) * (1.0 - lifted.clamp(0.0, 1.0));
             if named > 0.0 {
                 let color = faded(FOAM, named);
                 let y = cy + TILE / 2.0 + 20.0;
-                ui.p.text(cx, y, app.name, 13.0, MEDIUM, color, Align::Center);
+                let name = fit(ui.p, &app.name, 13.0, MEDIUM, STEP - 6.0);
+                ui.p.text(cx, y, &name, 13.0, MEDIUM, color, Align::Center);
             }
         });
         tapped.then_some(i)
