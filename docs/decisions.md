@@ -2,6 +2,21 @@
 
 Newest first. Each entry says what was decided, why, and what it rests on.
 
+## 2027-01-01: Bluetooth on the kernel's stack, with a chip start of our own
+
+`crates/petrel-bluetooth` finds devices, pairs with them, and makes keyboards, mice and game controllers work. Nothing of it was tested on the phone, with a real chip or with a real device.
+
+- **The chip.** The kernel's driver for Qualcomm's chips needs a description in the device tree that the phone does not have. So `chip/` does its work: power, version, patch, settings, speed, and then the kernel's plain H4 line discipline takes the serial port. The order and the numbers are those of Linux's `btqca.c` and `hci_qca.c`; the code is our own, because theirs is GPL-2.0-only.
+- **Power.** `/dev/btpower` gets one request, on or off. Its others can write to cells that keep their contents, or stop the kernel. Loading the driver writes nothing (read from its machine code). It also adds a switch to rfkill that turns the chip on, so nothing may ever unblock "all" there.
+- **Sleep.** H4 does not know the chip's way of falling asleep. It is switched off in the settings before they are sent, and the serial driver is told to stay awake. Both cost power while Bluetooth is on. How much is not known.
+- **Files.** The patch is `brhbtfw20.tlv` or alike, by the chip's version, and the settings `brhbtnv20.bin` or the variant for the board. If the expected name is missing and there is exactly one other candidate, that one is used, and the log says so. We have not seen the phone's files yet.
+- **The address** is made up at every start of the phone, like for Wi-Fi. Keys stay in memory, because there is no storage. So devices have to be paired again after a restart.
+- **Pairing.** Nobody can find the phone, and only paired devices can connect. `Command::Pair` is the user's yes: a device without display and keys is then paired without a question, and nothing proves that it is the right one. Questions from any other device are refused.
+- **Input.** Classic devices go to the kernel's `hidp`. For Low Energy a thread of ours reads the reports and gives them to `/dev/uhid`, because the kernel has no driver for that. Mice that change their address come back only if the kernel is told to give the chip their key (`Set Device Flags`).
+- **Left out:** sound, because the phone has none yet, files, and tethering. Other devices can be paired, but `Device::usable` says that they are of no use.
+
+Seen working in a virtual machine (Linux 7.1, not the phone's 6.18) with `tools/bluetooth-test.sh`: pretended controllers and devices, but the kernel's real Bluetooth on both sides. All kinds of pairing, wrong codes, input and the keyboard's light, coming back, off and on again, and the whole way from a pretended chip on a serial line to a mouse that moves. A pretended chip only does what we think that a real one does.
+
 ## 2027-01-01: The same kernel, built with more room
 
 Drivers, battery firmware and Wi-Fi firmware need about 36 MB, and test-102's `Image` has room for 26.7 MB. `.github/workflows/kernel.yml` builds the same commit with the same sources again and puts 40 MiB of noise into its initramfs, which `petrel-image` takes out later. See `kernel/README.md`. Reading the firmware from the phone instead would have needed storage drivers, and the maintainer decided against that.
