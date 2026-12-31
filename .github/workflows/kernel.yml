@@ -1,0 +1,168 @@
+name: Kernel
+
+# The kernel of op13_kernel_6.18, release test-102, with more room for PetrelOS inside. That repository
+# is only read. The steps are the ones of its own build.yml.
+
+on:
+  push:
+    paths:
+      - .github/workflows/kernel.yml
+      - kernel/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kernel
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 6G
+      CCACHE_COMPRESS: 'true'
+      OP13_LOGGER: '0'
+      OP13_PERF: '1'
+      OP13_MEMCOMP: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: petrelos
+      - uses: actions/checkout@v4
+        with:
+          repository: palazik/op13_kernel_6.18
+          ref: 87e0e29d6e4d474f430fb44da52f909a775ec4ef
+          path: kernel
+
+      - name: Our changes
+        run: |
+          python3 petrelos/kernel/prepare.py kernel petrelos/kernel/pins.txt 40
+          git -C kernel diff
+
+      - name: Image tool
+        run: |
+          cd petrelos
+          rustup toolchain install
+          cargo test --locked -p petrel-image
+          cargo build --locked --release -p petrel-image
+          cp target/release/petrel-image ~/petrel-image
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost /usr/share/swift /usr/local/.ghcup
+          sudo docker image prune -af > /dev/null || true
+          df -h /
+
+      - name: Swap
+        run: |
+          sudo swapoff -a || true
+          avail=$(df --output=avail -BG /mnt | tail -1 | tr -dc 0-9)
+          size=$(( avail - 8 < 32 ? avail - 8 : 32 ))
+          [ "$size" -ge 16 ] || { echo "::error::only ${avail}G free on /mnt, no room for 16G of swap"; exit 1; }
+          sudo fallocate -l "${size}G" /mnt/op13.swap && sudo chmod 600 /mnt/op13.swap
+          sudo mkswap -q /mnt/op13.swap && sudo swapon /mnt/op13.swap
+          free -h; df -h /mnt
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/host-tools
+          key: host-tools-pahole1.30-bindgen0.72.1-noble
+
+      - name: Host packages
+        run: |
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc > /dev/null
+          echo "deb http://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" | sudo tee /etc/apt/sources.list.d/llvm-22.list > /dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bc bison flex libssl-dev libelf-dev libdw-dev zlib1g-dev cmake cpio lz4 zstd \
+            ccache kmod python3 clang-22 lld-22 llvm-22 zip unzip
+          /usr/lib/llvm-22/bin/clang --version | head -1
+          T=$HOME/host-tools
+          if [ ! -x "$T/bin/pahole" ]; then
+            git clone -q --depth 1 --branch v1.30 --recurse-submodules --shallow-submodules \
+              https://github.com/acmel/dwarves /tmp/dwarves
+            cmake -S /tmp/dwarves -B /tmp/dwarves/build -DCMAKE_BUILD_TYPE=Release -D__LIB=lib \
+              -DBUILD_SHARED_LIBS=OFF -DCMAKE_INSTALL_PREFIX="$T" > /dev/null
+            make -C /tmp/dwarves/build -j"$(nproc)" > /dev/null
+            make -C /tmp/dwarves/build install > /dev/null
+          fi
+          echo "$T/bin" >> "$GITHUB_PATH"
+          "$T/bin/pahole" --version
+          rustup toolchain install 1.91.1 --profile minimal --component rust-src --component rustfmt > /dev/null
+          rustup default 1.91.1
+          [ -x "$T/bin/bindgen" ] || cargo install -q bindgen-cli --version 0.72.1 --locked --root "$T"
+          echo "LIBCLANG_PATH=/usr/lib/llvm-22/lib" >> "$GITHUB_ENV"
+          rustc --version; "$T/bin/bindgen" --version
+
+      - name: Sources
+        working-directory: kernel
+        run: |
+          bash scripts/fetch.sh
+          cat src/pins.lock
+          case $(git -C src/touch-drivers rev-parse HEAD) in
+            a7843e6*) ;;
+            *) echo "::error::touch-drivers is not the commit test-102 had"; exit 1 ;;
+          esac
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-${{ github.run_id }}
+          restore-keys: ccache-
+
+      - name: Kernel
+        working-directory: kernel
+        run: bash scripts/build_gki.sh
+      - name: SoC modules
+        working-directory: kernel
+        run: bash scripts/build_soc.sh
+      - name: Techpack modules
+        working-directory: kernel
+        run: bash scripts/build_tp.sh
+      - name: OnePlus boot modules
+        working-directory: kernel
+        run: bash scripts/build_oplus.sh
+      - name: OnePlus extra modules
+        working-directory: kernel
+        run: bash scripts/build_extra.sh
+      - name: Other OnePlus drivers
+        working-directory: kernel
+        run: bash scripts/build_vendor.sh
+      - name: Display driver
+        working-directory: kernel
+        run: bash scripts/build_display.sh
+
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: .ccache
+          key: ccache-${{ github.run_id }}
+
+      - name: Boot image
+        working-directory: kernel
+        run: bash scripts/build_bootimg.sh
+
+      - name: Empty the room
+        run: |
+          mkdir dist
+          python3 -I - <<'EOF'
+          import struct
+          image = open("kernel/out/boot/boot-full.img", "rb").read()
+          size, = struct.unpack_from("<I", image, 8)
+          open("full-Image", "wb").write(image[4096:4096 + size])
+          EOF
+          ~/petrel-image empty --kernel full-Image --drop lib/petrel-room --out dist/Image
+          ~/petrel-image inspect --kernel dist/Image
+          cp kernel/out/gki/.config dist/config
+          cp kernel/out/gki/Module.symvers kernel/src/pins.lock dist/
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-test-102-room
+          path: dist
+          retention-days: 90

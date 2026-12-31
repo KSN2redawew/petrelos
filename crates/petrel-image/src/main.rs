@@ -19,11 +19,13 @@ use cpio::Entry;
 const USAGE: &str = "\
 usage:
   petrel-image inspect --kernel Image
+  petrel-image empty --kernel Image --drop FILE --out Image
   petrel-image build --kernel Image --init petrel-init --modules LIST --deny LIST --out boot.img
                      [--cmdline TEXT] [--kernel-out Image] [--system DIR --start FILE]
                      [--allow MODULE] [--ramdisk DIR]
 
 inspect  shows the module layer built into the kernel
+empty    takes one file out of that layer, which leaves its place as room
 build    replaces it with PetrelOS and packs a boot image (header v4, no patch level, no signature).
          With --system and --start it brings programs and starts them by itself. --allow lifts one
          rule that the deny list marks for this. --ramdisk takes a folder of files that do not fit into
@@ -49,6 +51,7 @@ fn main() -> Result<()> {
     match command.as_str() {
         "inspect" => inspect(&options),
         "build" => build(&options),
+        "empty" => empty(&options),
         _ => bail!("{USAGE}"),
     }
 }
@@ -77,6 +80,21 @@ fn inspect(options: &BTreeMap<String, String>) -> Result<()> {
     for entry in cpio::read(&archive)? {
         println!("{:06o} {:>9} {}", entry.mode, entry.data.len(), entry.name);
     }
+    Ok(())
+}
+
+fn empty(options: &BTreeMap<String, String>) -> Result<()> {
+    let mut image = read(required(options, "kernel")?)?;
+    let drop = required(options, "drop")?;
+    let layer = kernel::find_layer(&image)?;
+    let mut entries = cpio::read(&kernel::unpack_layer(&image, layer)?)?;
+    let before = entries.len();
+    entries.retain(|entry| entry.name != drop);
+    ensure!(entries.len() + 1 == before, "the layer has no {drop}");
+    let packed = kernel::replace_layer(&mut image, layer, &cpio::write(&entries)?)?;
+    let out = required(options, "out")?;
+    fs::write(out, &image).with_context(|| format!("cannot write {out}"))?;
+    println!("{out}: the layer takes {packed} of {} bytes", layer.room());
     Ok(())
 }
 
