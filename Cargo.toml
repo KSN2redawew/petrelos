@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/petrel-android",
     "crates/petrel-apk",
     "crates/petrel-demo",
     "crates/petrel-display",

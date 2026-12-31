@@ -1,0 +1,23 @@
+[package]
+name = "petrel-android"
+description = "Runs Android apps for the PetrelOS shell, each locked in a process of its own"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "petrel-android-check"
+path = "src/check.rs"
+
+[dependencies]
+libc = "0.2.192"
+petrel-apk = { path = "../petrel-apk" }
+petrel-render = { path = "../petrel-render" }
+petrel-shell = { path = "../petrel-shell" }
+rustix = { version = "1.1", features = ["event", "fs", "process", "thread"] }
+
+[lints]
+workspace = true

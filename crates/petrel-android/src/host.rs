@@ -1,0 +1,614 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The shell's side: starts the processes, passes on what the shell says, and checks what comes back.
+
+use std::collections::HashMap;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use petrel_shell::{
+    ANDROID_SIZE, AndroidCommand, AndroidDraw, AndroidFrame, AndroidInfo, AndroidNews, Phase,
+    Shell, Stamp,
+};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat, openat2};
+
+use crate::ASKED;
+use crate::wire::{MOST_IN, MOST_OUT, Message, Parts, draw, from, to};
+
+/// Pixels in a point, on the phone.
+const DENSITY: f32 = 1440.0 / 396.0;
+/// How long an app may take to begin, and to answer.
+const BEGINS: Duration = Duration::from_secs(40);
+const ANSWERS: Duration = Duration::from_secs(10);
+/// How long it may take to save when it shall end.
+const ENDS: Duration = Duration::from_secs(2);
+/// The most that all pictures of an app may take, in bytes.
+const PICTURES: usize = 64 << 20;
+const MOST_DRAWN: u32 = 6000;
+const MOST_CLIPS: usize = 64;
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+struct Shared {
+    /// What is new, and which process it comes from.
+    news: Mutex<Vec<(u64, AndroidNews)>>,
+    /// What apps saved, by their package names. It is gone when the phone restarts, like all files.
+    saved: Mutex<HashMap<String, Vec<u8>>>,
+    wake: Box<dyn Fn() + Send + Sync>,
+    root: PathBuf,
+    empty: PathBuf,
+    program: PathBuf,
+}
+
+/// An app's process, as long as anybody is interested in it.
+struct Running {
+    number: u64,
+    say: Sender<Message>,
+    state: Arc<State>,
+}
+
+struct State {
+    seen: AtomicBool,
+    /// It was told to end, and nothing that it says matters any more, except for what it saves.
+    ends: AtomicBool,
+}
+
+impl Running {
+    fn say(&self, message: Message) {
+        // If its thread is gone, the news say so.
+        let _ = self.say.send(message);
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.state.ends.store(true, Relaxed);
+        self.say(Message::new(to::QUIT));
+    }
+}
+
+/// What an app is started for.
+#[derive(Clone, Copy)]
+enum Aim {
+    Look,
+    Run { slot: usize, dark: bool },
+}
+
+/// All Android apps.
+pub struct Android {
+    shared: Arc<Shared>,
+    running: HashMap<usize, Running>,
+    looks: Option<Running>,
+    started: u64,
+}
+
+impl Android {
+    /// `root` is the folder that the shell sees as "/", `empty` a folder without anything in it, and
+    /// `program` one that calls `run_if_asked`. `wake` is called from other threads whenever there is
+    /// something for `exchange`.
+    pub fn new(
+        root: PathBuf,
+        empty: PathBuf,
+        program: PathBuf,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            shared: Arc::new(Shared {
+                news: Mutex::new(Vec::new()),
+                saved: Mutex::new(HashMap::new()),
+                wake: Box::new(wake),
+                root,
+                empty,
+                program,
+            }),
+            running: HashMap::new(),
+            looks: None,
+            started: 0,
+        }
+    }
+
+    /// Hands over what is new on both sides. True if the picture changes with it.
+    pub fn exchange(&mut self, shell: &mut Shell) -> bool {
+        let news = self.pass(shell.android_commands());
+        shell.set_android(news)
+    }
+
+    /// Does what is asked for, and returns what is new.
+    pub fn pass(&mut self, commands: Vec<AndroidCommand>) -> Vec<AndroidNews> {
+        for command in commands {
+            self.obey(command);
+        }
+        let news = std::mem::take(&mut *lock(&self.shared.news));
+        let mut told = Vec::new();
+        for (number, news) in news {
+            let of = |running: &Running| running.number == number;
+            if self.looks.as_ref().is_some_and(of) {
+                self.looks = None;
+                told.push(news);
+            } else if let Some(slot) = self
+                .running
+                .iter()
+                .find_map(|(slot, running)| of(running).then_some(*slot))
+            {
+                match news {
+                    AndroidNews::Frame { .. } => self.say(slot, Message::new(to::NEXT)),
+                    AndroidNews::Over { .. } => drop(self.running.remove(&slot)),
+                    _ => {}
+                }
+                told.push(news);
+            }
+        }
+        told
+    }
+
+    fn say(&self, slot: usize, message: Message) {
+        if let Some(running) = self.running.get(&slot) {
+            running.say(message);
+        }
+    }
+
+    fn obey(&mut self, command: AndroidCommand) {
+        match command {
+            AndroidCommand::Look(path) => self.looks = Some(self.start(path, Aim::Look)),
+            AndroidCommand::Start { slot, path, dark } => {
+                // The old one goes first.
+                self.running.remove(&slot);
+                let running = self.start(path, Aim::Run { slot, dark });
+                self.running.insert(slot, running);
+            }
+            AndroidCommand::Touch { slot, phase, x, y } => {
+                let phase = match phase {
+                    Phase::Down => 0,
+                    Phase::Move => 1,
+                    Phase::Up => 2,
+                    Phase::Cancel => 3,
+                };
+                let message = Message::new(to::TOUCH).byte(phase).numbers(&[x, y]);
+                self.say(slot, message);
+            }
+            AndroidCommand::Type { slot, text } => {
+                self.say(slot, Message::new(to::TYPE).bytes(text.as_bytes()));
+            }
+            AndroidCommand::Delete(slot) => self.say(slot, Message::new(to::DELETE)),
+            AndroidCommand::Back(slot) => self.say(slot, Message::new(to::BACK)),
+            AndroidCommand::Show { slot, seen } => {
+                if let Some(running) = self.running.get(&slot) {
+                    running.state.seen.store(seen, Relaxed);
+                    running.say(Message::new(to::SHOW).byte(u8::from(seen)));
+                }
+            }
+            AndroidCommand::Stop(slot) => drop(self.running.remove(&slot)),
+        }
+    }
+
+    fn start(&mut self, path: PathBuf, aim: Aim) -> Running {
+        self.started += 1;
+        let (say, said) = channel();
+        let state = Arc::new(State {
+            seen: AtomicBool::new(true),
+            ends: AtomicBool::new(false),
+        });
+        let teller = Teller {
+            number: self.started,
+            shared: Arc::clone(&self.shared),
+            path,
+            aim,
+            say: say.clone(),
+            state: Arc::clone(&state),
+            pictures: HashMap::new(),
+            bytes: 0,
+            package: String::new(),
+            told: false,
+        };
+        thread::spawn(move || {
+            if let Some((teller, why)) = teller.run(said) {
+                teller.over(Some(&why));
+            }
+        });
+        Running {
+            number: self.started,
+            say,
+            state,
+        }
+    }
+}
+
+/// Speaks for one process.
+struct Teller {
+    number: u64,
+    shared: Arc<Shared>,
+    path: PathBuf,
+    aim: Aim,
+    say: Sender<Message>,
+    state: Arc<State>,
+    pictures: HashMap<u64, Arc<Stamp>>,
+    bytes: usize,
+    package: String,
+    /// The shell has heard how it ended.
+    told: bool,
+}
+
+/// Something came that an app's process never says.
+struct Nonsense;
+
+impl Teller {
+    /// Starts the process and passes on what is said to it. Returns why that did not work.
+    fn run(self, said: Receiver<Message>) -> Option<(Self, String)> {
+        let bytes = match read(&self.shared.root, &self.path) {
+            Ok(bytes) => bytes,
+            Err(error) => return Some((self, format!("the file cannot be read ({error})"))),
+        };
+        let child = Command::new(&self.shared.program)
+            .arg(ASKED)
+            .arg(&self.shared.empty)
+            .env_clear()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn();
+        let mut child = match child {
+            Ok(child) => child,
+            Err(error) => return Some((self, format!("it cannot be started ({error})"))),
+        };
+        let (Some(mut line), Some(answers)) = (child.stdin.take(), child.stdout.take()) else {
+            return Some((self, "it cannot be started".to_owned()));
+        };
+        thread::spawn(move || self.listen(child, answers));
+        let package = Message::new(to::PACKAGE).raw(&bytes);
+        drop(bytes);
+        // It ends when the process is gone, or nobody has anything to say to it any more.
+        let mut next = Some(package);
+        while let Some(message) = next {
+            if message.send(&mut line).is_err() {
+                break;
+            }
+            next = said.recv().ok();
+        }
+        None
+    }
+
+    fn tell(&self, news: AndroidNews) {
+        if !self.state.ends.load(Relaxed) {
+            lock(&self.shared.news).push((self.number, news));
+            (self.shared.wake)();
+        }
+    }
+
+    fn over(mut self, why: Option<&str>) {
+        self.end(why);
+    }
+
+    fn end(&mut self, why: Option<&str>) {
+        if std::mem::replace(&mut self.told, true) {
+            return;
+        }
+        let why = why.map(str::to_owned);
+        self.tell(match self.aim {
+            Aim::Look => AndroidNews::Looked {
+                path: self.path.clone(),
+                info: Err(why.unwrap_or_else(|| "it says nothing about itself".to_owned())),
+            },
+            Aim::Run { slot, .. } => AndroidNews::Over { slot, why },
+        });
+    }
+
+    /// Hears what the process says until it is gone, and ends it if it does not answer.
+    fn listen(mut self, mut child: Child, mut answers: ChildStdout) {
+        let why = self.hear(&mut answers);
+        // It may have ended by itself already. Otherwise it has no right to go on.
+        let _ = child.kill();
+        let _ = child.wait();
+        self.end(Some(why));
+    }
+
+    fn hear(&mut self, answers: &mut ChildStdout) -> &'static str {
+        const GONE: &str = "It stopped and did not say why.";
+        const STUCK: &str = "It did not answer any more.";
+        const WRONG: &str = "It sent something that makes no sense.";
+        let mut waiting = Vec::new();
+        let mut chunk = vec![0; 256 << 10];
+        let mut began = Some(Instant::now());
+        let mut asked: Option<Instant> = None;
+        let mut ends: Option<Instant> = None;
+        loop {
+            let now = Instant::now();
+            if self.state.ends.load(Relaxed) {
+                ends.get_or_insert(now);
+            }
+            let late = |since: Option<Instant>, most| since.is_some_and(|at| now - at > most);
+            let slow = if began.is_some() { BEGINS } else { ANSWERS };
+            if late(ends, ENDS) || late(began, BEGINS) || late(asked, slow) {
+                return STUCK;
+            }
+            // Out of sight it rests, and there is nothing to ask.
+            let watched = self.state.seen.load(Relaxed) || began.is_some() || ends.is_some();
+            let wait = Timespec {
+                tv_sec: if watched { 2 } else { 60 },
+                tv_nsec: 0,
+            };
+            let mut sources = [PollFd::new(&*answers, PollFlags::IN)];
+            match poll(&mut sources, Some(&wait)) {
+                Ok(0) => {
+                    if watched && asked.is_none() && began.is_none() {
+                        asked = Some(now);
+                        let _ = self.say.send(Message::new(to::PING));
+                    }
+                    continue;
+                }
+                Ok(_) => {}
+                Err(rustix::io::Errno::INTR) => continue,
+                Err(_) => return GONE,
+            }
+            let count = match answers.read(&mut chunk) {
+                Ok(0) | Err(_) => return GONE,
+                Ok(count) => count,
+            };
+            waiting.extend_from_slice(&chunk[..count]);
+            asked = None;
+            let mut from = 0;
+            while let Some(head) = waiting.get(from..from + 4) {
+                let long = u32::from_le_bytes([head[0], head[1], head[2], head[3]]) as usize;
+                if long == 0 || long > MOST_OUT {
+                    return WRONG;
+                }
+                let Some(message) = waiting.get(from + 4..from + 4 + long) else {
+                    break;
+                };
+                if message[0] == from::FRAME {
+                    began = None;
+                }
+                if self.take(message[0], &mut Parts(&message[1..])).is_err() {
+                    return WRONG;
+                }
+                from += 4 + long;
+            }
+            waiting.drain(..from);
+        }
+    }
+
+    /// Does what one message says, if it can be true.
+    fn take(&mut self, kind: u8, parts: &mut Parts) -> Result<(), Nonsense> {
+        self.understand(kind, parts).ok_or(Nonsense)
+    }
+
+    fn understand(&mut self, kind: u8, parts: &mut Parts) -> Option<()> {
+        let slot = match self.aim {
+            Aim::Run { slot, .. } => slot,
+            Aim::Look => 0,
+        };
+        match kind {
+            from::INFO if self.package.is_empty() => {
+                let info = information(parts)?;
+                self.package.clone_from(&info.package);
+                match self.aim {
+                    Aim::Look => {
+                        self.told = true;
+                        let path = self.path.clone();
+                        let info = Ok(info);
+                        self.tell(AndroidNews::Looked { path, info });
+                        let _ = self.say.send(Message::new(to::QUIT));
+                    }
+                    Aim::Run { dark, .. } => {
+                        let saved = lock(&self.shared.saved).get(&self.package).cloned();
+                        let message = Message::new(to::START)
+                            .numbers(&[ANDROID_SIZE.0, ANDROID_SIZE.1, DENSITY])
+                            .byte(u8::from(dark))
+                            .bytes(&saved.unwrap_or_default());
+                        let _ = self.say.send(message);
+                    }
+                }
+            }
+            from::PICTURE => {
+                let number = parts.long()?;
+                let picture = picture(parts)??;
+                let (w, h) = picture.size();
+                self.bytes += (w * h * 4) as usize;
+                if self.bytes > PICTURES {
+                    return None;
+                }
+                self.pictures.insert(number, picture);
+            }
+            from::FORGET => {
+                self.pictures.clear();
+                self.bytes = 0;
+            }
+            from::FRAME => {
+                let frame = Arc::new(self.frame(parts)?);
+                self.tell(AndroidNews::Frame { slot, frame });
+            }
+            from::SAYS => self.tell(AndroidNews::Says {
+                slot,
+                text: parts.text()?,
+            }),
+            from::VIBRATES => self.tell(AndroidNews::Vibrates {
+                slot,
+                long: parts.byte()? != 0,
+            }),
+            from::SAVED if !self.package.is_empty() => {
+                let bytes = parts.bytes()?.to_vec();
+                lock(&self.shared.saved).insert(self.package.clone(), bytes);
+            }
+            from::PONG => {}
+            from::OVER => {
+                let why = parts.text()?;
+                self.end((!why.is_empty()).then_some(&why));
+            }
+            _ => return None,
+        }
+        parts.is_empty().then_some(())
+    }
+
+    fn frame(&self, parts: &mut Parts) -> Option<AndroidFrame> {
+        let types = parts.byte()? != 0;
+        let count = parts.number()?;
+        if count > MOST_DRAWN {
+            return None;
+        }
+        let mut draws = Vec::new();
+        let mut clips = 0_usize;
+        for _ in 0..count {
+            let thing = self.thing(parts)?;
+            match thing {
+                AndroidDraw::Clip { .. } => clips += 1,
+                AndroidDraw::Pop => clips = clips.checked_sub(1)?,
+                _ => {}
+            }
+            if clips > MOST_CLIPS {
+                return None;
+            }
+            draws.push(thing);
+        }
+        Some(AndroidFrame { draws, types })
+    }
+
+    fn thing(&self, parts: &mut Parts) -> Option<AndroidDraw> {
+        Some(match parts.byte()? {
+            draw::SHAPE => {
+                let [x, y, w, h, radius] = parts.numbers()?;
+                AndroidDraw::Shape {
+                    x,
+                    y,
+                    w: w.max(0.0),
+                    h: h.max(0.0),
+                    radius: radius.max(0.0),
+                    color: color(parts)?,
+                }
+            }
+            draw::OUTLINE => {
+                let [x, y, w, h, radius, width] = parts.numbers()?;
+                AndroidDraw::Outline {
+                    x,
+                    y,
+                    w: w.max(0.0),
+                    h: h.max(0.0),
+                    radius: radius.max(0.0),
+                    width: width.clamp(0.0, 200.0),
+                    color: color(parts)?,
+                }
+            }
+            draw::TEXT => {
+                let [x, baseline, size] = parts.numbers()?;
+                AndroidDraw::Text {
+                    x,
+                    baseline,
+                    size: size.clamp(1.0, 160.0),
+                    bold: parts.byte()? != 0,
+                    color: color(parts)?,
+                    text: clean(&parts.text()?),
+                }
+            }
+            draw::PICTURE => {
+                let [x, y, w, h] = parts.numbers()?;
+                AndroidDraw::Picture {
+                    x,
+                    y,
+                    w: w.max(0.0),
+                    h: h.max(0.0),
+                    picture: Arc::clone(self.pictures.get(&parts.long()?)?),
+                }
+            }
+            draw::CLIP => {
+                let [x, y, w, h] = parts.numbers()?;
+                AndroidDraw::Clip {
+                    x,
+                    y,
+                    w: w.max(0.0),
+                    h: h.max(0.0),
+                }
+            }
+            draw::POP => AndroidDraw::Pop,
+            draw::LINE => {
+                let [x, y, x2, y2, width] = parts.numbers()?;
+                AndroidDraw::Line {
+                    from: (x, y),
+                    to: (x2, y2),
+                    width: width.clamp(0.0, 200.0),
+                    color: color(parts)?,
+                }
+            }
+            _ => return None,
+        })
+    }
+}
+
+/// Android's colours have the opacity in front.
+fn color(parts: &mut Parts) -> Option<[f32; 4]> {
+    let argb = parts.number()?;
+    let part = |shift: u32| ((argb >> shift) & 255) as f32 / 255.0;
+    Some([part(16), part(8), part(0), part(24)])
+}
+
+/// `Some(None)` is no picture.
+fn picture(parts: &mut Parts) -> Option<Option<Arc<Stamp>>> {
+    let size = (parts.number()?, parts.number()?);
+    let pixels = parts.bytes()?;
+    if pixels.is_empty() {
+        return Some(None);
+    }
+    Stamp::new(size, pixels.to_vec()).map(|stamp| Some(Arc::new(stamp)))
+}
+
+fn information(parts: &mut Parts) -> Option<AndroidInfo> {
+    let mut text = || Some(clean(&parts.text()?));
+    let (package, name, version) = (text()?, text()?, text()?);
+    let count = parts.number()?;
+    if count > 1000 || package.is_empty() {
+        return None;
+    }
+    let mut wants = Vec::new();
+    for _ in 0..count {
+        let want = wish(&parts.text()?);
+        if !wants.contains(&want) {
+            wants.push(want);
+        }
+    }
+    Some(AndroidInfo {
+        package,
+        name,
+        version,
+        icon: picture(parts)?,
+        wants,
+    })
+}
+
+/// Text without anything that turns it around, hides or breaks lines.
+fn clean(text: &str) -> String {
+    let odd = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}')
+    };
+    text.chars().filter(|&c| !odd(c)).take(600).collect()
+}
+
+/// "android.permission.READ_CONTACTS" is "read contacts".
+fn wish(permission: &str) -> String {
+    let name = permission.rsplit('.').next().unwrap_or(permission);
+    clean(name).replace('_', " ").to_lowercase()
+}
+
+/// Reads a file that must be below `root`, wherever links lead.
+fn read(root: &Path, path: &Path) -> io::Result<Vec<u8>> {
+    let folder = OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let root = openat(CWD, root, folder, Mode::empty())?;
+    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK;
+    let resolve = ResolveFlags::IN_ROOT | ResolveFlags::NO_MAGICLINKS;
+    let file = std::fs::File::from(openat2(root, path, flags, Mode::empty(), resolve)?);
+    let about = file.metadata()?;
+    if !about.is_file() {
+        return Err(io::Error::other("it is not a file"));
+    }
+    let most = MOST_IN as u64 - 1;
+    if about.len() > most {
+        return Err(io::Error::other("it is larger than 128 MB"));
+    }
+    let mut bytes = Vec::with_capacity(about.len() as usize);
+    file.take(most).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}

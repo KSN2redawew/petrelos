@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Runs Android apps for the shell. Their code is interpreted by `petrel-apk`, and as it comes from
+//! anywhere, each app gets a process of its own that can do nothing but compute: it has no files, no
+//! network, no devices and no rights, and the kernel refuses it every call that it does not need. All
+//! it can do is to read messages from the shell's side and to write some back. Those are checked here
+//! before anything is done with them.
+
+mod app;
+mod host;
+mod jail;
+mod wire;
+
+pub use host::Android;
+
+/// Locks this process in for good, tries to get out, and returns what worked. That should be nothing.
+pub fn try_to_escape(empty: &std::path::Path) -> Result<Vec<&'static str>, String> {
+    jail::lock(empty)?;
+    Ok(jail::escapes())
+}
+
+/// Tells a program that it shall be the process of an app. The next argument is an empty folder.
+const ASKED: &str = "--android-app";
+
+/// A program that starts `Android` calls this first of all. If it was started as the process of an
+/// app, it does not return.
+pub fn run_if_asked() {
+    let mut arguments = std::env::args_os().skip(1);
+    if arguments.next().is_none_or(|first| first != ASKED) {
+        return;
+    }
+    let locked = match arguments.next() {
+        Some(empty) => jail::lock(empty.as_ref()),
+        None => Err("no empty folder".to_owned()),
+    };
+    std::process::exit(app::run(locked));
+}

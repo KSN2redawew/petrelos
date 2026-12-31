@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Real processes, with the small apps that `petrel-apk` has for its own tests.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use petrel_android::Android;
+use petrel_shell::{AndroidCommand, AndroidDraw, AndroidNews, Phase, Shell};
+
+const PROGRAM: &str = env!("CARGO_BIN_EXE_petrel-android-check");
+
+struct Place(PathBuf);
+
+impl Place {
+    fn new(name: &str) -> Self {
+        let name = format!("petrel-android-{name}-{}", std::process::id());
+        let place = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(place.join("empty")).unwrap();
+        std::fs::create_dir_all(place.join("root/home")).unwrap();
+        Self(place)
+    }
+
+    fn put(&self, name: &str) {
+        let apps = Path::new(env!("CARGO_MANIFEST_DIR")).join("../petrel-apk/tests/apps");
+        std::fs::copy(apps.join(name), self.0.join("root/home").join(name)).unwrap();
+    }
+
+    fn android(&self) -> Android {
+        let (root, empty) = (self.0.join("root"), self.0.join("empty"));
+        Android::new(root, empty, PROGRAM.into(), || {})
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Waits for news that fit.
+fn wait<T>(android: &mut Android, mut fits: impl FnMut(AndroidNews) -> Option<T>) -> T {
+    let end = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < end {
+        for news in android.pass(Vec::new()) {
+            if let Some(found) = fits(news) {
+                return found;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    panic!("nothing came");
+}
+
+/// Waits until a text that fits is on the screen, and returns where it is.
+fn text(android: &mut Android, wanted: &str) -> (f32, f32) {
+    let mut last = String::new();
+    let end = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < end {
+        for news in android.pass(Vec::new()) {
+            match news {
+                AndroidNews::Frame { frame, .. } => {
+                    last.clear();
+                    for draw in &frame.draws {
+                        if let AndroidDraw::Text {
+                            x, baseline, text, ..
+                        } = draw
+                        {
+                            if text.contains(wanted) {
+                                return (*x, *baseline);
+                            }
+                            last += text;
+                            last += "|";
+                        }
+                    }
+                }
+                AndroidNews::Over { why, .. } => panic!("it is over: {why:?}"),
+                _ => {}
+            }
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    panic!("there is no {wanted:?} in {last:?}");
+}
+
+fn start(name: &str) -> Vec<AndroidCommand> {
+    vec![AndroidCommand::Start {
+        slot: 2,
+        path: format!("/home/{name}").into(),
+        dark: false,
+    }]
+}
+
+fn tap((x, y): (f32, f32)) -> Vec<AndroidCommand> {
+    let touch = |phase| AndroidCommand::Touch {
+        slot: 2,
+        phase,
+        x: x + 2.0,
+        y: y - 4.0,
+    };
+    vec![touch(Phase::Down), touch(Phase::Up)]
+}
+
+#[test]
+fn a_locked_process_can_do_nothing() {
+    let place = Place::new("locked");
+    let output = Command::new(PROGRAM)
+        .arg(place.0.join("empty"))
+        .output()
+        .unwrap();
+    let words = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(words.trim(), "locked: nothing works");
+    // A folder with something in it is not empty.
+    let output = Command::new(PROGRAM).arg(&place.0).output().unwrap();
+    assert!(!output.status.success());
+}
+
+#[test]
+fn an_app_runs_saves_and_goes_on() {
+    let place = Place::new("counter");
+    place.put("Counter.apk");
+    let mut android = place.android();
+    android.pass(vec![AndroidCommand::Look("/home/Counter.apk".into())]);
+    let info = wait(&mut android, |news| match news {
+        AndroidNews::Looked { info, .. } => Some(info.unwrap()),
+        _ => None,
+    });
+    assert!(!info.name.is_empty() && !info.package.is_empty());
+
+    android.pass(start("Counter.apk"));
+    text(&mut android, "Count 0");
+    let button = text_of_button(&mut android, &place);
+    android.pass(tap(button));
+    text(&mut android, "Count 1");
+    android.pass(tap(button));
+    text(&mut android, "Count 2");
+    // Its card is thrown away, and it is opened again.
+    android.pass(vec![AndroidCommand::Stop(2)]);
+    std::thread::sleep(Duration::from_millis(400));
+    android.pass(start("Counter.apk"));
+    text(&mut android, "Count 2");
+}
+
+/// The button of the counter: where the README of `petrel-apk` says it is.
+fn text_of_button(_: &mut Android, _: &Place) -> (f32, f32) {
+    (118.0, 76.0)
+}
+
+#[test]
+fn what_is_no_app_says_so_and_no_way_leads_out() {
+    let place = Place::new("broken");
+    std::fs::write(place.0.join("root/home/Broken.apk"), b"PK\x03\x04 nothing").unwrap();
+    std::fs::write(place.0.join("secret.apk"), b"secret").unwrap();
+    std::os::unix::fs::symlink("../../secret.apk", place.0.join("root/home/Link.apk")).unwrap();
+    let mut android = place.android();
+    for path in [
+        "/home/Broken.apk",
+        "/home/None.apk",
+        "/home/Link.apk",
+        "/home",
+    ] {
+        android.pass(vec![AndroidCommand::Look(path.into())]);
+        let why = wait(&mut android, |news| match news {
+            AndroidNews::Looked { info, .. } => Some(info.unwrap_err()),
+            _ => None,
+        });
+        assert!(why.len() > 5, "{path}: {why}");
+        assert_eq!(
+            why.contains("cannot be read"),
+            path != "/home/Broken.apk",
+            "{why}"
+        );
+    }
+    let start = AndroidCommand::Start {
+        slot: 0,
+        path: "/home/Broken.apk".into(),
+        dark: true,
+    };
+    android.pass(vec![start]);
+    let why = wait(&mut android, |news| match news {
+        AndroidNews::Over { slot: 0, why } => Some(why),
+        _ => None,
+    });
+    assert!(why.is_some());
+}
+
+#[test]
+fn the_shell_opens_an_app_and_gets_its_picture() {
+    let place = Place::new("shell");
+    place.put("Stopwatch.apk");
+    let mut android = place.android();
+    let mut shell = Shell::new();
+    assert!(android.exchange(&mut shell), "it can run apps now");
+    assert!(!android.exchange(&mut shell));
+}
