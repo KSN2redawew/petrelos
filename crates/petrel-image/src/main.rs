@@ -1,0 +1,257 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Puts PetrelOS into a prebuilt kernel and packs an image for `fastboot boot`.
+
+mod cpio;
+mod kernel;
+mod modules;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
+
+use anyhow::{Context, Result, bail, ensure};
+
+use cpio::Entry;
+
+const USAGE: &str = "\
+usage:
+  petrel-image inspect --kernel Image
+  petrel-image build --kernel Image --init petrel-init --modules LIST --deny LIST --out boot.img
+                     [--cmdline TEXT] [--kernel-out Image]
+
+inspect  shows the module layer built into the kernel
+build    replaces it with PetrelOS and packs a boot image (header v4, no patch level, no signature)";
+
+const LAYER_MODULES: &str = "lib/modules/";
+/// Where the modules go. Not /lib/modules: the phone's own ramdisk has the stock kernel's there.
+const MODULES: &str = "petrel/modules/";
+
+fn main() -> Result<()> {
+    let mut args = std::env::args().skip(1);
+    let command = args.next().unwrap_or_default();
+    let mut options = BTreeMap::new();
+    while let Some(flag) = args.next() {
+        let name = flag
+            .strip_prefix("--")
+            .with_context(|| format!("unexpected argument {flag}\n{USAGE}"))?;
+        let value = args
+            .next()
+            .with_context(|| format!("--{name} needs a value\n{USAGE}"))?;
+        options.insert(name.to_owned(), value);
+    }
+    match command.as_str() {
+        "inspect" => inspect(&options),
+        "build" => build(&options),
+        _ => bail!("{USAGE}"),
+    }
+}
+
+fn required<'a>(options: &'a BTreeMap<String, String>, name: &str) -> Result<&'a str> {
+    options
+        .get(name)
+        .map(String::as_str)
+        .with_context(|| format!("--{name} is missing\n{USAGE}"))
+}
+
+fn read(path: &str) -> Result<Vec<u8>> {
+    fs::read(path).with_context(|| format!("cannot read {path}"))
+}
+
+fn inspect(options: &BTreeMap<String, String>) -> Result<()> {
+    let image = read(required(options, "kernel")?)?;
+    let layer = kernel::find_layer(&image)?;
+    let archive = kernel::unpack_layer(&image, layer)?;
+    println!(
+        "initramfs at {:#x}: {} bytes compressed, {} unpacked",
+        layer.offset,
+        layer.size,
+        archive.len()
+    );
+    for entry in cpio::read(&archive)? {
+        println!("{:06o} {:>9} {}", entry.mode, entry.data.len(), entry.name);
+    }
+    Ok(())
+}
+
+fn build(options: &BTreeMap<String, String>) -> Result<()> {
+    let mut image = read(required(options, "kernel")?)?;
+    let init = read(required(options, "init")?)?;
+    check_init(&init)?;
+    let wanted = String::from_utf8(read(required(options, "modules")?)?)?;
+    let deny = String::from_utf8(read(required(options, "deny")?)?)?;
+    let deny = modules::DenyList::parse(&deny)?;
+    let out = PathBuf::from(required(options, "out")?);
+    let cmdline = options.get("cmdline").map_or("", String::as_str);
+
+    let layer = kernel::find_layer(&image)?;
+    let mut old: BTreeMap<String, Vec<u8>> = cpio::read(&kernel::unpack_layer(&image, layer)?)?
+        .into_iter()
+        .filter_map(|entry| {
+            let name = entry.name.strip_prefix(LAYER_MODULES)?.to_owned();
+            Some((name, entry.data))
+        })
+        .collect();
+    let text = |name: &str| -> Result<String> {
+        let data = old
+            .get(name)
+            .with_context(|| format!("the kernel's layer has no {name}"))?;
+        Ok(String::from_utf8(data.clone())?)
+    };
+    let available = modules::Available::new(
+        old.keys().filter(|name| name.ends_with(".ko")).cloned(),
+        &text("modules.dep")?,
+        &text("modules.softdep")?,
+        &text("modules.load")?,
+        &text("k618_batch.load")?,
+    );
+    let module_options = text("modules.options")?;
+    let order = available.select(&wanted, &deny)?;
+
+    let mut entries = vec![
+        Entry::dir("dev"),
+        // The kernel opens the console before init runs, when nothing has filled /dev yet.
+        Entry::char_device("dev/console", 0o600, 5, 1),
+        Entry::char_device("dev/null", 0o666, 1, 3),
+        Entry::file("init", 0o755, init),
+        Entry::dir("petrel"),
+        Entry::dir(MODULES.trim_end_matches('/')),
+    ];
+    let mut load = String::new();
+    for module in &order {
+        let file = &available.files[module];
+        let data = old.remove(file).context("module listed twice")?;
+        entries.push(Entry::file(&format!("{MODULES}{file}"), 0o644, data));
+        load += file;
+        load.push('\n');
+    }
+    entries.push(Entry::file(
+        &format!("{MODULES}load"),
+        0o644,
+        load.into_bytes(),
+    ));
+    entries.push(Entry::file(
+        &format!("{MODULES}options"),
+        0o644,
+        module_options.into_bytes(),
+    ));
+
+    // Checked once more on the result itself: this list is what keeps the phone's data safe.
+    for entry in &entries {
+        ensure!(
+            !(entry.name.ends_with(".ko") && deny.denies(&modules::canonical(&entry.name))),
+            "{} is denied",
+            entry.name
+        );
+    }
+
+    let archive = cpio::write(&entries)?;
+    let packed = kernel::replace_layer(&mut image, layer, &archive)?;
+    if let Some(path) = options.get("kernel-out") {
+        fs::write(path, &image).with_context(|| format!("cannot write {path}"))?;
+    }
+    fs::write(&out, boot_image(&image, cmdline)?)
+        .with_context(|| format!("cannot write {}", out.display()))?;
+    println!(
+        "{}: {} modules, initramfs {} bytes compressed (room for {})",
+        out.display(),
+        order.len(),
+        packed,
+        layer.room()
+    );
+    Ok(())
+}
+
+/// A static AArch64 program: anything else would leave the phone without a working PID 1.
+fn check_init(elf: &[u8]) -> Result<()> {
+    ensure!(
+        elf.get(..6) == Some(b"\x7fELF\x02\x01"),
+        "init is not a 64-bit ELF file"
+    );
+    ensure!(
+        elf.get(18..20) == Some(&183_u16.to_le_bytes()),
+        "init is not an AArch64 program"
+    );
+    let number = |at: usize, len: usize| -> Result<usize> {
+        let raw = elf.get(at..at + len).context("init is truncated")?;
+        let mut bytes = [0; 8];
+        bytes[..len].copy_from_slice(raw);
+        Ok(usize::try_from(u64::from_le_bytes(bytes))?)
+    };
+    let (table, size, count) = (number(32, 8)?, number(54, 2)?, number(56, 2)?);
+    for index in 0..count {
+        const PT_INTERP: usize = 3;
+        ensure!(
+            number(table + index * size, 4)? != PT_INTERP,
+            "init is dynamically linked"
+        );
+    }
+    Ok(())
+}
+
+/// Android boot image, header version 4. OS version and patch level stay 0: a patch level newer
+/// than the ROM's would move the phone's keystore forward (docs/safety.md).
+fn boot_image(kernel: &[u8], cmdline: &str) -> Result<Vec<u8>> {
+    const PAGE: usize = 4096;
+    const HEADER_SIZE: u32 = 1584;
+    const CMDLINE_SIZE: usize = 1536;
+
+    ensure!(
+        cmdline.len() < CMDLINE_SIZE,
+        "the command line is longer than {CMDLINE_SIZE} bytes"
+    );
+    let mut out = Vec::with_capacity(kernel.len() + 2 * PAGE);
+    out.extend_from_slice(b"ANDROID!");
+    for field in [
+        u32::try_from(kernel.len())?,
+        0, // ramdisk size
+        0, // OS version and patch level
+        HEADER_SIZE,
+        0,
+        0,
+        0,
+        0,
+        4, // header version
+    ] {
+        out.extend_from_slice(&field.to_le_bytes());
+    }
+    out.extend_from_slice(cmdline.as_bytes());
+    out.resize(HEADER_SIZE as usize, 0); // the last field, the signature size, is 0
+    out.resize(PAGE, 0);
+    out.extend_from_slice(kernel);
+    out.resize(out.len().next_multiple_of(PAGE), 0);
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn boot_image_layout() {
+        let image = boot_image(&[9; 5000], "petrel.failsafe=60").unwrap();
+        assert_eq!(image.len(), 4096 * 3);
+        assert_eq!(image[8..12], 5000_u32.to_le_bytes());
+        assert_eq!(image[16..20], [0; 4], "no OS version or patch level");
+        assert_eq!(image[40..44], 4_u32.to_le_bytes());
+        assert_eq!(&image[44..62], b"petrel.failsafe=60");
+        assert_eq!(image[4096..4096 + 5000], [9; 5000]);
+        assert!(boot_image(&[], &"x".repeat(1536)).is_err());
+    }
+
+    #[test]
+    fn init_must_be_a_static_aarch64_program() {
+        let mut elf = vec![0; 120];
+        elf[..6].copy_from_slice(b"\x7fELF\x02\x01");
+        elf[18] = 183;
+        elf[32] = 64; // program headers
+        elf[54] = 56;
+        elf[56] = 1;
+        elf[64] = 1; // PT_LOAD
+        check_init(&elf).unwrap();
+        elf[64] = 3; // PT_INTERP
+        assert!(check_init(&elf).is_err());
+        elf[18] = 62;
+        assert!(check_init(&elf).is_err());
+        assert!(check_init(b"#!/bin/sh").is_err());
+    }
+}

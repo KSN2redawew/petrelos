@@ -1,0 +1,27 @@
+# Modules that must never be in a PetrelOS image. petrel-image refuses to build one that needs them.
+# A trailing * matches any ending. See docs/safety.md.
+
+# Phone storage. Without these the kernel cannot reach the flash at all, so nothing can write to it.
+ufs-qcom
+ufs-oplus-dbg
+ufshcd-crypto-qti
+phy-qcom-ufs*
+sdhci-msm
+cqhci
+
+# Fuses, and the secure world (QSEECOM, SMCInvoke)
+nvmem_qfprom
+qfprom-sys
+qseecom_dlkm
+smcinvoke_dlkm
+
+# Firmware updaters
+oplus_bsp_fw_update
+
+# Would run Android's boot sequence, or reset the phone when Android does not appear
+k618_load
+oplus_bsp_dfr_*
+qcom_enhance_watchdog
+
+# Turns on crash-dump resets, which lose the kernel log kept in RAM
+qcom-dload-mode

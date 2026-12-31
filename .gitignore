@@ -1,0 +1,11 @@
+# private notes, phone data and proprietary files: never published
+/private/
+/PROMPT.md
+/CLAUDE.local.md
+/target/
+/out/
+*.img
+*.ko
+*.dtb
+*.cpio
+*.zst

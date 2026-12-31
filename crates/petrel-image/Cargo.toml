@@ -1,0 +1,15 @@
+[package]
+name = "petrel-image"
+description = "Puts PetrelOS into a prebuilt kernel and packs an image for fastboot boot"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow = "1"
+zstd = "0.13"
+
+[lints]
+workspace = true

@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Chooses which kernel modules go into an image, and in which order they load.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use anyhow::{Context, Result, bail, ensure};
+
+/// Module names are written with both `-` and `_`; the kernel treats them as the same.
+pub fn canonical(name: &str) -> String {
+    let name = name.rsplit('/').next().unwrap_or(name);
+    name.strip_suffix(".ko").unwrap_or(name).replace('-', "_")
+}
+
+pub fn lines(text: &str) -> impl Iterator<Item = &str> {
+    text.lines()
+        .map(|line| line.split('#').next().unwrap_or("").trim())
+        .filter(|line| !line.is_empty())
+}
+
+pub struct DenyList(Vec<String>);
+
+impl DenyList {
+    pub fn parse(text: &str) -> Result<Self> {
+        let rules: Vec<_> = lines(text).map(canonical).collect();
+        // An empty list would silently drop the protection of the phone's storage.
+        ensure!(!rules.is_empty(), "the module deny list is empty");
+        Ok(Self(rules))
+    }
+
+    pub fn denies(&self, module: &str) -> bool {
+        self.0.iter().any(|rule| match rule.strip_suffix('*') {
+            Some(prefix) => module.starts_with(prefix),
+            None => module == rule,
+        })
+    }
+}
+
+pub struct Available {
+    /// Canonical name to file name.
+    pub files: BTreeMap<String, String>,
+    dependencies: BTreeMap<String, Vec<String>>,
+    soft: BTreeMap<String, Vec<String>>,
+    first_stage: Vec<String>,
+    second_stage: Vec<String>,
+}
+
+impl Available {
+    pub fn new(
+        files: impl Iterator<Item = String>,
+        dep: &str,
+        softdep: &str,
+        first_stage: &str,
+        second_stage: &str,
+    ) -> Self {
+        let mut dependencies = BTreeMap::new();
+        for line in lines(dep) {
+            if let Some((module, needs)) = line.split_once(':') {
+                let needs = needs.split_whitespace().map(canonical).collect();
+                dependencies.insert(canonical(module), needs);
+            }
+        }
+        let mut soft: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for line in lines(softdep) {
+            let mut words = line.split_whitespace();
+            if words.next() != Some("softdep") {
+                continue;
+            }
+            let Some(module) = words.next() else { continue };
+            let mut before = false;
+            for word in words {
+                match word {
+                    "pre:" => before = true,
+                    "post:" => before = false,
+                    name if before => soft
+                        .entry(canonical(module))
+                        .or_default()
+                        .push(canonical(name)),
+                    _ => {}
+                }
+            }
+        }
+        Self {
+            files: files.map(|file| (canonical(&file), file)).collect(),
+            dependencies,
+            soft,
+            first_stage: lines(first_stage).map(canonical).collect(),
+            second_stage: lines(second_stage).map(canonical).collect(),
+        }
+    }
+
+    /// The modules to load, in order, each after everything it needs.
+    pub fn select(&self, wanted: &str, deny: &DenyList) -> Result<Vec<String>> {
+        let mut roots = BTreeSet::new();
+        for line in lines(wanted) {
+            if line == "@first-stage" {
+                // The kernel's list names storage drivers too: leave the denied ones out.
+                roots.extend(self.first_stage.iter().filter(|m| !deny.denies(m)).cloned());
+            } else {
+                let module = canonical(line);
+                ensure!(!deny.denies(&module), "{module} is asked for, but denied");
+                roots.insert(module);
+            }
+        }
+
+        // The kernel's own order first, for drivers that rely on it without saying so.
+        let known = self.first_stage.iter().chain(&self.second_stage);
+        let ordered = known.filter(|m| roots.contains(*m)).chain(&roots);
+        let mut done = BTreeSet::new();
+        let mut order = Vec::new();
+        for module in ordered {
+            self.visit(module, deny, &mut Vec::new(), &mut done, &mut order)?;
+        }
+        Ok(order)
+    }
+
+    fn visit(
+        &self,
+        module: &str,
+        deny: &DenyList,
+        path: &mut Vec<String>,
+        done: &mut BTreeSet<String>,
+        order: &mut Vec<String>,
+    ) -> Result<()> {
+        if done.contains(module) {
+            return Ok(());
+        }
+        ensure!(
+            !deny.denies(module),
+            "{module} is denied, but needed by {}",
+            path.join(" > ")
+        );
+        ensure!(
+            self.files.contains_key(module),
+            "{module} is not in this kernel's modules (needed by: {})",
+            path.join(" > ")
+        );
+        if path.iter().any(|seen| seen == module) {
+            bail!("module dependencies form a loop: {}", path.join(" > "));
+        }
+        path.push(module.to_owned());
+        for soft in self.soft.get(module).into_iter().flatten() {
+            // Soft dependencies are hints: skip the missing, the denied and the circular ones.
+            let usable = self.files.contains_key(soft) && !deny.denies(soft);
+            if usable && !path.contains(soft) && !self.needs(soft, module) {
+                self.visit(soft, deny, path, done, order)?;
+            }
+        }
+        let needs = self
+            .dependencies
+            .get(module)
+            .with_context(|| format!("{module} is not in modules.dep"))?;
+        for need in needs {
+            self.visit(need, deny, path, done, order)?;
+        }
+        path.pop();
+        if done.insert(module.to_owned()) {
+            order.push(module.to_owned());
+        }
+        Ok(())
+    }
+
+    /// Whether `module` needs `other`. modules.dep already lists dependencies in full depth.
+    fn needs(&self, module: &str, other: &str) -> bool {
+        self.dependencies
+            .get(module)
+            .is_some_and(|needs| needs.iter().any(|need| need == other))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn available() -> Available {
+        Available::new(
+            ["clk.ko", "ufs-qcom.ko", "usb.ko", "phy-a.ko", "disk.ko"]
+                .into_iter()
+                .map(String::from),
+            "clk.ko:\nufs-qcom.ko: clk.ko\nusb.ko: phy-a.ko clk.ko\nphy-a.ko: clk.ko\ndisk.ko: ufs-qcom.ko",
+            "softdep usb pre: ufs_qcom missing phy_a",
+            "ufs-qcom.ko\nclk.ko",
+            "usb.ko\nphy-a.ko",
+        )
+    }
+
+    #[test]
+    fn dependencies_come_first_and_storage_stays_out() {
+        let deny = DenyList::parse("ufs-*").unwrap();
+        let order = available()
+            .select("@first-stage\nusb # comment", &deny)
+            .unwrap();
+        assert_eq!(order, ["clk", "phy_a", "usb"]);
+    }
+
+    #[test]
+    fn refuses_denied_modules_however_they_are_reached() {
+        let deny = DenyList::parse("ufs_qcom").unwrap();
+        assert!(available().select("ufs-qcom", &deny).is_err());
+        let error = available().select("disk", &deny).unwrap_err();
+        assert!(error.to_string().contains("needed by disk"), "{error}");
+        assert!(DenyList::parse("# nothing\n").is_err());
+    }
+}

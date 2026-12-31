@@ -1,0 +1,4 @@
+# The phone's binaries are static: there is no libc on the device to link against.
+[target.aarch64-unknown-linux-musl]
+linker = "rust-lld"
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-self-contained=yes", "-C", "linker-flavor=ld.lld"]
