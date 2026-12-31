@@ -1013,7 +1013,6 @@ impl Stage {
         });
         ui.scope = id("stage");
         if let Some(i) = tapped {
-            ui.feel(Feel::Tick);
             self.open(i);
         }
         if !self.has_front() {

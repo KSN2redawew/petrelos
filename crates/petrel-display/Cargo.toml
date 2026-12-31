@@ -13,7 +13,7 @@ drm = "0.15"
 rustix = { version = "1.1", features = ["time"] }
 
 [dev-dependencies]
-rustix = { version = "1.1", features = ["event"] }
+rustix = { version = "1.1", features = ["event", "mm"] }
 
 [lints]
 workspace = true
