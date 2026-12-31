@@ -1148,6 +1148,10 @@ name = "petrel-motion"
 version = "0.0.1"
 
 [[package]]
+name = "petrel-power"
+version = "0.0.1"
+
+[[package]]
 name = "petrel-render"
 version = "0.0.1"
 dependencies = [
