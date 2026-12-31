@@ -804,3 +804,22 @@ fn seen((open, r): &(f64, Rect)) -> f32 {
     }
     ((r.x + r.w).min(WIDTH) - r.x.max(0.0)).max(0.0)
 }
+
+#[test]
+fn an_empty_note_goes_away_with_its_card() {
+    let mut phone = Phone::new("home");
+    phone.open(1);
+    phone.rest();
+    let empty = phone.scene.len();
+    phone.tap((WIDTH - 62.0, HEIGHT - 86.0));
+    phone.rest();
+    phone.close();
+    phone.swipe((206.0, BOTTOM), (206.0, 700.0), 0.3);
+    phone.rest();
+    let (x, y) = phone.shell.stage.card(1).center();
+    phone.swipe((x, y), (x, y - 300.0), 0.1);
+    phone.rest();
+    phone.open(1);
+    phone.rest();
+    assert_eq!(phone.scene.len(), empty);
+}

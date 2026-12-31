@@ -61,6 +61,19 @@ impl Writing {
                     lines.push((from, at));
                     (from, used) = (at, 0.0);
                 }
+                if wide(word.trim_end()) > WIDE {
+                    // No line has room for it, so it breaks anywhere.
+                    for (i, c) in word.char_indices() {
+                        let long = wide(c.encode_utf8(&mut [0; 4]));
+                        if used + long > WIDE && c != ' ' && at + i > from {
+                            lines.push((from, at + i));
+                            (from, used) = (at + i, 0.0);
+                        }
+                        used += long;
+                    }
+                    at += word.len();
+                    continue;
+                }
                 at += word.len();
                 used += long;
             }
@@ -344,6 +357,8 @@ impl App for Notes {
     fn closed(&mut self) {
         self.pages.jump(&[Page::List]);
         self.pulled = None;
+        self.notes
+            .retain(|note| !note.writing.text.trim().is_empty());
     }
 
     fn show(&mut self, ui: &mut Ui) {
@@ -431,5 +446,16 @@ mod tests {
         let lines = writing.lines(|text| text.len() as f32 * WIDE / 8.0);
         let texts: Vec<_> = lines.iter().map(|&(a, b)| &writing.text[a..b]).collect();
         assert_eq!(texts, ["one two ", "three", "", "four"]);
+    }
+
+    #[test]
+    fn a_word_longer_than_a_line_breaks() {
+        let writing = Writing {
+            text: "ab ccccccccccccccccccéé d".to_owned(),
+            cursor: 0,
+        };
+        let lines = writing.lines(|text| text.chars().count() as f32 * WIDE / 8.0);
+        let texts: Vec<_> = lines.iter().map(|&(a, b)| &writing.text[a..b]).collect();
+        assert_eq!(texts, ["ab ", "cccccccc", "cccccccc", "ccéé d"]);
     }
 }
