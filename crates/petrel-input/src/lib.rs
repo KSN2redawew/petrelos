@@ -123,10 +123,12 @@ impl Tracker {
                 let Some(slot) = self.slots.get_mut(self.slot) else {
                     return false;
                 };
+                // Only a finger on the panel has a position. One that was there before the device
+                // was opened gets no new tracking ID.
                 match axis {
                     AbsoluteAxisCode::ABS_MT_TRACKING_ID => slot.down = value >= 0,
-                    AbsoluteAxisCode::ABS_MT_POSITION_X => slot.x = value,
-                    AbsoluteAxisCode::ABS_MT_POSITION_Y => slot.y = value,
+                    AbsoluteAxisCode::ABS_MT_POSITION_X => (slot.x, slot.down) = (value, true),
+                    AbsoluteAxisCode::ABS_MT_POSITION_Y => (slot.y, slot.down) = (value, true),
                     _ => {}
                 }
             }
@@ -170,6 +172,17 @@ mod tests {
         let code = SynchronizationCode::SYN_REPORT;
         let event = SynchronizationEvent::new(code, 0);
         assert!(tracker.take(EventSummary::Synchronization(event, code, 0)));
+    }
+
+    #[test]
+    fn sees_a_finger_that_was_already_down() {
+        let mut tracker = Tracker::with((0, 100), (0, 200), 2);
+        send(&mut tracker, AbsoluteAxisCode::ABS_MT_POSITION_X, 50);
+        report(&mut tracker);
+        assert_eq!(tracker.fingers().count(), 1);
+        send(&mut tracker, AbsoluteAxisCode::ABS_MT_TRACKING_ID, -1);
+        report(&mut tracker);
+        assert_eq!(tracker.fingers().count(), 0);
     }
 
     #[test]

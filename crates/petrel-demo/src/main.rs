@@ -121,6 +121,7 @@ fn ms(time: Duration) -> u128 {
 /// What happened to the frames.
 struct Times {
     period: Duration,
+    first: Option<Duration>,
     last: Option<Duration>,
     shown: u32,
     missed: u32,
@@ -132,6 +133,7 @@ impl Times {
     fn new(hertz: u32) -> Self {
         Self {
             period: Duration::from_secs(1) / hertz.max(1),
+            first: None,
             last: None,
             shown: 0,
             missed: 0,
@@ -149,6 +151,7 @@ impl Times {
             let periods = gap.as_secs_f32() / self.period.as_secs_f32();
             self.missed += (periods.round() as u32).saturating_sub(1);
         }
+        self.first.get_or_insert(at);
         self.last = Some(at);
     }
 
@@ -164,8 +167,10 @@ impl Times {
             time.map_or(0.0, |time| time.as_secs_f32() * 1000.0)
         };
         let refreshes = self.shown + self.missed;
+        let time = self.last.zip(self.first).map(|(last, first)| last - first);
+        let rate = self.shown.saturating_sub(1) as f32 / time.unwrap_or(self.period).as_secs_f32();
         format!(
-            "{} frames shown, {} missed ({:.2}%), longest gap {:.1} ms\n\
+            "{} frames shown, {rate:.1} per second, {} missed ({:.2}%), longest gap {:.1} ms\n\
              drawing took {:.2} ms (median), {:.2} ms (99%), {:.2} ms (worst); a refresh is {:.2} ms",
             self.shown,
             self.missed,

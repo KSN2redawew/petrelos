@@ -14,6 +14,7 @@ allow = [
 
 [bans]
 wildcards = "deny"
+allow-wildcard-paths = true # our own crates
 
 [sources]
 unknown-registry = "deny"
