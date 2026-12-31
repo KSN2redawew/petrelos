@@ -8,7 +8,7 @@ use ash::{Device, Instance, prelude::VkResult, vk};
 
 use crate::paper::{Land, Paper};
 use crate::scene::{FUSED, Item, KINDS, Scene};
-use crate::text::{ATLAS, Text};
+use crate::text::{ATLAS, TALL, Text};
 
 /// How many frames can be in progress at once.
 pub const SLOTS: usize = 2;
@@ -122,7 +122,7 @@ impl Renderer {
             let world = make.picture(size, levels, DEEP, drawn)?;
             let square = vk::Extent2D {
                 width: ATLAS,
-                height: ATLAS,
+                height: TALL,
             };
             let copied = vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::SAMPLED;
             let atlas = make.picture(square, 1, vk::Format::R8_UNORM, copied)?;
@@ -238,7 +238,7 @@ impl Renderer {
                     vk::BufferUsageFlags::STORAGE_BUFFER,
                 )?;
                 let upload =
-                    make.buffer((ATLAS * ATLAS) as u64, vk::BufferUsageFlags::TRANSFER_SRC)?;
+                    make.buffer((ATLAS * TALL) as u64, vk::BufferUsageFlags::TRANSFER_SRC)?;
                 let sets = [set(item_set)?, set(item_set)?];
                 for (set, behind) in sets.into_iter().zip([&wallpaper, &world]) {
                     let info = vk::DescriptorBufferInfo {

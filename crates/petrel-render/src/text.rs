@@ -10,7 +10,9 @@ use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::{FontRef, GlyphId, MetadataProvider};
 
 static ARCHIVO: &[u8] = include_bytes!("../fonts/Archivo.ttf");
+/// The atlas: how wide it is, and how tall.
 pub(crate) const ATLAS: u32 = 2048;
+pub(crate) const TALL: u32 = 4096;
 
 /// Weight 100 to 900, width 62 to 125.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -69,7 +71,8 @@ pub struct Text {
     pub(crate) pixels: Vec<u8>,
     /// Rows that changed since the atlas was last sent to the GPU.
     pub(crate) dirty: Option<(u32, u32)>,
-    shelf: (u32, u32, u32),
+    /// Rows of the atlas: how far each is filled, where it begins, and how tall it is.
+    rows: Vec<(u32, u32, u32)>,
     full: bool,
 }
 
@@ -87,11 +90,17 @@ impl Text {
             styles: HashMap::new(),
             runs: HashMap::new(),
             slots: HashMap::new(),
-            pixels: vec![0; (ATLAS * ATLAS) as usize],
-            dirty: Some((0, ATLAS)),
-            shelf: (0, 0, 0),
+            pixels: vec![0; (ATLAS * TALL) as usize],
+            dirty: Some((0, TALL)),
+            rows: Vec::new(),
             full: false,
         }
+    }
+
+    /// How many letters and signs there are, and how much of the atlas they take.
+    pub fn drawn(&self) -> (usize, f32) {
+        let used = self.rows.last().map_or(0, |row| row.1 + row.2);
+        (self.slots.len(), used as f32 / TALL as f32)
     }
 
     /// Call before building a frame. Starts the atlas again if the last frame filled it.
@@ -99,8 +108,8 @@ impl Text {
         if self.full {
             self.slots.clear();
             self.pixels.fill(0);
-            self.dirty = Some((0, ATLAS));
-            self.shelf = (0, 0, 0);
+            self.dirty = Some((0, TALL));
+            self.rows.clear();
             self.full = false;
         }
         if self.runs.len() > 2000 {
@@ -193,18 +202,23 @@ impl Text {
         Some(slot)
     }
 
-    /// Finds room on the current row, or starts the next one.
+    /// Finds room in a row of about the same height, or starts a new one.
     fn place(&mut self, w: u32, h: u32) -> Option<(u32, u32)> {
-        let (mut x, mut y, mut tall) = self.shelf;
-        if x + w > ATLAS {
-            (x, y, tall) = (0, y + tall, 0);
+        let fits =
+            |row: &&mut (u32, u32, u32)| row.0 + w <= ATLAS && h <= row.2 && row.2 <= h + h / 3 + 4;
+        if let Some(row) = self.rows.iter_mut().filter(fits).min_by_key(|row| row.2) {
+            row.0 += w;
+            return Some((row.0 - w, row.1));
         }
-        if w > ATLAS || y + h > ATLAS {
+        let y = self.rows.last().map_or(0, |row| row.1 + row.2);
+        // A little taller, for the letters that come next.
+        let tall = (h + h / 8).min(TALL.saturating_sub(y)).max(h);
+        if w > ATLAS || y + tall > TALL {
             self.full = true;
             return None;
         }
-        self.shelf = (x + w, y, tall.max(h));
-        Some((x, y))
+        self.rows.push((w, y, tall));
+        Some((0, y))
     }
 }
 

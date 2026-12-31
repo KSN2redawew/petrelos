@@ -2,6 +2,16 @@
 
 Newest first. Each entry says what was decided, why, and what it rests on.
 
+## 2026-12-31: The interface rehearses before it is seen
+
+Measured on a PC, not on the phone yet.
+
+A frame costs the CPU 0.02 to 0.2 ms, but letters are drawn when they are first needed. The first look at a page took 4 to 8 ms for that, which is a whole frame at 120 Hz. So before the first picture, a hidden copy of the shell opens and closes every app once. That takes about 0.2 seconds at the start, and the first look at a page then costs 0.1 to 0.5 ms.
+
+For all letters to stay in the atlas, zoomed text uses the size it has at rest, or one of a few sizes below that in steps of the square root of two. The atlas is 2048x4096 pixels, 4 MB more than before, and about 80% full after the rehearsal.
+
+`cargo run --release -p petrel-shell --example cost` measures this.
+
 ## 2026-12-31: PetrelOS starts its interface by itself
 
 Tested in QEMU with a program that always fails, not on the phone yet.

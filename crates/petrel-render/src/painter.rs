@@ -355,15 +355,16 @@ impl<'a> Painter<'a> {
         }
     }
 
-    /// Glyphs are drawn at the size they have at rest. While something zooms, a few steps in size
-    /// are enough, so that a long zoom does not fill the atlas.
+    /// Glyphs are drawn at the size they have at rest. While something zooms, that size is used as
+    /// long as it fits, and then others in steps of the square root of two. So a long zoom needs few
+    /// more, and cards of open apps still look sharp.
     fn drawn_size(&self, size: f32) -> u32 {
-        let wanted = size * self.place.scale;
-        if (self.place.scale - self.density).abs() < 0.001 {
-            return (wanted.round() as u32).max(1);
-        }
-        let step = 1.19_f32;
-        step.powf((wanted.max(1.0).ln() / step.ln()).ceil()).ceil() as u32
+        // Six percent larger than drawn is not seen, and springs go a little too far.
+        const MORE: f32 = 0.17;
+        let zoom = (self.place.scale / self.density).max(0.01);
+        let steps = (zoom.log2() * 2.0 - MORE).ceil();
+        let drawn = size * self.density * (steps / 2.0).exp2();
+        (drawn.round() as u32).max(1)
     }
 
     fn stamp(&mut self, slot: Slot, x: f32, y: f32, scale: f32, color: Color) {
