@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/petrel-android",
     "crates/petrel-apk",
+    "crates/petrel-bluetooth",
     "crates/petrel-demo",
     "crates/petrel-display",
     "crates/petrel-files",

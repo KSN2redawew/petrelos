@@ -1249,6 +1249,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "petrel-bluetooth"
+version = "0.0.1"
+dependencies = [
+ "libc",
+ "rustix 1.1.7",
+ "zeroize",
+]
+
+[[package]]
 name = "petrel-demo"
 version = "0.0.1"
 dependencies = [
