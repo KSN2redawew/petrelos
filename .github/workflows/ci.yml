@@ -33,6 +33,28 @@ jobs:
           path: target/aarch64-unknown-linux-musl/release/petrel-init
           retention-days: 14
 
+  qemu:
+    needs: phone
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      KERNEL_URL: https://github.com/palazik/op13_kernel_6.18/releases/download/test-102/AnyKernel3-op13-test102.zip
+      KERNEL_SHA256: 487bbb670d27851dd3029ca24d45ab1c3cb92cbc30d57f23c38c3e7d96270dd3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: petrel-init-dev-aarch64
+          path: init
+      - name: Get QEMU and the kernel
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends qemu-system-arm ipxe-qemu
+          curl -fsSL --retry 5 -o kernel.zip "$KERNEL_URL"
+          echo "$KERNEL_SHA256  kernel.zip" | sha256sum -c
+          unzip -q kernel.zip Image
+      - run: tools/qemu-test.sh Image init/petrel-init
+
   licenses:
     runs-on: ubuntu-24.04
     steps:
