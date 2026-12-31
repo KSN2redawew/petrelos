@@ -14,7 +14,7 @@ use std::sync::atomic::Ordering;
 use std::thread;
 
 use crate::log::log;
-use crate::{ATTENDED, modules, power};
+use crate::{ATTENDED, gpu, modules, power};
 
 const PORT: u16 = 7770;
 const MAX_FILE: u64 = 256 << 20;
@@ -25,7 +25,7 @@ cat PATH          print a file
 put NAME SIZE     store the next SIZE bytes as /run/dev/NAME, executable
 run NAME [ARGS]   run /run/dev/NAME and print its output
 write PATH TEXT   write to a file in /sys or /proc
-modules GROUP     load a group of drivers: display, touch
+modules GROUP     load a group of drivers: display, touch, gpu (after display)
 restart           restart into Android
 off               power off
 ";
@@ -97,7 +97,15 @@ fn command(line: &str, input: &mut impl Read, mut output: &TcpStream) -> io::Res
             writeln!(output, "{} bytes in {}", size, path.display())
         }
         ["run", name, ref arguments @ ..] => run(&upload_path(name)?, arguments, output),
-        ["modules", group] => writeln!(output, "{}", modules::load_group(group)?),
+        ["modules", group] => {
+            writeln!(output, "{}", modules::load_group(group)?)?;
+            if group == "gpu" {
+                let limit = gpu::limit()?;
+                log!("{limit}");
+                writeln!(output, "{limit}")?;
+            }
+            Ok(())
+        }
         ["restart"] => power::restart(),
         ["off"] => power::power_off(),
         _ => Err(io::Error::other("unknown command; try: help")),

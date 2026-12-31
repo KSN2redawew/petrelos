@@ -83,9 +83,7 @@ impl Context {
                 }
             }
             let (_, physical, family, name) = found.ok_or("no GPU with Vulkan 1.3")?;
-            let mut modern = vk::PhysicalDeviceVulkan13Features::default()
-                .dynamic_rendering(true)
-                .synchronization2(true);
+            let mut modern = petrel_render::features();
             let queues = vk::DeviceQueueCreateInfo::default()
                 .queue_family_index(family)
                 .queue_priorities(&[1.0]);

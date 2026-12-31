@@ -12,5 +12,8 @@ repository.workspace = true
 drm = "0.15"
 rustix = { version = "1.1", features = ["time"] }
 
+[dev-dependencies]
+rustix = { version = "1.1", features = ["event"] }
+
 [lints]
 workspace = true

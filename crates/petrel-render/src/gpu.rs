@@ -16,6 +16,14 @@ const MOST_ITEMS: usize = 4096;
 const LEVELS: u32 = 7;
 const DEEP: vk::Format = vk::Format::A2B10G10R10_UNORM_PACK32;
 
+/// What a device must have switched on. Every GPU with Vulkan 1.3 has these.
+pub fn features() -> vk::PhysicalDeviceVulkan13Features<'static> {
+    vk::PhysicalDeviceVulkan13Features::default()
+        .dynamic_rendering(true)
+        .synchronization2(true)
+        .shader_demote_to_helper_invocation(true) // `discard`
+}
+
 /// The device to draw with. The caller owns it and keeps it until after the renderer is gone.
 pub struct Gpu<'a> {
     pub instance: &'a Instance,

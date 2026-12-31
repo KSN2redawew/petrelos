@@ -1,0 +1,21 @@
+[package]
+name = "petrel-ui"
+description = "The PetrelOS interface on the phone's screen"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+ash = { version = "0.38", default-features = false, features = ["std"] }
+petrel-display = { path = "../petrel-display" }
+petrel-gpu = { path = "../petrel-gpu" }
+petrel-input = { path = "../petrel-input" }
+petrel-render = { path = "../petrel-render" }
+petrel-shell = { path = "../petrel-shell" }
+rustix = { version = "1.1", features = ["event"] }
+
+[lints]
+workspace = true

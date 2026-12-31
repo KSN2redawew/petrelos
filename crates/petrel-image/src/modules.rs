@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, bail, ensure};
 
+use crate::rename::Rename;
+
 /// Module names are written with both `-` and `_`; the kernel treats them as the same.
 pub fn canonical(name: &str) -> String {
     let name = name.rsplit('/').next().unwrap_or(name);
@@ -32,12 +34,24 @@ pub fn groups(text: &str) -> Result<Vec<(String, String)>> {
                 "{line} is there twice"
             );
             groups.push((name.to_owned(), String::new()));
+        } else if line.starts_with(RENAME) {
+            continue; // see `renames`
         } else if let Some((_, list)) = groups.last_mut() {
             list.push_str(line);
             list.push('\n');
         }
     }
     Ok(groups)
+}
+
+/// Starts a line that changes a string in a module: "@rename MODULE OLD NEW".
+const RENAME: &str = "@rename ";
+
+pub fn renames(text: &str) -> Result<Vec<Rename>> {
+    lines(text)
+        .filter_map(|line| line.strip_prefix(RENAME))
+        .map(Rename::parse)
+        .collect()
 }
 
 pub struct DenyList(Vec<String>);
@@ -223,6 +237,9 @@ mod tests {
             found,
             expected.map(|(name, list)| (name.to_owned(), list.to_owned()))
         );
+        let with_rename = "[a]\nb\n@rename b old new\n";
+        assert_eq!(groups(with_rename).unwrap()[1].1, "b\n");
+        assert_eq!(renames(with_rename).unwrap().len(), 1);
         assert!(groups("[a]\n[a]\n").is_err());
         assert!(groups("[../a]\n").is_err());
     }

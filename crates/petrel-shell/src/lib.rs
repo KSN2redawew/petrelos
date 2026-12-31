@@ -210,6 +210,19 @@ impl Shell {
         moving
     }
 
+    /// What is in front, or on its way there.
+    pub fn showing(&self) -> &'static str {
+        if self.pull.target() == 1.0 {
+            "controls"
+        } else if self.lock.target() == 0.0 {
+            "lock"
+        } else if self.open.target() == 1.0 {
+            "app"
+        } else {
+            "home"
+        }
+    }
+
     /// Goes straight to a state, for screenshots.
     pub fn pose(&mut self, name: &str) -> bool {
         let (lock, open, pull) = match name {

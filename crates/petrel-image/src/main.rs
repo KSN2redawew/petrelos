@@ -4,6 +4,7 @@
 mod cpio;
 mod kernel;
 mod modules;
+mod rename;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -106,6 +107,7 @@ fn build(options: &BTreeMap<String, String>) -> Result<()> {
     );
     let module_options = text("modules.options")?;
     let groups = modules::groups(&wanted)?;
+    let mut renames = modules::renames(&wanted)?;
 
     let mut entries = vec![
         Entry::dir("dev"),
@@ -124,7 +126,11 @@ fn build(options: &BTreeMap<String, String>) -> Result<()> {
                 continue; // an earlier group has it
             }
             let file = &available.files[&module];
-            let data = old.remove(file).context("module listed twice")?;
+            let mut data = old.remove(file).context("module listed twice")?;
+            for rename in renames.extract_if(.., |rename| rename.module == module) {
+                rename.apply(&mut data)?;
+                println!("{file}: changed ({rename}), signature removed");
+            }
             entries.push(Entry::file(&format!("{MODULES}{file}"), 0o644, data));
             load += file;
             load.push('\n');
@@ -136,6 +142,9 @@ fn build(options: &BTreeMap<String, String>) -> Result<()> {
             format!("{MODULES}load.{group}")
         };
         entries.push(Entry::file(&name, 0o644, load.into_bytes()));
+    }
+    if let Some(rename) = renames.first() {
+        bail!("{} is to be changed, but not in the image", rename.module);
     }
     entries.push(Entry::file(
         &format!("{MODULES}options"),

@@ -7,6 +7,8 @@
 #[cfg(feature = "dev")]
 mod dev;
 mod devices;
+#[cfg(feature = "dev")]
+mod gpu;
 mod log;
 mod modules;
 mod mounts;

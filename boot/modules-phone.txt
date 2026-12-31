@@ -29,3 +29,12 @@ debugcc-sun
 spi-msm-geni
 oplus_bsp_tp_custom
 oplus_bsp_synaptics_tcm2
+
+# The GPU, after the display: they share modules, which are in the display's group. Loading it does
+# not start the GPU. That happens when a program opens /dev/kgsl-3d0, and needs its firmware.
+[gpu]
+msm_kgsl
+# The driver reads the GPU's speed grade from a fuse, and without the fuse driver it would wait
+# forever. Under a name the device tree does not have, it finds no fuse and chooses its frequencies
+# by the chip's product code (docs/decisions.md).
+@rename msm_kgsl speed_bin speed_off

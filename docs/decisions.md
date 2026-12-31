@@ -12,6 +12,47 @@ Movement comes from springs with an exact solution (`petrel-motion`), so it is t
 
 The look is still a proposal.
 
+## 2026-12-31: Pictures go from the GPU to the display without a copy
+
+`petrel-gpu` draws into three dma-bufs, and `petrel-display` shows them. The GPU's driver allocates them, because Turnip can export its memory but the display's cannot be drawn to by every GPU. The display waits for the GPU by itself, with a fence, so the CPU can sleep.
+
+**On the phone the fence needs Qualcomm's property.** Atomic KMS has `IN_FENCE_FD` for this. `msm_drm` of test-102 has that property too, but its function for reading fences (`msm_dma_resv_get_excl`) always returns nothing, so it would show unfinished pictures without any error. Its own property, `input_fence`, works according to the source. `petrel-display` prefers it where it exists. Not tested on the phone yet; the demo's `wait` option lets the CPU wait instead.
+
+**Compressed pictures (UBWC)** are used only if both drivers list the same layout. The phone's display takes them with red as the first byte (`XB24`, `AB24`), not in the order that the screen's plain pictures have (`XR24`).
+
+## 2026-12-31: Programs that use the GPU are linked dynamically
+
+Turnip is loaded at run time, and a static musl program cannot do that. `tools/package-gpu.sh` links such programs with the musl that comes with Turnip. All other programs stay static. Rust's unwinder is linked in, so `libgcc_s` is not needed.
+
+There is no Vulkan loader on the phone: `petrel-gpu` opens the driver file itself, through the interface that the loader uses.
+
+Shaders are checked in as SPIR-V next to their sources, with checksums, so building needs no shader compiler. `tools/shaders.sh` makes them.
+
+## 2026-12-31: The GPU driver, and what it asks of the secure world and the fuses
+
+**Proposed. The maintainer has to agree before the first test.** Checked in the driver's source (OnePlus's for this phone) and in test-102's binary. Nothing here ran on a phone.
+
+The `[gpu]` group adds three modules: `msm_kgsl`, and `msm_performance` and `msm_sysstats`, which it needs. None is on the deny list.
+
+The driver calls the secure world by itself, as it does in Android:
+
+| When | Call | What for |
+|:--|:--|:--|
+| the module loads | `kgsl_set_smmu_aperture`, `set_smmu_lpac_aperture` | lets the GPU switch between the programs' page tables |
+| the module loads | `iommu_set_secure_vmid` | names the owner of the memory context for protected video |
+| the module loads | `dcvs_init_v2`, `dcvs_init_ca_v2` | gives the frequency governor its table |
+| while it draws | `dcvs_update_v2`, `dcvs_reset` | asks for the next GPU frequency |
+| a program opens the GPU | `kgsl_init_regs` | switches on current and temperature limits, each time the GPU's controller starts |
+| the first time only | `pas_init_image`, `pas_mem_setup`, `pas_auth_and_reset` | has the signature of `gen80000_zap.mbn` checked, so that the GPU can leave its secure mode |
+
+Memory is handed to protected owners (`hyp_assign`) only for protected content, which PetrelOS does not ask for. No call writes a fuse. The GPU stays off, and no firmware is read, until a program opens `/dev/kgsl-3d0`.
+
+**The fuse.** The driver reads its speed grade from a fuse (`speed_bin`), like the display driver. Here the stand-in for the fuse driver is not enough: the kernel's answer is "not there yet", and the driver then puts its start off, again and again. There would be no `/dev/kgsl-3d0`, and no other harm.
+
+So `petrel-image` changes the name that the module asks for (`@rename` in `boot/modules-phone.txt`, three bytes). The device tree has no fuse of that name, and the driver has an answer for that: speed grade 0. No fuse is read. The changed module loses its signature. This kernel is built to load unsigned modules.
+
+With speed grade 0 the driver chooses the frequencies by the chip's product code. For codes 1 and 2 the highest is 1100 MHz, the same as in Android on the maintainer's phone. For codes 0 and 3 it is 1200 MHz, which that chip may not be made for. So PID 1 limits the driver to 1100 MHz right after loading it, before anything can switch the GPU on, and reads the limit back. If that fails, it removes `/dev/kgsl-3d0`, and the GPU stays off.
+
 ## 2026-12-31: The interface is drawn by the GPU, through Mesa's Turnip
 
 The maintainer wants the GPU from the start, for blur, shadows and large animations. This moves the GPU milestone before the compositor.

@@ -69,3 +69,9 @@ nc fe80::50:45ff:fe54:5201%<interface> 7770
 ```
 
 `help` lists the commands. `put` and `run` start new programs without a restart.
+
+## Testing the GPU
+
+`tools/package-gpu.sh <Turnip directory> <firmware directory>` builds the demo, collects its files in `out/gpu`, and prints the commands for the development channel, in order. It does not talk to the phone. Turnip comes from the Mesa workflow; the firmware is on the phone's `vendor` partition and must never be published.
+
+On a PC, `petrel-gpu-demo offscreen` draws into memory and compares every pixel with the CPU's result. `tools/gpu-test.sh` also uses a virtual screen, and is for a virtual machine or CI: it would take over a real one.

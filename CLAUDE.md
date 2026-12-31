@@ -30,6 +30,10 @@ cargo build --release -p petrel-init --target aarch64-unknown-linux-musl --featu
 - `crates/petrel-render`: draws with Vulkan. After changing a shader, run `tools/shaders.sh` and commit the `.spv` files.
 - `crates/petrel-shell`: lock screen, home, app opening and controls.
 - `crates/petrel-window`: the shell in a PC window. `cargo run --release -p petrel-window`, or `-- shot <dir>` for pictures at the phone's resolution.
+- `crates/petrel-display`: the screen, through KMS. Shows memory drawn by the CPU, or the GPU's pictures.
+- `crates/petrel-gpu`: opens Vulkan, and shares pictures and fences with the display.
+- `crates/petrel-ui`: the shell on the phone's screen, with touch. `play` moves it by itself and measures.
+- `crates/petrel-gpu-demo`: test program for the GPU. `tools/package-gpu.sh` packs it for the phone.
 - `boot/`: which kernel modules an image has, and which it must never have.
 
 ## State
