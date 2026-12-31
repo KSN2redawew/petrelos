@@ -2,22 +2,17 @@
 
 Newest first. Each entry says what was decided, why, and what it rests on.
 
-## 2027-01-01: Firmware goes into the boot image's own ramdisk
+## 2027-01-01: The boot image's own ramdisk is no way out
 
-Not tried on the phone yet.
+PetrelOS replaces the initramfs inside a finished kernel, so it has only the room that was there: 26.7 MB. Battery firmware and Wi-Fi drivers together need 32 MB. The image's own ramdisk has no such limit, and `petrel-image --ramdisk` can fill it.
 
-PetrelOS replaces the initramfs inside a finished kernel, so it has only the room that was there: 26.7 MB. Battery firmware and Wi-Fi drivers together need 32 MB. The image's own ramdisk has no such limit, and `fastboot boot` takes images larger than the partition.
+The kernel unpacked it in an emulator. On the phone, the bootloader took the phone's own ramdisks and left ours out (test 10). What does not fit needs a kernel with more room, or has to be read from the phone's firmware partition. Not decided yet.
 
-- The kernel unpacks what the bootloader passes first and its built-in initramfs last, so ours wins where both have a file.
-- The phone's own ramdisks are LZ4 in the legacy format. That has no end mark, so ours has to use it as well.
-- In an emulator, with the phone's own ramdisks in front, all 65 files came out identical.
-- Whether the bootloader passes a ramdisk given to `fastboot boot` is what the next phone test shows. Programs and drivers stay in the kernel: without the ramdisk, only the battery and Wi-Fi would be missing.
-
-Taking the debugging data out of the drivers instead would have broken their signatures.
+Taking the debugging data out of the drivers would break their signatures.
 
 ## 2027-01-01: Wi-Fi without wpa_supplicant
 
-Tested in a virtual machine with simulated radios (`tools/wifi-test.sh`), not on the phone.
+Tested in a virtual machine with simulated radios (`tools/wifi-test.sh`), and on the phone with WPA2 (test 10).
 
 Qualcomm's driver authenticates and associates by itself. What is left for WPA2 with a password is the 4-way handshake, a few hundred lines, so `petrel-wifi` does it and DHCP too. The cryptographic primitives come from RustCrypto. WPA3 alone, enterprise networks, WEP and the first WPA are shown as not supported. Networks that offer both WPA2 and WPA3 are joined with WPA2.
 

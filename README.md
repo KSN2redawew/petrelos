@@ -17,8 +17,10 @@ Named after the petrel, a seabird that glides just above the waves.
 | Lock screen, home, recent apps, controls, power menu | An earlier version ran on the phone, this one on a PC |
 | Clock, Notes, Draw, Calendar, Calculator, Monitor, Settings, and a game | Work on a PC |
 | Starting the interface without a PC | Works in QEMU |
-| Vibration, volume keys, torch | Written, not tested on the phone |
-| Battery level, Wi-Fi, sound, calls, storage | Not there yet |
+| Vibration, torch, battery level | Work on the phone |
+| Volume keys | Written, not tested on the phone |
+| Wi-Fi with WPA2 | Works on the phone, but a PC still has to start it |
+| Sound, Bluetooth, calls, storage | Not there yet |
 
 To try the interface on a Linux PC with Vulkan: `cargo run --release -p petrel-window`.
 

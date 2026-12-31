@@ -2,6 +2,18 @@
 
 What was tried on a phone, and what it showed. Newest first.
 
+## 10. Wi-Fi works, 2027-01-01
+
+The Wi-Fi drivers from the image, loaded by hand; `/sys/kernel/cnss/recovery` set to 1 first; firmware over the cable.
+
+- **The chip became ready.** Calibration took 8.28 seconds (8.27 in Android). New since test 9: the trace settings `qdss_trace_config_v2.cfg`, recovery, and `qrtr-mhi` before `cnss2`. The settings file is the likely reason, but they were not tried one by one. The chip did not need `tmel_peach_20.elf`.
+- **The maintainer joined their network on the phone**, in Settings. The scans found 14 to 20 networks. Our own handshake and DHCP worked with a real access point.
+- **Internet:** a program bound to `wlan0` looked up `example.com` and loaded its page, 888 bytes in 0.84 seconds.
+- **The bootloader ignores the ramdisk of an image given to `fastboot boot`.** It passed the phone's own two, 21244 kB as always. So there was no battery level at first. With its firmware sent over the cable, the audio processor started 176 seconds after its first try, without a restart.
+- The address is a generic one: the driver asks the modem for the real one, for 11 seconds at every start, and the modem is off.
+- When the driver put the unused chip to sleep, the kernel logged warnings in `__netif_napi_del_locked`. Nothing else came of them.
+- `/etc` did not exist, so the name servers were not saved. Fixed.
+
 ## 9. The Wi-Fi chip, 2027-01-01
 
 An image with the Wi-Fi drivers and without the battery. The firmware came over the cable.
