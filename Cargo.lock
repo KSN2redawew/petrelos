@@ -237,6 +237,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "petrel-motion"
+version = "0.0.1"
+
+[[package]]
 name = "pkg-config"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"

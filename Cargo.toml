@@ -6,6 +6,7 @@ members = [
     "crates/petrel-image",
     "crates/petrel-init",
     "crates/petrel-input",
+    "crates/petrel-motion",
 ]
 
 [workspace.package]
