@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Runs the PetrelOS shell in a window on a PC, or saves pictures of it.
 //!
-//!   petrel-window                       a window; the mouse is a finger
+//!   petrel-window                       a window; the mouse is a finger, Escape the power key
 //!   petrel-window shot <dir> [state]..  pictures at the phone's resolution
 
 mod shot;
@@ -11,11 +11,12 @@ use std::error::Error;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use petrel_shell::{HEIGHT, Meter, Phase, Request, Shell, WIDTH};
+use petrel_shell::{HEIGHT, Key, Meter, Phase, Request, Shell, WIDTH};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, MouseButton, TouchPhase, WindowEvent};
+use winit::event::{ElementState, KeyEvent, MouseButton, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{Key as Pressed, NamedKey};
 use winit::window::{Window, WindowId};
 
 use vulkan::Surface;
@@ -37,8 +38,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         tick: None,
         cursor: (0.0, 0.0),
         down: false,
+        power: None,
+        asleep: false,
         error: None,
     };
+    app.shell.wake();
     app.shell.set_zone(zone());
     events.run_app(&mut app)?;
     app.error.map_or(Ok(()), Err)
@@ -69,6 +73,10 @@ struct App {
     tick: Option<Instant>,
     cursor: (f32, f32),
     down: bool,
+    /// Since when the power key is down.
+    power: Option<Instant>,
+    /// The phone's screen would be off.
+    asleep: bool,
     error: Option<Box<dyn Error>>,
 }
 
@@ -86,24 +94,78 @@ impl App {
         window.request_redraw();
     }
 
+    fn sleep(&mut self) {
+        self.asleep = true;
+        self.shell.fall_asleep();
+    }
+
+    fn key(&mut self, event: &KeyEvent) {
+        let pressed = event.state == ElementState::Pressed;
+        let write = |key: &Pressed| match key {
+            Pressed::Named(NamedKey::Backspace) => vec![Key::Delete],
+            Pressed::Named(NamedKey::Enter) => vec![Key::Enter],
+            Pressed::Named(NamedKey::ArrowLeft) => vec![Key::Left],
+            Pressed::Named(NamedKey::ArrowRight) => vec![Key::Right],
+            Pressed::Named(NamedKey::Space) => vec![Key::Char(' ')],
+            Pressed::Character(text) => text.chars().map(Key::Char).collect(),
+            _ => Vec::new(),
+        };
+        if event.logical_key != Pressed::Named(NamedKey::Escape) {
+            if pressed && !self.asleep {
+                for key in write(&event.logical_key) {
+                    self.shell.write(key);
+                }
+            }
+        } else if event.repeat {
+        } else if !pressed {
+            if self.power.take().is_some() {
+                self.sleep();
+            }
+        } else if self.asleep {
+            self.asleep = false;
+            if self.shell.is_dark() {
+                self.shell.lock();
+                self.shell.wake();
+            } else {
+                self.shell.rise();
+            }
+        } else {
+            self.power = Some(Instant::now());
+        }
+        if let Some((_, window)) = &self.view {
+            window.request_redraw();
+        }
+    }
+
     fn draw(&mut self) -> Result<(), Box<dyn Error>> {
         let Some((surface, window)) = &mut self.view else {
             return Ok(());
         };
         let now = Instant::now();
+        // Held long enough, the key opens the menu.
+        let long = Duration::from_millis(500);
+        if self.power.is_some_and(|since| now - since > long) {
+            self.power = None;
+            self.shell.show_power_menu();
+        }
         let dt = self.last.map_or(1.0 / 120.0, |t| (now - t).as_secs_f64());
         self.shell
             .set_time(self.began.elapsed().as_secs_f64(), Some(utc()));
         for request in self.shell.requests() {
-            // A window has no phone to switch off.
-            if request == Request::ScreenOff || request == Request::Lock {
-                self.shell.lock();
+            match request {
+                Request::Lock => self.shell.lock(),
+                Request::ScreenOff => {
+                    self.asleep = true;
+                    self.shell.fall_asleep();
+                }
+                // A window has no phone to switch off.
+                Request::Restart | Request::PowerOff => {}
             }
         }
         let size = window.inner_size();
         let moving = surface.draw((size.width, size.height), &mut self.shell, dt.min(0.05))?;
         self.last = moving.then_some(now);
-        if moving {
+        if moving || self.power.is_some() {
             window.request_redraw();
         }
         Ok(())
@@ -161,6 +223,7 @@ impl ApplicationHandler for App {
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => events.exit(),
+            WindowEvent::KeyboardInput { event, .. } => self.key(&event),
             WindowEvent::RedrawRequested => {
                 if let Err(error) = self.draw() {
                     self.error = Some(error);
@@ -173,7 +236,7 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                if self.down {
+                if self.down && !self.asleep {
                     self.touch(Phase::Move, position.x, position.y);
                 } else if let Some((_, window)) = &self.view {
                     let size = window.inner_size();
@@ -190,6 +253,9 @@ impl ApplicationHandler for App {
             } => {
                 self.down = state == ElementState::Pressed;
                 let phase = if self.down { Phase::Down } else { Phase::Up };
+                if self.asleep && self.down {
+                    return; // the screen is off
+                }
                 let (x, y) = self.cursor;
                 self.shell
                     .touch(0, phase, x, y, self.began.elapsed().as_secs_f64());

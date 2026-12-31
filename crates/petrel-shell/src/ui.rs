@@ -200,7 +200,7 @@ impl Scroll {
 
 /// What a key on the keyboard writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Key {
+pub enum Key {
     Char(char),
     Delete,
     Enter,

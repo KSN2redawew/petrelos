@@ -330,6 +330,7 @@ impl Surface {
             let gpu = context.gpu();
             // A new renderer starts without an atlas, so the text is drawn again too.
             self.text = Text::new();
+            Shell::rehearse(&mut self.text, (size.width, size.height));
             let renderer = Renderer::new(&gpu, (size.width, size.height), density, format.format)?;
             Ok(Chain {
                 handle,

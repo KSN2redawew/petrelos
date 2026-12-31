@@ -27,7 +27,7 @@ use ui::Memory;
 
 pub use meter::Meter;
 pub use system::{Health, Request};
-pub use ui::Feel;
+pub use ui::{Feel, Key};
 
 /// The screen in points. The phone has 1440 x 3168 pixels.
 pub const WIDTH: f32 = 396.0;
@@ -202,6 +202,13 @@ impl Shell {
             self.system.timer = Timer::Off;
         }
         rings
+    }
+
+    /// A key of a real keyboard. Does nothing unless a text is being written.
+    pub fn write(&mut self, key: Key) {
+        if self.memory.focus.is_some() {
+            self.memory.typed.push(key);
+        }
     }
 
     /// Offers to switch off, restart or lock, for when the power key is held.
