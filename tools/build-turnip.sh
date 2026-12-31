@@ -6,24 +6,20 @@
 #   tools/build-turnip.sh <output directory>
 set -eu
 version=26.3.3
-sha256= # filled in below once known
+sha256=36d5dd6f96244ceb3ab27e93cd20da63c8c57800151d032955d4d7adc81df025
 out=$(mkdir -p "$1" && cd "$1" && pwd)
 
-apk add -q --no-progress bison build-base curl flex glslang libdrm-dev linux-headers meson \
-	patchelf py3-mako py3-packaging py3-yaml xz zlib-dev
+apk add -q --no-progress bison build-base curl expat-dev flex glslang libarchive-dev libdrm-dev \
+	libxml2-dev linux-headers meson patchelf py3-mako py3-packaging py3-yaml xz zlib-dev
 
 cd /tmp
 curl -fsSL --retry 5 -O "https://archive.mesa3d.org/mesa-$version.tar.xz"
-if [ -n "$sha256" ]; then
-	echo "$sha256  mesa-$version.tar.xz" | sha256sum -c
-else
-	sha256sum "mesa-$version.tar.xz"
-fi
+echo "$sha256  mesa-$version.tar.xz" | sha256sum -c
 tar xf "mesa-$version.tar.xz"
 cd "mesa-$version"
 
 # KGSL is Qualcomm's own kernel interface. The phone's kernel has it instead of the upstream one.
-meson setup build --buildtype=release --strip -Db_ndebug=true \
+meson setup build --wrap-mode=nodownload --buildtype=release --strip -Db_ndebug=true \
 	-Dvulkan-drivers=freedreno -Dfreedreno-kmds=kgsl -Dgallium-drivers= -Dplatforms= \
 	-Dopengl=false -Dgles1=disabled -Dgles2=disabled -Degl=disabled -Dgbm=disabled -Dglx=disabled \
 	-Dllvm=disabled -Dzstd=disabled -Dvideo-codecs= \

@@ -2,6 +2,14 @@
 
 Newest first. Each entry says what was decided, why, and what it rests on.
 
+## 2026-12-31: The interface is drawn by the GPU, through Mesa's Turnip
+
+The maintainer wants the GPU from the start, for blur, shadows and large animations. This moves the GPU milestone before the compositor.
+
+Mesa lists the Adreno 830 with this phone's chip ID (`0x44050001`), for the KGSL kernel driver that the phone's kernel has. `tools/build-turnip.sh` builds it against musl in CI. Not tested on the phone yet. Others report rendering errors on this GPU with tiled rendering (GMEM); `TU_DEBUG=sysmem` turns that off.
+
+The GPU needs firmware from the phone's `vendor` partition. Images have no storage drivers, so during development the PC sends the firmware over USB. The kernel driver has the secure world check one of these files (`gen80000_zap.mbn`) before the GPU starts, as it does in Android.
+
 ## 2026-12-31: The display driver brings secure-world modules along
 
 `msm_drm` does not load without `hdcp_qseecom_dlkm`, `smcinvoke_dlkm` and `qseecom_proxy`. The maintainer approved them after this check of the driver's source and of test-102's binaries:
