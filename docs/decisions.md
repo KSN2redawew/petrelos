@@ -32,7 +32,7 @@ Works on the phone.
 
 On this phone Android runs `touchDaemon`, which computes touches from raw sensor frames with proprietary libraries. The driver's source shows that it switches the controller to raw frames only while a program has `/dev/tcm_hbp0` open. Otherwise the controller finds the fingers itself, and the driver reports them through evdev.
 
-So PetrelOS uses evdev and never opens that device. If this turns out not to work on the phone, the alternative is our own finger detection on the raw frames (a 17 × 38 grid).
+So PetrelOS uses evdev and never opens that device. Works on the phone, with ten fingers.
 
 ## 2026-12-31: A network link for development, not a serial port
 

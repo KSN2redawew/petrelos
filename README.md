@@ -4,14 +4,15 @@ A mobile operating system for the OnePlus 13, with a userspace written from scra
 
 Named after the petrel, a seabird that glides just above the waves.
 
-**Status: early groundwork. It starts on the phone and talks to a PC over USB, but shows nothing on the screen yet.**
+**Status: early groundwork. It starts on the phone, talks to a PC over USB, and a test program draws on the screen and follows fingers. There is no user interface yet.**
 
 | | State |
 |:--|:--|
 | Putting our own `/init` into a prebuilt 6.18 kernel | Works on the phone |
 | `petrel-init` (PID 1) | Works on the phone ([tests](docs/phone-tests.md)) |
 | USB development channel, power key | Works on the phone |
-| Display, touch, UI, apps | Not started |
+| Screen (1440x3168 at 120 Hz) and touch (ten fingers) | Works on the phone, with a test program |
+| UI, apps | Not started |
 
 ## How it runs
 

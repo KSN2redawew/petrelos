@@ -30,8 +30,8 @@ cargo build --release -p petrel-init --target aarch64-unknown-linux-musl --featu
 
 ## State
 
-Milestones 0 and 1 are done: PID 1 runs on the phone, the USB channel and the power key work, and storage stays out of reach. See `docs/phone-tests.md`.
+Milestones 0 to 2 are done: PID 1, the USB channel, the power key, the screen at 120 Hz and ten-finger touch all work on the phone, and storage stays out of reach. See `docs/phone-tests.md` for the numbers. `petrel-demo` is the test program.
 
 ## Next
 
-Milestone 2, pixels and touch. The display driver needs `smcinvoke_dlkm`, `hdcp_qseecom_dlkm` and `qseecom_proxy`, and the touch driver needs `oplus_bsp_fw_update`. Loading any of them needs the maintainer's approval first (`boot/modules-deny.txt`).
+Milestone 3, the system core: service manager, IPC, compositor and toolkit, on the PC and the phone. The maintainer chooses the visual direction from screenshots first.

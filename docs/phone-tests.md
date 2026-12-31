@@ -2,6 +2,23 @@
 
 What was tried on a phone, and what it showed. Newest first.
 
+## 4. Screen off and on, and touch, 2026-12-31
+
+The same as test 3, with `debugcc-sun` in the display group and the stand-in for the fuse driver in PID 1. `petrel-demo` ran three times. The screen went off after each run and came back for the next.
+
+| Run | Frames | Rate | Missed | Longest gap | Drawing, median | Drawing, 99% |
+|:--|--:|--:|--:|--:|--:|--:|
+| 120 Hz, changed parts only | 3032 | 121.3/s | 0 | 10.4 ms | 0.10 ms | 0.72 ms |
+| 120 Hz, every pixel | 700 | 120.7/s | 0 | 10.4 ms | 0.82 ms | 1.12 ms |
+| 60 Hz, changed parts only | 230 | 60.5/s | 0 | 18.3 ms | 0.05 ms | 0.07 ms |
+
+- **Switching off and on works.** No failed transfers and no power domain errors. This confirms the cause found in test 3.
+- **Touch works without Android's daemon**, through evdev, with up to ten fingers.
+- The screen needs about 0.2 seconds to come back after it was off.
+- "Every pixel" copies a finished picture. It shows that the CPU can fill the screen in time, not that it can render a whole interface.
+- Frame times are measured when the driver's message arrives, because the driver gives every frame the same time.
+- Boot partitions and slot were unchanged.
+
 ## 3. First picture, 2026-12-31
 
 Display and touch drivers loaded over USB, then `petrel-demo`.
