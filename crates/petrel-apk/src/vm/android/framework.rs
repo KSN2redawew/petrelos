@@ -13,6 +13,106 @@ impl Vm {
         let b = || get(args, 2);
         let scale = self.ui.screen.density;
         match (c, n) {
+            (_, "getSystemService") if s.starts_with("(Ljava/lang/String;") => {
+                let service = self.text_of(a()?)?;
+                if service == "layout_inflater" {
+                    return self.alloc("Landroid/view/LayoutInflater;");
+                }
+                Err(format!("getSystemService({service}) is not supported"))
+            }
+            ("Landroid/content/res/Resources;", "getIdentifier") => {
+                let name = self.text_of(a()?)?;
+                let kind = self.text_of(b()?)?;
+                let key = if name.contains('/') {
+                    name
+                } else {
+                    format!("{kind}/{name}")
+                };
+                let pkg = self.text_of(get(args, 3)?)?;
+                if pkg == "android" {
+                    return Err(format!("system resource android:{key} is not supported"));
+                }
+                Ok(self.apk.res.named.get(&key).copied().unwrap_or(0))
+            }
+            ("Landroid/content/res/Resources;", "getDrawable") => {
+                let v = self.alloc("Landroid/graphics/drawable/Drawable;")?;
+                self.image(v, &self.resource_text(a()?)?)?;
+                Ok(v)
+            }
+            (
+                "Landroid/graphics/drawable/Drawable;",
+                "getIntrinsicWidth" | "getIntrinsicHeight",
+            ) => {
+                let p = self.obj(id)?.picture.as_ref().ok_or("missing drawable")?;
+                Ok(if n == "getIntrinsicWidth" {
+                    p.width
+                } else {
+                    p.height
+                } as i64)
+            }
+            (_, "setImageDrawable" | "setBackgroundDrawable") => {
+                let pic = if a()? == 0 {
+                    None
+                } else {
+                    self.obj(a()?)?.picture.clone()
+                };
+                self.edit(id)?.picture = pic;
+                self.ui.dirty = true;
+                Ok(0)
+            }
+
+            (
+                "Landroid/graphics/Path;"
+                | "Landroid/graphics/Matrix;"
+                | "Landroid/graphics/Bitmap;"
+                | "Landroid/graphics/BitmapFactory;"
+                | "Landroid/graphics/Rect;"
+                | "Landroid/graphics/RectF;",
+                _,
+            ) => self.geometry(c, n, s, args),
+            (_, "setImageBitmap") => {
+                let pic = self.obj(a()?)?.picture.clone();
+                self.edit(id)?.picture = pic;
+                self.ui.dirty = true;
+                Ok(0)
+            }
+            ("Landroid/graphics/Paint;", "measureText") if args.len() == 2 => {
+                let size = self.field(id, "textSize")?.max(1) as f32 / scale;
+                Ok(bits(
+                    self.ui
+                        .measure
+                        .as_ref()
+                        .ok_or(BAD)?
+                        .width(&self.text_of(a()?)?, size, false)
+                        * scale,
+                ))
+            }
+            ("Landroid/view/GestureDetector;", "<init>") => self
+                .set(
+                    id,
+                    "listener",
+                    if s.starts_with("(Landroid/content/Context;") {
+                        b()?
+                    } else {
+                        a()?
+                    },
+                )
+                .map(|_| 0),
+            ("Landroid/view/GestureDetector;", "onTouchEvent") => {
+                let event = a()?;
+                let l = self.field(id, "listener")?;
+                let method = match self.field(event, "action")? {
+                    0 => "onDown",
+                    1 => "onSingleTapUp",
+                    _ => return Ok(0),
+                };
+                self.callback(l, method, "(Landroid/view/MotionEvent;)Z", &[event])
+            }
+            (
+                "Landroid/view/GestureDetector$SimpleOnGestureListener;",
+                "<init>" | "onDown" | "onSingleTapUp",
+            ) => Ok(0),
+
             ("Landroid/app/Activity;", "getMenuInflater") => {
                 self.alloc("Landroid/view/MenuInflater;")
             }
@@ -122,6 +222,38 @@ impl Vm {
                 .copied()
                 .unwrap_or(self.ui.activity)),
             ("Landroid/view/Window;", "setCallback") => self.set(id, "callback", a()?).map(|_| 0),
+            (_, "obtainStyledAttributes") if s.starts_with("([I)") => {
+                let attrs = self.alloc("Landroid/util/AttributeSet;")?;
+                let keys = a()?;
+                let count = self.obj(keys)?.data.len();
+                if count > 4096 {
+                    return Err("style limit".into());
+                }
+                for i in 0..count {
+                    let key = get(&self.obj(keys)?.data, i)? as u32;
+                    let mut theme = self.field(self.ui.activity, "theme")? as usize;
+                    for _ in 0..16 {
+                        let Some((_, parent, bag)) = self.apk.res.bags.get(&theme) else {
+                            break;
+                        };
+                        if let Some(v) = bag.get(&(key as usize)).cloned() {
+                            let value = if v.0 == 3 {
+                                self.string(&v.2)?
+                            } else {
+                                v.1 as i64
+                            };
+                            self.set(attrs, &format!("type{key}"), v.0 as i64)?;
+                            self.set(attrs, &key.to_string(), value)?;
+                            break;
+                        }
+                        theme = *parent;
+                    }
+                }
+                let array = self.alloc("Landroid/content/res/TypedArray;")?;
+                self.set(array, "attrs", attrs)?;
+                self.set(array, "keys", keys)?;
+                Ok(array)
+            }
             (_, "obtainStyledAttributes") if s.starts_with("(Landroid/util/AttributeSet;[I") => {
                 let v = self.alloc("Landroid/content/res/TypedArray;")?;
                 self.set(v, "attrs", a()?)?;
@@ -132,6 +264,7 @@ impl Vm {
             (
                 "Landroid/content/res/TypedArray;",
                 "getColor"
+                | "getDrawable"
                 | "getString"
                 | "getBoolean"
                 | "getInt"
@@ -164,6 +297,11 @@ impl Vm {
                     .resolve(&Value(kind as u8, val as usize, String::new()))?
                     .clone();
                 match n {
+                    "getDrawable" => {
+                        let obj = self.alloc("Landroid/graphics/drawable/Drawable;")?;
+                        self.image(obj, &v.2)?;
+                        Ok(obj)
+                    }
                     "getString" => self.string(&v.2),
                     "getDimension" => Ok(bits(views::dim(&v, scale)? as f32)),
                     "getDimensionPixelSize" => views::dim(&v, scale),
@@ -468,7 +606,10 @@ impl Vm {
                 self.charge(key.len() * 2 + 128)?;
                 let v = if n == "openFileInput" {
                     if !self.ui.store.files.contains_key(&key) {
-                        return self.raise("FileNotFoundException");
+                        return {
+                            self.exception = self.alloc("Ljava/io/FileNotFoundException;")?;
+                            Err("FileNotFoundException".into())
+                        };
                     }
                     self.alloc("Ljava/io/FileInputStream;")?
                 } else {
@@ -745,6 +886,23 @@ impl Vm {
             }
             _ => (),
         }
+        if n == "drawBitmap" && s.starts_with("(Landroid/graphics/Bitmap;FF") {
+            let picture = self.obj(arg(1)?)?.picture.clone().ok_or("missing bitmap")?;
+            self.draw(Draw::Picture {
+                x: area.x + f(2)?,
+                y: area.y + f(3)?,
+                w: picture.width as f32 / scale,
+                h: picture.height as f32 / scale,
+                picture,
+            })?;
+            return Ok(0);
+        }
+        if !matches!(
+            n,
+            "drawPath" | "drawCircle" | "drawLine" | "drawRect" | "drawText"
+        ) {
+            return missing("android/graphics/Canvas", n, s);
+        }
         let paint = *args.last().ok_or(BAD)?;
         let color = self
             .obj(paint)?
@@ -755,6 +913,14 @@ impl Vm {
         let x = area.x + f(1)?;
         let y = area.y + f(2)?;
         let draw = match n {
+            "drawPath" => {
+                self.path(
+                    arg(1)?,
+                    (float(self.field(paint, "stroke")?) / scale).max(1.),
+                    color,
+                )?;
+                return Ok(0);
+            }
             "drawCircle" => Draw::Circle {
                 x,
                 y,

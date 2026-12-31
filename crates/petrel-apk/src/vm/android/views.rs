@@ -127,7 +127,10 @@ impl Vm {
                 }
                 if matches!(
                     k.as_str(),
-                    "layout_below" | "layout_centerHorizontal" | "textStyle"
+                    "layout_below"
+                        | "layout_alignParentBottom"
+                        | "layout_centerHorizontal"
+                        | "textStyle"
                 ) {
                     self.set(id, &k, value.1 as i64)?;
                     continue;
@@ -196,6 +199,7 @@ impl Vm {
             let tags = xml(self.apk.files.get(&path).ok_or(BAD)?)?;
             let root = tags.first().ok_or(BAD)?;
             match root.name.as_str() {
+                "vector" => return self.vector(id, &tags),
                 "selector" => {
                     let t = tags
                         .iter()
@@ -295,7 +299,7 @@ impl Vm {
             if id == 0 {
                 continue;
             }
-            if self.field(id, "id")? == key {
+            if self.obj(id)?.fields.get("id") == Some(&key) {
                 return Ok(id);
             }
             let children = &self.obj(id)?.data;
@@ -397,6 +401,19 @@ impl Vm {
         let linear = self.field(id, "linear")? != 0;
         let vertical = self.field(id, "orientation")? != 0;
         let count = children.len().max(1) as f32;
+        let class = self.obj(id)?.class.as_str();
+        let scrollable = class.ends_with("ScrollView;") || class == "Landroid/widget/ListView;";
+        let horizontal = class.ends_with("HorizontalScrollView;");
+        let scroll = float(self.field(id, "scroll")?);
+        let hit_start = self.ui.hits.len();
+        if scrollable {
+            self.draw(Draw::Clip {
+                x: area.x,
+                y: area.y,
+                w,
+                h,
+            })?
+        }
         let mut offset = 0.;
         for child in children {
             let mut a = area;
@@ -440,15 +457,60 @@ impl Vm {
                         a.x += (w - a.w) / 2.;
                     }
                 }
+                if self.field(child, "layout_alignParentBottom")? != 0 {
+                    a.y = area.y + h - a.h;
+                }
                 bottoms.insert(self.field(child, "id")?, a.y + a.h);
             }
+            if scrollable {
+                if horizontal {
+                    a.x -= scroll
+                } else {
+                    a.y -= scroll
+                }
+            }
             self.layout(child, a, depth + 1)?;
+        }
+        if scrollable {
+            let mut extent = 0f32;
+            for (_, hit) in self.ui.hits.get_mut(hit_start..).ok_or(BAD)? {
+                extent = extent.max(
+                    scroll
+                        + if horizontal {
+                            hit.x + hit.w - area.x - w
+                        } else {
+                            hit.y + hit.h - area.y - h
+                        },
+                );
+                let right = (hit.x + hit.w).min(area.x + w);
+                let bottom = (hit.y + hit.h).min(area.y + h);
+                hit.x = hit.x.max(area.x);
+                hit.y = hit.y.max(area.y);
+                hit.w = (right - hit.x).max(0.);
+                hit.h = (bottom - hit.y).max(0.);
+            }
+            self.set(id, "extent", bits(extent))?;
+            self.draw(Draw::Pop)?;
         }
         Ok(())
     }
     fn paint_view(&mut self, id: i64, area: Area) -> Result<()> {
         let Area { x, y, w, h } = area;
-        let dark = self.ui.screen.dark;
+        let mut dark = self.ui.screen.dark;
+        let mut ancestor = id;
+        for _ in 0..48 {
+            if ancestor == 0 {
+                break;
+            }
+            if let Some(&v) = self.obj(ancestor)?.fields.get("background")
+                && v as u32 >> 24 > 127
+            {
+                let c = v as u32;
+                dark = ((c >> 16 & 255) * 3 + (c >> 8 & 255) * 6 + (c & 255)) < 1280;
+                break;
+            }
+            ancestor = self.field(ancestor, "parent")?;
+        }
         let button = self.field(id, "button")? != 0;
         let edit = self.field(id, "edit")? != 0;
         let bg = self.obj(id)?.fields.get("background").copied();
@@ -502,30 +564,71 @@ impl Vm {
                 0 => 16.,
                 v => v as f32 / self.ui.screen.density,
             };
-            let width = self
-                .ui
-                .measure
-                .as_ref()
-                .ok_or(BAD)?
-                .width(&text, size, button);
+            let centered = button || self.field(id, "layout_centerHorizontal")? != 0;
+            let bold = button || self.field(id, "textStyle")? & 1 != 0;
             let color = self
                 .obj(id)?
                 .fields
                 .get("textColor")
                 .copied()
                 .map_or(if dark { 0xfffafafa } else { 0xff151618 }, |v| v as u32);
-            self.draw(Draw::Text {
-                x: x + if button || self.field(id, "layout_centerHorizontal")? != 0 {
-                    ((w - width) / 2.).max(0.)
-                } else {
-                    8.
-                },
-                baseline: y + h / 2. + size * 0.35,
-                size,
-                bold: button,
-                color,
-                text,
-            })?
+            let available = (w - 12.).max(1.);
+            let font = self.ui.measure.as_ref().ok_or(BAD)?;
+            let width = font.width(&text, size, bold);
+            let mut lines = vec![];
+            if width > available && text.len() < 4096 && !centered && self.field(id, "toggle")? == 0
+            {
+                let mut line = String::new();
+                for word in text.split_whitespace() {
+                    let next = if line.is_empty() {
+                        word.into()
+                    } else {
+                        format!("{line} {word}")
+                    };
+                    if !line.is_empty() && font.width(&next, size, bold) > available {
+                        lines.push(line);
+                        line = word.into()
+                    } else {
+                        line = next
+                    }
+                    if lines.len() >= 64 {
+                        break;
+                    }
+                }
+                lines.push(line)
+            } else {
+                lines.push(text)
+            }
+            let line_height = (h / lines.len() as f32).min(size * 1.25);
+            let mut baseline = y + (h - line_height * lines.len() as f32) / 2. + line_height * 0.8;
+            for text in lines {
+                let width = self
+                    .ui
+                    .measure
+                    .as_ref()
+                    .ok_or(BAD)?
+                    .width(&text, size, bold);
+                let size = (size
+                    * if width > available {
+                        available / width
+                    } else {
+                        1.
+                    })
+                .min(line_height);
+                self.draw(Draw::Text {
+                    x: x + if centered {
+                        ((w - width.min(available)) / 2.).max(0.)
+                    } else {
+                        6.
+                    },
+                    baseline,
+                    size,
+                    bold,
+                    color,
+                    text,
+                })?;
+                baseline += line_height
+            }
         }
         if self.field(id, "custom")? != 0 {
             self.ui.origin = area;

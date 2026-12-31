@@ -41,5 +41,5 @@ def manifest(activity):
 for activity in sys.argv[1:]:
     with ZipFile(activity + '.apk', 'w') as apk:
         apk.writestr(ZipInfo('AndroidManifest.xml'), manifest(activity), ZIP_DEFLATED)
-        if Path('build/classes.dex').exists():
+        if activity != 'Sample':
             apk.writestr(ZipInfo('classes.dex'), Path('build/classes.dex').read_bytes())

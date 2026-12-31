@@ -107,3 +107,47 @@ fn target() {
     tap(&mut app, 240., 280.);
     has(&app, "Score 2");
 }
+#[test]
+fn files() {
+    let data = include_bytes!("apps/Files.apk");
+    let mut app = start(data, Store::default());
+    has(&app, "Empty");
+    tap(&mut app, 45., 72.);
+    has(&start(data, app.store()), "Read 42");
+    has(&start(data, Store::default()), "Empty");
+}
+#[test]
+fn countdown() {
+    let mut app = start(include_bytes!("apps/Countdown.apk"), Store::default());
+    assert_eq!(app.next_wake(), Some(0));
+    assert!(app.tick(0));
+    has(&app, "Left 2000");
+    assert!(app.tick(1000));
+    has(&app, "Left 1000");
+    assert!(app.tick(2000));
+    has(&app, "Finished");
+    assert_eq!(app.next_wake(), None)
+}
+#[test]
+fn unsupported() {
+    let mut app = start(include_bytes!("apps/Unsupported.apk"), Store::default());
+    app.touch(Touch::Down, 50., 72.);
+    app.touch(Touch::Up, 50., 72.);
+    assert!(app.finished());
+    assert!(
+        app.problems()
+            .iter()
+            .any(|e| e.contains("android/hardware/Camera.open"))
+    )
+}
+#[test]
+fn scrolling_adapter() {
+    let mut app = start(include_bytes!("apps/Rows.apk"), Store::default());
+    tap(&mut app, 45., 24.);
+    assert_eq!(app.title(), "Row 1");
+    app.touch(Touch::Down, 50., 300.);
+    app.touch(Touch::Move, 50., 60.);
+    app.touch(Touch::Up, 50., 60.);
+    tap(&mut app, 45., 24.);
+    assert_eq!(app.title(), "Row 6");
+}

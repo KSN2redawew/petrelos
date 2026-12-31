@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::{java::missing, math::*, *};
 mod framework;
+mod graphics;
 mod popup;
+mod vector;
 mod views;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Screen {
@@ -110,6 +112,7 @@ pub(super) struct Ui {
     stack: Vec<(i64, i64, String)>,
     hits: Vec<(i64, Area)>,
     pressed: Option<(i64, Area)>,
+    drag: Option<(i64, bool, f32, f32, bool)>,
     focus: i64,
     popup: i64,
     frame: Vec<Draw>,
@@ -139,6 +142,16 @@ impl App {
             return Err("invalid screen".into());
         }
         let mut vm = Vm::new(apk)?;
+        for ((group, key), value) in &store.prefs {
+            let size = match value {
+                Stored::Text(t) => t.len(),
+                Stored::Num(_) => 8,
+            };
+            vm.charge(160 + group.len() + key.len() + size)?;
+        }
+        for (name, data) in &store.files {
+            vm.charge(128 + name.len() + data.len())?
+        }
         if let Some(b) = vm.apk.files.get("resources.arsc") {
             vm.apk.res = Resources::read(b, (screen.density * 160.) as i32)?
         }
@@ -394,6 +407,44 @@ impl Vm {
         let Some((id, area)) = self.ui.pressed else {
             return Ok(());
         };
+        if t == Touch::Down {
+            self.ui.drag = None;
+            let mut ancestor = id;
+            for _ in 0..48 {
+                if ancestor == 0 {
+                    break;
+                }
+                let class = self.obj(ancestor)?.class.as_str();
+                if class.ends_with("ScrollView;") || class == "Landroid/widget/ListView;" {
+                    let horizontal = class.ends_with("HorizontalScrollView;");
+                    self.ui.drag = Some((
+                        ancestor,
+                        horizontal,
+                        if horizontal { x } else { y },
+                        float(self.field(ancestor, "scroll")?),
+                        false,
+                    ));
+                    break;
+                }
+                ancestor = self.field(ancestor, "parent")?;
+            }
+        } else if let Some((container, horizontal, start, offset, moved)) = self.ui.drag {
+            let delta = start - if horizontal { x } else { y };
+            let max = float(self.field(container, "extent")?).max(0.);
+            let dragging = moved || max > 0. && delta.abs() > 6.;
+            self.ui.drag =
+                (t == Touch::Move).then_some((container, horizontal, start, offset, dragging));
+            if dragging {
+                if t != Touch::Cancel {
+                    self.set(container, "scroll", bits((offset + delta).clamp(0., max)))?;
+                    self.ui.dirty = true;
+                }
+                if t != Touch::Move {
+                    self.ui.pressed = None
+                }
+                return Ok(());
+            }
+        }
         if self.obj(id)?.class == "Landroid/widget/SeekBar;" && t != Touch::Cancel {
             let max = self.field(id, "max")?.max(0);
             let value = (((x - area.x) / area.w).clamp(0., 1.) * max as f32).round() as i64;

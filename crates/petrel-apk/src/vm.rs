@@ -154,6 +154,8 @@ impl Vm {
             "Ljava/util/HashMap;" | "Ljava/util/LinkedHashMap;" | "Ljava/util/TreeMap;" => {
                 "Ljava/util/Map;"
             }
+            "Ljava/io/FileNotFoundException;" => "Ljava/io/IOException;",
+            "Ljava/io/IOException;" => "Ljava/lang/Exception;",
             "Ljava/lang/RuntimeException;" => "Ljava/lang/Exception;",
             "Ljava/lang/Exception;" => "Ljava/lang/Throwable;",
             _ if c.ends_with("Exception;") => "Ljava/lang/RuntimeException;",
@@ -406,7 +408,9 @@ impl Vm {
                 if op == 32 {
                     put(r, x, ok as i64)?
                 } else if !ok && id != 0 {
-                    return self.raise("ClassCastException");
+                    let msg = format!("ClassCastException: {} to {ty}", self.obj(id)?.class);
+                    self.exception = self.alloc("Ljava/lang/ClassCastException;")?;
+                    return Err(msg);
                 }
                 *pc += 1
             }

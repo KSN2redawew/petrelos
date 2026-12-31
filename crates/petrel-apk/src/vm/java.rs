@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+mod date;
+mod pattern;
 use super::{math::*, *};
 
 pub(super) fn missing<T>(c: &str, n: &str, s: &str) -> Result<T> {
@@ -94,6 +96,15 @@ impl Vm {
         let a = || arg(1);
         let b = || arg(2);
         match (c, n) {
+            ("Ljava/util/Collections;" | "Ljava/util/Arrays;", "sort")
+                if args.len() == 1 || s.contains("Comparator;") && args.len() == 2 =>
+            {
+                self.sort(id, args.get(1).copied().unwrap_or(0))
+            }
+            ("Ljava/util/List;" | "Ljava/util/ArrayList;", "sort") => self.sort(id, a()?),
+            ("Ljava/util/regex/Pattern;" | "Ljava/util/regex/Matcher;", _) => {
+                self.regex(c, n, s, args)
+            }
             ("Ljava/util/Objects;", "requireNonNull") => {
                 if id == 0 {
                     self.raise("NullPointerException")
@@ -205,17 +216,7 @@ impl Vm {
                         .fold(0i32, |h, u| h.wrapping_mul(31).wrapping_add(u as i32))
                         as i64),
                     "compareTo" => Ok(t.cmp(&self.text_of(a()?)?) as i64),
-                    "matches" => {
-                        let pat = self.text_of(a()?)?;
-                        let ok = match pat.as_str() {
-                            "\\d+" | "[0-9]+" => {
-                                !t.is_empty() && t.bytes().all(|c| c.is_ascii_digit())
-                            }
-                            "\\s+" => !t.is_empty() && t.trim().is_empty(),
-                            _ => return Err(format!("regex {pat} unsupported")),
-                        };
-                        Ok(ok as i64)
-                    }
+                    "matches" => self.regex(c, n, s, args),
                     _ => missing(c, n, s),
                 }
             }
@@ -354,17 +355,13 @@ impl Vm {
                     }
                 }
             }
-            ("Ljava/util/Date;", "<init>") => self
-                .set(id, "time", args.get(1).copied().unwrap_or(self.now))
-                .map(|_| 0),
-            ("Ljava/util/Calendar;", "getInstance") => {
-                let obj = self.alloc(c)?;
-                self.set(obj, "time", self.now)?;
-                Ok(obj)
-            }
-            ("Ljava/util/Calendar;", "getTimeInMillis") | ("Ljava/util/Date;", "getTime") => {
-                self.field(id, "time")
-            }
+            (
+                "Ljava/util/Date;"
+                | "Ljava/util/Calendar;"
+                | "Ljava/text/SimpleDateFormat;"
+                | "Ljava/text/DateFormat;",
+                _,
+            ) => self.dates(c, n, s, args),
             ("Ljava/util/Locale;", "getDefault") => self.alloc(c),
             ("Ljava/util/Locale;", "getLanguage") => self.string("en"),
             ("Ljava/util/Arrays;", "fill") if args.len() == 2 => {
@@ -508,5 +505,61 @@ impl Vm {
             }
             _ => missing(c, n, s),
         }
+    }
+}
+impl Vm {
+    // Sorting a snapshot keeps a comparator callback from invalidating the indices.
+    fn sort(&mut self, id: i64, comparator: i64) -> Result<i64> {
+        let len = self.obj(id)?.data.len();
+        self.step(len)?;
+        let mut values = self.obj(id)?.data.clone();
+        let primitive = matches!(
+            self.obj(id)?.class.as_str(),
+            "[I" | "[J" | "[B" | "[S" | "[C"
+        );
+        for i in 1..len {
+            let mut j = i;
+            while j > 0 {
+                self.step(1)?;
+                let (a, b) = (values[j - 1], values[j]);
+                let swap = if comparator != 0 {
+                    self.call(
+                        "Ljava/util/Comparator;",
+                        "compare",
+                        "(Ljava/lang/Object;Ljava/lang/Object;)I",
+                        &[comparator, a, b],
+                        true,
+                    )? > 0
+                } else if primitive {
+                    a > b
+                } else {
+                    match self.obj(a)?.class.as_str() {
+                        "Ljava/lang/String;" => self.obj(a)?.text > self.obj(b)?.text,
+                        "Ljava/lang/Integer;" | "Ljava/lang/Long;" => {
+                            self.field(a, "value")? > self.field(b, "value")?
+                        }
+                        _ => {
+                            self.call(
+                                "Ljava/lang/Comparable;",
+                                "compareTo",
+                                "(Ljava/lang/Object;)I",
+                                &[a, b],
+                                true,
+                            )? > 0
+                        }
+                    }
+                };
+                if !swap {
+                    break;
+                }
+                values.swap(j - 1, j);
+                j -= 1;
+            }
+        }
+        if self.obj(id)?.data.len() != len {
+            return self.raise("ConcurrentModificationException");
+        }
+        self.edit(id)?.data = values;
+        Ok(0)
     }
 }

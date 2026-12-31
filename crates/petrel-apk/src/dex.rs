@@ -297,11 +297,11 @@ impl Program {
         let ins = b.word(p + 2)?;
         let tries = b.word(p + 6)?;
         let n = b.int(p + 12)?;
-        if ins > regs || regs > 8192 || n == 0 {
+        if ins > regs || regs > 8192 || n == 0 || n > 1 << 20 {
             return Err(BAD.into());
         }
         self.spend(n * 8 + tries * 64)?;
-        let words = b
+        let words: Vec<usize> = b
             .part(p + 16, n * 2)?
             .chunks_exact(2)
             .map(|a| u16::from_le_bytes([a[0], a[1]]) as usize)
@@ -338,6 +338,7 @@ impl Program {
                 handlers,
             })
         }
+        verify(&words, &catches, d)?;
         Ok(Code {
             file: self.files.len(),
             regs,
@@ -345,5 +346,140 @@ impl Program {
             words,
             catches,
         })
+    }
+}
+
+// Validate boundaries before execution, including dead branches and switch tables.
+fn verify(words: &[usize], catches: &[Catch], d: &Dex) -> Result<()> {
+    let mut starts = vec![false; words.len()];
+    let mut p = 0;
+    let mut targets = vec![];
+    let mut left = words.len().saturating_mul(4);
+    while p < words.len() {
+        let head = words[p];
+        let op = head & 255;
+        let second = || words.at(p + 1).copied();
+        let wide = |i| -> Result<usize> { Ok(words.at(i)? | (words.at(i + 1)? << 16)) };
+        let width = match op {
+            0 if head != 0 => match head {
+                256 => 4 + 2 * second()?,
+                512 => 2 + 4 * second()?,
+                768 if matches!(second()?, 1 | 2 | 4 | 8) => {
+                    4 + (second()? * wide(p + 2)?).div_ceil(2)
+                }
+                _ => return Err("invalid DEX payload".into()),
+            },
+            0 | 1 | 4 | 7 | 10..=18 | 29 | 30 | 33 | 39 | 40 | 123..=143 | 176..=207 => 1,
+            2
+            | 5
+            | 8
+            | 19
+            | 21
+            | 22
+            | 25
+            | 26
+            | 28
+            | 31
+            | 32
+            | 34
+            | 35
+            | 41
+            | 45..=61
+            | 68..=109
+            | 144..=175
+            | 208..=226
+            | 254
+            | 255 => 2,
+            3 | 6 | 9 | 20 | 23 | 27 | 36..=38 | 42..=44 | 110..=114 | 116..=120 | 252 | 253 => 3,
+            250 | 251 => 4,
+            24 => 5,
+            _ => return Err(format!("invalid DEX opcode {op:#x}")),
+        };
+        if width > words.len() - p {
+            return Err(BAD.into());
+        }
+        starts[p] = op != 0 || head == 0;
+        let branch = |delta: i32| p.checked_add_signed(delta as isize).ok_or(BAD);
+        match op {
+            26 => {
+                d.strings.at(second()?)?;
+            }
+            27 => {
+                d.strings.at(wide(p + 1)?)?;
+            }
+            28 | 31 | 32 | 34..=37 => {
+                d.types.at(second()?)?;
+            }
+            82..=109 => {
+                d.fields.at(second()?)?;
+            }
+            110..=114 | 116..=120 | 250 | 251 => {
+                d.methods.at(second()?)?;
+            }
+            40 => targets.push(branch((head >> 8) as i8 as i32)?),
+            41 | 50..=61 => targets.push(branch(second()? as i16 as i32)?),
+            42 => targets.push(branch(wide(p + 1)? as i32)?),
+            38 | 43 | 44 => {
+                let q = branch(wide(p + 1)? as i32)?;
+                let expected = match op {
+                    38 => 768,
+                    43 => 256,
+                    _ => 512,
+                };
+                if *words.at(q)? != expected || q % 2 != 0 {
+                    return Err("wrong DEX payload".into());
+                }
+                if op != 38 {
+                    let count = *words.at(q + 1)?;
+                    left = left.checked_sub(count).ok_or("DEX switch limit")?;
+                    let base = if op == 43 { q + 4 } else { q + 2 + count * 2 };
+                    for i in 0..count {
+                        targets.push(branch(wide(base + 2 * i)? as i32)?)
+                    }
+                }
+            }
+            _ => (),
+        }
+        p += width;
+    }
+    for t in catches {
+        targets.push(t.start);
+        if t.end != words.len() {
+            targets.push(t.end)
+        }
+        targets.extend(t.handlers.iter().map(|h| h.1));
+    }
+    if targets.iter().any(|&i| starts.get(i) != Some(&true)) {
+        return Err("invalid DEX branch".into());
+    }
+    Ok(())
+}
+#[test]
+fn instruction_bounds() {
+    let d = Dex::default();
+    for code in [
+        &[0x18, 1, 2][..],
+        &[0x0228, 0x13, 0x000e],
+        &[0x2b, 3, 0, 0x0100],
+        &[0x71, 0, 0],
+        &[0x00ff],
+        &[0x0300, 8, 65535, 65535],
+    ] {
+        assert!(verify(code, &[], &d).is_err());
+    }
+}
+#[test]
+fn damaged_tables() {
+    let mut files = zip(include_bytes!("../tests/apps/Engine.apk")).unwrap();
+    let mut bytes = files.remove("classes.dex").unwrap();
+    for i in (32..112).step_by(4) {
+        let saved = bytes[i..i + 4].to_vec();
+        bytes[i..i + 4].fill(0xff);
+        let mut p = Program {
+            left: 16 << 20,
+            ..Program::default()
+        };
+        let _ = p.parse(&bytes);
+        bytes[i..i + 4].copy_from_slice(&saved)
     }
 }

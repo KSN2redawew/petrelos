@@ -25,12 +25,40 @@ impl Read for [u8] {
         self.get(i..i.checked_add(n).ok_or(BAD)?).ok_or(BAD.into())
     }
 }
+fn crc32(bytes: &[u8]) -> u32 {
+    const TABLE: [u32; 256] = {
+        let mut table = [0; 256];
+        let mut i = 0;
+        while i < 256 {
+            let mut crc = i as u32;
+            let mut j = 0;
+            while j < 8 {
+                crc = if crc & 1 == 0 {
+                    crc >> 1
+                } else {
+                    (crc >> 1) ^ 0xedb88320
+                };
+                j += 1
+            }
+            table[i] = crc;
+            i += 1;
+        }
+        table
+    };
+    !bytes.iter().fold(u32::MAX, |crc, b| {
+        (crc >> 8) ^ TABLE[(crc as u8 ^ b) as usize]
+    })
+}
 fn zip(b: &[u8]) -> Result<Map<Vec<u8>>> {
     let end = (b.len().saturating_sub(65557)..b.len().saturating_sub(21))
         .rev()
         .find(|&p| b.int(p) == Ok(0x06054b50) && b.word(p + 20) == Ok(b.len() - p - 22))
         .ok_or("missing ZIP directory")?;
     let mut p = b.int(end + 16)?;
+    if b.int(end + 4)? != 0 || b.word(end + 8)? != b.word(end + 10)? || p + b.int(end + 12)? != end
+    {
+        return Err("invalid or split ZIP directory".into());
+    }
     let mut files = Map::new();
     let mut left = 128usize << 20;
     for _ in 0..b.word(end + 10)? {
@@ -40,7 +68,10 @@ fn zip(b: &[u8]) -> Result<Map<Vec<u8>>> {
         let n = b.word(p + 28)?;
         let name = std::str::from_utf8(b.part(p + 46, n)?).map_err(|_| BAD)?;
         let q = b.int(p + 42)?;
-        if b.int(q)? != 0x04034b50 {
+        if b.int(q)? != 0x04034b50
+            || b.word(q + 8)? != b.word(p + 10)?
+            || b.part(q + 30, b.word(q + 26)?)? != name.as_bytes()
+        {
             return Err(BAD.into());
         }
         let size = b.int(p + 24)?;
@@ -55,10 +86,16 @@ fn zip(b: &[u8]) -> Result<Map<Vec<u8>>> {
                 .map_err(|_| "invalid deflate")?,
             m => return Err(format!("ZIP method {m} unsupported")),
         };
+        if crc32(&out) != b.int(p + 16)? as u32 {
+            return Err(format!("bad ZIP checksum for {name}"));
+        }
         if size != out.len() || files.insert(name.into(), out).is_some() {
             return Err(BAD.into());
         }
         p += 46 + n + b.word(p + 30)? + b.word(p + 32)?;
+    }
+    if p != end {
+        return Err(BAD.into());
     }
     Ok(files)
 }
@@ -69,14 +106,14 @@ pub struct Picture {
     pub rgba: Arc<[u8]>,
 }
 fn picture(data: &[u8]) -> Result<Picture> {
-    let mut d = png::Decoder::new(data);
+    let mut d = png::Decoder::new(std::io::Cursor::new(data));
     d.set_transformations(png::Transformations::normalize_to_color8());
     let mut r = d.read_info().map_err(|e| e.to_string())?;
     let (w, h) = r.info().size();
     if w as u64 * h as u64 > 4194304 {
         return Err("image too large".into());
     }
-    let mut buf = vec![0; r.output_buffer_size()];
+    let mut buf = vec![0; r.output_buffer_size().ok_or("PNG size overflow")?];
     let info = r.next_frame(&mut buf).map_err(|e| e.to_string())?;
     let mut rgba = Vec::new();
     for p in buf.chunks_exact(info.color_type.samples()) {
@@ -214,6 +251,7 @@ fn xml(b: &[u8]) -> Result<Vec<Tag>> {
 }
 #[derive(Default)]
 struct Resources {
+    named: Map<i64>,
     bags: BTreeMap<usize, (i32, usize, BTreeMap<usize, Value>)>,
     entries: BTreeMap<usize, (i32, Value)>,
 }
@@ -239,6 +277,9 @@ impl Resources {
                 continue;
             }
             let id = pkg.int(8)? << 24;
+            let types = chunk(pkg, pkg.int(268)?)?;
+            let names = chunk(pkg, pkg.int(276)?)?;
+            let mut seen = std::collections::BTreeSet::new();
             let mut q = pkg.word(2)?;
             while q < pkg.len() {
                 let c = chunk(pkg, q)?;
@@ -248,6 +289,7 @@ impl Resources {
                 }
                 let ty = (c.byte(8)? as usize) << 16;
                 let flags = c.byte(9)?;
+                let kind = string(types, (ty >> 16).checked_sub(1).ok_or(BAD)?)?;
                 let locale = match c.word(28)? {
                     0x6e65 => 300000,
                     0 => 200000,
@@ -275,6 +317,21 @@ impl Resources {
                     let e = start + off;
                     let f = c.word(e + 2)?;
                     let key = id | ty | idx;
+                    if seen.insert(key) {
+                        let name = string(
+                            names,
+                            if f & 8 != 0 {
+                                c.word(e)?
+                            } else {
+                                c.int(e + 4)?
+                            },
+                        )?;
+                        left = left
+                            .checked_sub(128 + kind.len() + name.len())
+                            .ok_or("resource limit")?;
+                        res.named
+                            .insert(format!("{kind}/{name}"), key as i32 as i64);
+                    }
                     if f & 1 != 0 {
                         if res.bags.get(&key).is_some_and(|x| x.0 >= score) {
                             continue;
@@ -374,6 +431,8 @@ impl Apk {
         let mut activity = String::new();
         let mut main = false;
         let mut launcher = false;
+        let mut application_seen = false;
+        let mut metadata_left = 4usize << 20;
         for t in tags {
             let attr = |k: &str| t.attrs.get(k).map(|v| apk.res.resolve(v)).transpose();
             let s = |k: &str| -> Result<String> {
@@ -401,8 +460,18 @@ impl Apk {
                         info.min_sdk = v.1 as u32
                     }
                 }
-                "uses-permission" => info.permissions.push(s("name")?),
+                "uses-permission" => {
+                    let perm = s("name")?;
+                    metadata_left = metadata_left
+                        .checked_sub(perm.len() + 32)
+                        .ok_or("permission limit")?;
+                    info.permissions.push(perm)
+                }
                 "application" => {
+                    if application_seen {
+                        return Err("duplicate application".into());
+                    }
+                    application_seen = true;
                     apk.theme = t.attrs.get("theme").map_or(0, |v| v.1);
                     apk.application = class(s("name")?);
                     match s("label") {
@@ -458,4 +527,34 @@ fn manifest() {
     let apk = Apk::read(include_bytes!("../tests/apps/Sample.apk").to_vec()).unwrap();
     assert_eq!(apk.info().main_activity, "test.Sample");
     assert_eq!(apk.info().label, "Sample");
+}
+#[test]
+fn damaged_zip() {
+    let data = include_bytes!("../tests/apps/Sample.apk");
+    for i in 0..data.len() {
+        assert!(zip(&data[..i]).is_err());
+    }
+    let mut bad = data.to_vec();
+    let q = 30 + bad.word(26).unwrap() + bad.word(28).unwrap();
+    bad[q + 3] ^= 0x40;
+    assert!(zip(&bad).is_err());
+}
+#[test]
+fn malformed_chunks() {
+    let files = zip(include_bytes!("../tests/apps/Sample.apk")).unwrap();
+    let mut data = files["AndroidManifest.xml"].clone();
+    for i in (0..data.len()).step_by(2) {
+        let saved = data[i];
+        data[i] = 0xff;
+        let _ = xml(&data);
+        let _ = Resources::read(&data, 320);
+        data[i] = saved;
+    }
+}
+#[test]
+fn resource_cycle() {
+    let mut r = Resources::default();
+    r.entries.insert(1, (0, Value(1, 2, String::new())));
+    r.entries.insert(2, (0, Value(1, 1, String::new())));
+    assert!(r.resolve(&Value(1, 1, String::new())).is_err());
 }
