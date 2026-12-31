@@ -13,9 +13,10 @@ use petrel_power::{Battery, Gauge, State};
 use petrel_shell::{Charge, Health, Meter};
 
 const GPU: &str = "/sys/class/kgsl/kgsl-3d0";
-/// The slowest GPU speed at which every frame is ready in time, measured on a OnePlus 13. The driver's
-/// own governor stays at 222 MHz and misses almost every second frame.
-const SMOOTH: u64 = 650_000_000;
+/// The slowest GPU speed while something moves. On a OnePlus 13 at 660 MHz, one frame in a hundred took
+/// 7.7 of the 8.3 ms there are, and 2.3% came late. The driver's own governor stays at 222 MHz and
+/// misses almost every second frame.
+const SMOOTH: u64 = 800_000_000;
 
 pub type Readings = Vec<(String, String)>;
 
