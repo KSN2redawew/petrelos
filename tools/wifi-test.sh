@@ -5,8 +5,9 @@
 # Not covered: new keys while connected. wpa_supplicant as the access point ignored both
 # group_rekey and wpa_ptk_rekey, so only the unit tests check that.
 #
-# ONLY FOR A VIRTUAL MACHINE: it takes over wlan0 and /etc/resolv.conf. Needs root, iw, iproute2,
-# ping, wpa_supplicant (as the access point) and dnsmasq. It stops where there is Wi-Fi already.
+# ONLY FOR A VIRTUAL MACHINE: it takes over wlan0, /etc/resolv.conf and the clock. Needs root, iw,
+# iproute2, ping, wpa_supplicant (as the access point), dnsmasq and Python (as the time server). It
+# stops where there is Wi-Fi already.
 #
 #   tools/wifi-test.sh <directory with petrel-wifi>
 set -uo pipefail
@@ -95,7 +96,7 @@ group=CCMP
 psk=\"$password\""
 access_point Petrel "$wpa2"
 ap ip link set wlan1 up
-ap dnsmasq --user=root --no-daemon --conf-file=/dev/null --port=0 --interface=wlan1 --bind-dynamic \
+ap dnsmasq --user=root --no-daemon --conf-file=/dev/null --no-resolv --no-hosts --address=/time.cloudflare.com/10.9.0.1 --interface=wlan1 --bind-dynamic \
 	--dhcp-range=10.9.0.50,10.9.0.99,2m --dhcp-option=6,10.9.0.1 --dhcp-leasefile="$work/leases" \
 	--log-dhcp > "$work/dnsmasq.log" 2>&1 &
 sleep 1
@@ -120,7 +121,7 @@ sleep 60 # half of the lease
 check "the address was renewed" count 15 "$work/dnsmasq.log" 'DHCPACK' 2
 
 stop_access_point
-check "it notices that the access point is gone" line 20 "$work/right" '^joining Petrel$'
+check "it notices that the access point is gone" count 20 "$work/right" '^joining Petrel$' 2
 sleep 5
 check "no address while it is gone" fails has 10.9.0 ip address show wlan0
 access_point Petrel "$wpa2"
@@ -163,9 +164,22 @@ access_point Cafe "key_mgmt=NONE"
 join "$work/unsafe" Cafe "$password"
 check "a password is not for an open network" line 60 "$work/unsafe" '^problem: Failed.*not protected'
 wait "$joined"
+# A time server that lives in 2030. Only at the end: here the DHCP server has the same clock, and
+# would think that all its addresses ran out.
+ap python3 -I -c '
+import socket, struct
+server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+server.bind(("10.9.0.1", 123))
+while True:
+    question, sender = server.recvfrom(100)
+    answer = bytes([0x24, 2]) + bytes(22) + question[40:48] + bytes(8)
+    server.sendto(answer + struct.pack(">II", 1893456000 + 2208988800, 0), sender)
+' &
 join "$work/open" Cafe ""
 check "an open network" line 30 "$work/open" '^joined Cafe'
 check "ping there" ping -c 3 -i 0.2 -W 2 10.9.0.1
+check "the clock is set" line 10 "$work/open" 'time: set by time.cloudflare.com'
+check "it is 2030" has 2030 date -u
 
 rmmod mac80211_hwsim
 check "the device vanishes" line 10 "$work/open" '^joining Cafe$'

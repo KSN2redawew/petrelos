@@ -24,6 +24,7 @@ use crate::netlink::Netlink;
 use crate::nl80211::{Event, Radio};
 use crate::route::{self, Interface, Resolver, Routes};
 use crate::sys;
+use crate::time::Clock;
 use crate::{Command, Link, Network, Problem, Security, Shared, State};
 
 pub const INTERFACE: &str = "wlan0";
@@ -126,6 +127,7 @@ struct Worker {
     /// When that was. None if it is not to be relied on.
     found_at: Option<Duration>,
     target: Option<Target>,
+    clock: Clock,
     phase: Phase,
     link: Link,
 }
@@ -149,6 +151,7 @@ pub fn run(shared: &Shared, commands: &Receiver<Command>) -> io::Result<()> {
         found: Vec::new(),
         found_at: None,
         target: None,
+        clock: Clock::default(),
         phase: Phase::Idle,
         link: Link::None,
     };
@@ -434,6 +437,11 @@ impl Worker {
             } else {
                 self.scan_wanted = true;
             }
+        }
+        if let Phase::Connected(connection) = &self.phase
+            && connection.stage == Stage::Online
+        {
+            self.clock.tick(now());
         }
         // While it connects, the radio has to stay on one channel.
         let free = match &self.phase {

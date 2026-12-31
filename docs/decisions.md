@@ -16,6 +16,14 @@ Tested in a virtual machine, except for what only the phone's driver does.
 - The driver asks the modem for the phone's address for 11 seconds, and the modem does not run. `@rename` hides the setting that makes it ask.
 - `petrel-wifi` makes up a random address at every start of the phone. Nothing can be stored, so it cannot be kept for a network. Places that only let known devices in will ask again.
 
+## 2027-01-01: The time comes from the internet
+
+Once Wi-Fi is up, `petrel-wifi` asks `time.cloudflare.com`, or else `time.google.com`, and sets the kernel's clock. It asks again once a day. Only the kernel's clock changes: the phone's own one stays as it is, for Android. `petrel.clock` still helps until there is a network.
+
+The question holds nothing but a random mark. The answer is not signed, so somebody who controls the network can give a wrong time, and nothing may rely on it. The time zone is not known from this and still comes from the image or the settings.
+
+Tested on the PC against the real server, without setting the clock there, and with a clock that is set in a virtual machine (`tools/wifi-test.sh`).
+
 ## 2027-01-01: Full GPU speed for heavy pictures
 
 On the phone, 0.3% to 6% of the frames came late, with about the same median times. The display wants a picture some time before it shows it, and one in a hundred took 7.7 of the 8.3 ms. So when a picture takes more than 60% of the time there is, the GPU gets the highest speed that PID 1 allows, until nothing moves any more.

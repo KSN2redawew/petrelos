@@ -4,7 +4,7 @@
 use std::io::{self, IsTerminal, Write};
 use std::os::fd::AsFd;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::io::Errno;
@@ -23,6 +23,18 @@ fn open() -> io::Result<(Routes, Interface, Radio)> {
         .ok_or_else(|| io::Error::other(format!("there is no {INTERFACE}")))?;
     let radio = Radio::open(interface.index)?;
     Ok((routes, interface, radio))
+}
+
+/// Compares the clock with the internet's, and does not set it.
+pub fn time() -> io::Result<()> {
+    let (time, server) = crate::time::ask_any()?;
+    let here = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(io::Error::other)?;
+    let off = here.as_secs_f64() - time.as_secs_f64();
+    println!("{} s since 1970, says {server}", time.as_secs());
+    println!("this clock is {off:+.3} s off");
+    Ok(())
 }
 
 /// Prints all access points. Does not disturb a connection.

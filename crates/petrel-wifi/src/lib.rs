@@ -15,6 +15,7 @@ mod netlink;
 mod nl80211;
 mod route;
 mod sys;
+mod time;
 pub mod tool;
 mod worker;
 
