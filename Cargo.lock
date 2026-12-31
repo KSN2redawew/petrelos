@@ -1171,6 +1171,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "petrel-torch"
+version = "0.0.1"
+
+[[package]]
 name = "petrel-ui"
 version = "0.0.1"
 dependencies = [

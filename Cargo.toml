@@ -13,6 +13,7 @@ members = [
     "crates/petrel-power",
     "crates/petrel-render",
     "crates/petrel-shell",
+    "crates/petrel-torch",
     "crates/petrel-ui",
     "crates/petrel-window",
 ]
