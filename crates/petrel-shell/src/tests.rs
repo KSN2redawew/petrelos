@@ -679,3 +679,87 @@ fn a_note_is_only_thrown_away_by_a_finger_that_lifts() {
         assert_eq!(phone.shell.stage.text(1) == before, menu);
     }
 }
+
+/// Opens and closes apps as fast as hands can, at any moment of the movement before. Whatever is
+/// seen moves from where it was: nothing pops up, vanishes or leaps.
+#[test]
+fn fast_hands_see_no_jumps() {
+    let mut seed = 7_u64;
+    let mut random = |most: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % most
+    };
+    let mut phone = Phone::new("home");
+    let mut watch = Watch::default();
+    for _ in 0..600 {
+        for _ in 0..random(30) {
+            watch.frame(&mut phone);
+        }
+        if phone.showing() == "home" {
+            let i = random(apps::APPS.len() as u64) as usize;
+            let (x, y) = phone.shell.stage.icon(i);
+            phone.shell.touch(0, Phase::Down, x, y, phone.now);
+            (0..4).for_each(|_| watch.frame(&mut phone));
+            phone.shell.touch(0, Phase::Up, x, y, phone.now);
+            watch.frame(&mut phone);
+            assert_eq!(phone.showing(), apps::APPS[i].name);
+        } else {
+            let (x, steps) = (60.0 + random(300) as f32, 5 + random(9));
+            phone.shell.touch(0, Phase::Down, x, BOTTOM, phone.now);
+            for step in 1..=steps {
+                watch.frame(&mut phone);
+                let y = BOTTOM - 260.0 * step as f32 / steps as f32;
+                phone.shell.touch(0, Phase::Move, x, y, phone.now);
+            }
+            watch.frame(&mut phone);
+            phone
+                .shell
+                .touch(0, Phase::Up, x, BOTTOM - 260.0, phone.now);
+            watch.frame(&mut phone);
+            assert_eq!(phone.showing(), "home");
+        }
+    }
+}
+
+/// Every app's frame in the picture before, and how open it was.
+#[derive(Default)]
+struct Watch(Vec<(f64, Rect)>);
+
+impl Watch {
+    fn frame(&mut self, phone: &mut Phone) {
+        phone.frame();
+        let apps = 0..apps::APPS.len();
+        let now: Vec<_> = apps
+            .map(|i| (phone.window(i).0, phone.shell.stage.card(i)))
+            .collect();
+        for (i, (new, old)) in now.iter().zip(&self.0).enumerate() {
+            let (is, was) = (seen(new), seen(old));
+            let ((x, y), (x0, y0)) = (new.1.center(), old.1.center());
+            let way = (x - x0)
+                .abs()
+                .max((y - y0).abs())
+                .max((new.1.h - old.1.h).abs());
+            // As small as an icon, it may come and go: the icon itself is there.
+            let pops =
+                is == 0.0 && was > 60.0 && old.0 > 0.15 || was == 0.0 && is > 60.0 && new.0 > 0.15;
+            let leaps = is > 0.0 && was > 0.0 && way > 190.0;
+            assert!(
+                !pops && !leaps,
+                "{} at {:.2} s: {old:?}, then {new:?}",
+                apps::APPS[i].name,
+                phone.now
+            );
+        }
+        self.0 = now;
+    }
+}
+
+/// How much of an app's width is on the screen, if it is drawn at all.
+fn seen((open, r): &(f64, Rect)) -> f32 {
+    if *open <= 0.002 || r.y >= HEIGHT || r.y + r.h <= 0.0 {
+        return 0.0;
+    }
+    ((r.x + r.w).min(WIDTH) - r.x.max(0.0)).max(0.0)
+}

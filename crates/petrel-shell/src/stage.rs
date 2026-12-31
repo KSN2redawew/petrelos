@@ -42,6 +42,34 @@ struct Window {
     from: (f64, f64, f64),
     /// It is thrown away.
     gone: bool,
+    /// How much farther out it is than its place says, while it comes in beside a lifted app.
+    aside: Spring,
+    /// It moves out at the side, because the app in front goes home.
+    leaves: bool,
+}
+
+impl Window {
+    /// Open, or a card, and it stays so.
+    fn stays(&self) -> bool {
+        self.open.target() == 1.0 && !self.gone && !self.leaves
+    }
+
+    /// From the middle of the screen to the middle of the open app, and how large it is.
+    fn beside(&self) -> (f32, f32) {
+        let lift = self.lift.value() as f32;
+        let place = self.place.value() as f32;
+        let size = (1.0 - SHRINK as f32 * lift).max(0.3);
+        // A finger that only moves sideways has the next app right beside the first.
+        let aside = self.aside.value() as f32 * (lift * 3.0).clamp(0.0, 1.0);
+        let place = place + aside.copysign(place);
+        (place * STEP * size, size)
+    }
+
+    /// Whether the open app is beside the screen.
+    fn is_out(&self) -> bool {
+        let (x, size) = self.beside();
+        x.abs() >= (WIDTH + WIDTH * size) / 2.0
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -157,6 +185,8 @@ impl Stage {
             y: Spring::new(0.0, 0.36, 0.86),
             from: (0.0, 0.0, 0.0),
             gone: false,
+            aside: Spring::new(0.0, 0.34, 1.0),
+            leaves: false,
         };
         Self {
             apps: crate::apps::all(),
@@ -285,13 +315,16 @@ impl Stage {
     fn arrange(&mut self) {
         let front = self.position(self.front).unwrap_or(0) as f64;
         for (at, &i) in self.row.iter().enumerate() {
-            self.windows[i].place.set_target(at as f64 - front);
+            // One that is on its way to its icon goes on with that.
+            if self.windows[i].stays() {
+                self.windows[i].place.set_target(at as f64 - front);
+            }
         }
     }
 
     /// Lets the finger's hold on all apps go.
     fn release(&mut self, places: f64, lift: f64, y: f64) {
-        for window in &mut self.windows {
+        for window in self.windows.iter_mut().filter(|window| window.stays()) {
             window.place.release(places);
             window.lift.release(lift);
             window.y.release(y);
@@ -300,9 +333,13 @@ impl Stage {
 
     fn open(&mut self, i: usize) {
         for (other, window) in self.windows.iter_mut().enumerate() {
-            // An app that is still closing goes on with that. Those beside it are not seen any more.
-            if other != i && window.open.target() == 1.0 {
-                window.open.jump(0.0);
+            // An app that is still closing goes on with that.
+            if other != i && window.stays() {
+                if window.is_out() {
+                    window.open.jump(0.0);
+                } else {
+                    window.open.set_target(0.0);
+                }
             }
         }
         self.front = i;
@@ -310,6 +347,8 @@ impl Stage {
         self.row.push(i);
         let window = &mut self.windows[i];
         window.gone = false;
+        window.leaves = false;
+        window.aside.set_target(0.0);
         if window.open.value() < 0.02 {
             window.lift.jump(0.0);
             window.place.jump(0.0);
@@ -322,14 +361,20 @@ impl Stage {
         window.y.set_target(0.0);
     }
 
-    /// Every app that can be seen flies back to its icon, all at the same time.
+    /// The app flies back to its icon, and those beside it move out. Cards all fly to their icons.
     fn go_home(&mut self, memory: &mut Memory, velocity: f64) {
         memory.focus = None;
-        for window in &mut self.windows {
-            if window.open.target() != 1.0 || window.gone {
+        let cards = self.windows[self.front].lift.target() == 1.0;
+        for (i, window) in self.windows.iter_mut().enumerate() {
+            if !window.stays() {
                 continue;
             }
-            if window.place.value().abs() < 1.7 && window.open.value() > 0.0 {
+            if i != self.front && !cards {
+                window.leaves = true;
+                window.aside.set_target(1.0);
+                let side = 1.4_f64.copysign(window.place.value());
+                window.place.set_target(side);
+            } else if window.place.value().abs() < 1.7 && window.open.value() > 0.0 {
                 window.open.release(velocity);
                 window.open.set_target(0.0);
             } else {
@@ -357,6 +402,8 @@ impl Stage {
                 window.open.jump(0.0);
             }
             window.gone = false;
+            window.leaves = false;
+            window.aside.set_target(0.0);
             window.open.set_target(1.0);
             window.lift.set_target(1.0);
             window.place.set_target(place);
@@ -409,6 +456,7 @@ impl Stage {
                 (&mut window.open, small),
                 (&mut window.lift, small),
                 (&mut window.place, small),
+                (&mut window.aside, small),
                 (&mut window.y, 0.1),
             ]
         });
@@ -423,9 +471,14 @@ impl Stage {
                 window.open.jump(0.0);
                 window.gone = false;
             }
+            if window.leaves && window.is_out() {
+                window.open.jump(0.0);
+                window.leaves = false;
+            }
             if window.open.value() == 0.0 && window.open.target() == 0.0 {
                 window.lift.jump(0.0);
                 window.place.jump(0.0);
+                window.aside.jump(0.0);
                 window.y.jump(0.0);
             }
         }
@@ -507,7 +560,11 @@ impl Stage {
             Grip::Pull { from, .. } => self.pull.hold(from),
             Grip::App | Grip::Cards { .. } => {
                 memory.let_go(time);
-                for window in &mut self.windows {
+                let app = matches!(grip, Grip::App);
+                for (i, window) in self.windows.iter_mut().enumerate() {
+                    if app && i != self.front && window.stays() && window.is_out() {
+                        window.open.jump(0.0); // it comes in again if the finger wants it
+                    }
                     let now = (window.place.value(), window.lift.value(), window.y.value());
                     window.from = now;
                 }
@@ -622,7 +679,9 @@ impl Stage {
         };
         for &i in &self.row {
             let window = &mut self.windows[i];
-            window.place.hold(window.from.0 + by);
+            if window.stays() {
+                window.place.hold(window.from.0 + by);
+            }
         }
     }
 
@@ -636,18 +695,28 @@ impl Stage {
                 window.from.1,
                 window.from.2,
                 window.open.value(),
+                window.lift.value(),
             )
         };
         for (at, &i) in self.row.iter().enumerate() {
             let window = &mut self.windows[i];
-            if i != self.front && window.open.target() != 1.0 {
+            if i == self.front {
+                if now.3 < 1.0 {
+                    window.open.hold(now.3);
+                    window.open.set_target(1.0);
+                }
+            } else if !window.stays() {
                 window.from = (now.0 + at as f64 - front, now.1, 0.0);
-                window.y.jump(0.0);
-            }
-            window.open.jump(1.0);
-            if i == self.front && now.3 < 1.0 {
-                window.open.hold(now.3);
-                window.open.set_target(1.0);
+                if window.open.value() == 0.0 {
+                    window.place.jump(window.from.0);
+                    window.lift.jump(now.4);
+                    window.aside.jump(1.0);
+                    window.y.jump(0.0);
+                    if window.is_out() {
+                        window.open.jump(1.0);
+                        window.aside.set_target(0.0);
+                    }
+                }
             }
         }
         let wanted = now.1 - my / LIFT;
@@ -655,6 +724,9 @@ impl Stage {
         self.push_row(mx, f64::from(STEP) * (1.0 - SHRINK * lift.clamp(0.0, 1.0)));
         for &i in &self.row {
             let window = &mut self.windows[i];
+            if !window.stays() {
+                continue;
+            }
             window.lift.hold(lift);
             // Once it is a card, it goes on upwards.
             let more = (wanted - 1.0).max(0.0) * LIFT;
@@ -780,8 +852,9 @@ impl Stage {
     fn choose(&mut self, speed: f64, most: f64) {
         let now = self.windows[self.front].place.value();
         let goes = now + project(speed, FLICK).clamp(-most, most);
+        let front = self.position(self.front).unwrap_or(0) as f64;
         let near = |i: &usize| {
-            let place = self.windows[*i].place.value() - now;
+            let place = self.position(*i).unwrap_or(0) as f64 - front;
             (place + goes).abs()
         };
         let best = self
@@ -820,9 +893,17 @@ impl Stage {
         if !tapped {
             self.choose(vx / step, 0.9);
         }
-        self.arrange();
-        for &i in &self.row {
-            self.windows[i].lift.set_target(to);
+        if to == 1.0 {
+            self.show_cards();
+        } else {
+            let window = &mut self.windows[self.front];
+            window.leaves = false;
+            window.aside.set_target(0.0);
+            window.open.set_target(1.0);
+            self.arrange();
+            for &i in &self.row {
+                self.windows[i].lift.set_target(0.0);
+            }
         }
         if self.windows[self.front].place.target() != place && to == 0.0 {
             memory.focus = None;
@@ -839,11 +920,11 @@ impl Stage {
         let lift = window.lift.value() as f32;
         let place = window.place.value() as f32;
         let icon = self.home.icon(i).scaled(back, center);
-        let size = (1.0 - SHRINK as f32 * lift).max(0.3);
+        let (beside, size) = window.beside();
         let (cx, cy) = icon.center();
         let w = lerp(icon.w, WIDTH * size, open).max(20.0);
         let h = lerp(icon.h, HEIGHT * size, open).max(20.0);
-        let x = lerp(cx, WIDTH / 2.0 + place * STEP * size, open);
+        let x = lerp(cx, WIDTH / 2.0 + beside, open);
         let y = lerp(cy, HEIGHT / 2.0 + window.y.value() as f32, open);
         // Square corners only when it fills the screen.
         let apart = part(place.abs(), 0.0, 0.06).max(part(lift, 0.0, 0.10));
