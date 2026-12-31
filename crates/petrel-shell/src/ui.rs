@@ -275,6 +275,11 @@ impl Memory {
         }
     }
 
+    /// What was tapped since the last frame, in order.
+    pub fn tapped(&self) -> impl Iterator<Item = Id> {
+        self.taps.iter().map(|tap| tap.0)
+    }
+
     /// Whether a finger holds something on a page.
     pub fn busy(&self) -> bool {
         self.fingers
@@ -630,7 +635,7 @@ impl<'a, 'p> Ui<'a, 'p> {
         }
     }
 
-    fn own(&self, id: Id) -> Id {
+    pub fn own(&self, id: Id) -> Id {
         id ^ self.scope
     }
 

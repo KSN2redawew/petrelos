@@ -70,11 +70,13 @@ impl<'a> Painter<'a> {
                 })
             })
             .collect::<Result<_>>()?;
+        let mut text = Text::new();
+        Shell::rehearse(&mut text, size);
         Ok(Self {
             gpu,
             renderer: Some(renderer),
             scene: Scene::default(),
-            text: Text::new(),
+            text,
             size,
             pool,
             slots,

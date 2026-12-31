@@ -188,6 +188,13 @@ impl Shell {
         self.system.torch
     }
 
+    /// Tells what the light really does, if that is not what was asked for.
+    pub fn set_torch(&mut self, on: bool) -> bool {
+        let changed = self.system.torch != on;
+        self.system.torch = on;
+        changed
+    }
+
     /// Ends the message that something is over. False if there is none.
     pub fn stop_ringing(&mut self) -> bool {
         let rings = self.rings();
@@ -227,6 +234,68 @@ impl Shell {
     /// What is in front, or on its way there.
     pub fn showing(&self) -> &'static str {
         self.stage.showing()
+    }
+
+    /// Draws every letter and sign that is likely to be needed, by going through all apps without
+    /// showing it. Otherwise the first look at a page takes as long as a whole frame may.
+    pub fn rehearse(text: &mut Text, size: (u32, u32)) {
+        let mut scene = Scene::default();
+        // Until it rests: letters have other sizes on the way than in the end.
+        let mut go = |shell: &mut Self| {
+            for _ in 0..150 {
+                if !shell.frame(1.0 / 60.0, &mut scene, text, size) {
+                    break;
+                }
+            }
+        };
+        let new = |pose: &str| {
+            let mut shell = Self::new();
+            shell.set_time(0.0, Some(1_798_744_500));
+            shell.pose(pose);
+            shell
+        };
+        for pose in ["lock", "asking", "power", "writing", "stopwatch", "timer"] {
+            go(&mut new(pose));
+        }
+        // All ten digits, from the large ones to the small.
+        let mut shell = new("lock");
+        for minute in [754, 414, 1086, 599] {
+            shell.set_time(0.0, Some(1_798_675_200 + minute * 60));
+            shell.pose("lock");
+            shell.stage.unlock();
+            go(&mut shell);
+        }
+        for i in 0..apps::APPS.len() {
+            shell.stage.launch(i);
+            go(&mut shell);
+            shell.stage.leave(&mut shell.memory);
+            go(&mut shell);
+        }
+        shell.stage.cards();
+        go(&mut shell);
+        shell.stage.pull_down();
+        go(&mut shell);
+    }
+
+    /// The screen comes on: the picture rises out of the dark.
+    pub fn wake(&mut self) {
+        self.stage.wake.jump(0.0);
+        self.stage.wake.set_target(1.0);
+    }
+
+    /// It does so from where it is, after it had begun to sink.
+    pub fn rise(&mut self) {
+        self.stage.wake.set_target(1.0);
+    }
+
+    /// The picture sinks into the dark, before the screen goes off.
+    pub fn fall_asleep(&mut self) {
+        self.stage.wake.set_target(0.0);
+    }
+
+    /// Whether nothing is left to see.
+    pub fn is_dark(&self) -> bool {
+        self.stage.wake.target() == 0.0 && self.stage.wake.value() < 0.02
     }
 
     /// Goes straight to a state, for pictures. "dark" in front of a name makes it dark.
@@ -310,6 +379,16 @@ impl Shell {
                 let r = Rect::new(x - 26.0, y - 26.0, 52.0, 52.0);
                 p.shape(r, Look::paint(rgb(0xFF7A4D, 0.35), 26.0));
             }
+        }
+        let dark = 1.0 - (self.stage.wake.value() as f32).clamp(0.0, 1.0);
+        if dark > 0.001 {
+            let mut p = if self.stage.has_front() {
+                Painter::over(scene, text, size, density)
+            } else {
+                Painter::world(scene, text, size, density)
+            };
+            let all = Rect::new(0.0, 0.0, WIDTH, HEIGHT);
+            p.shape(all, Look::paint(rgb(0x000000, dark), 0.0));
         }
         self.memory.end() || moving
     }

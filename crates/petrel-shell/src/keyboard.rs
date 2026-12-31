@@ -40,6 +40,8 @@ pub(crate) struct Keyboard {
     page: usize,
     /// How far along the space bar the cursor moved already, in steps.
     steps: i32,
+    /// What each key writes that was tapped in this frame.
+    means: Vec<(Id, Key)>,
 }
 
 impl Keyboard {
@@ -49,6 +51,7 @@ impl Keyboard {
             shifted: -1.0,
             page: 0,
             steps: 0,
+            means: Vec::new(),
         }
     }
 
@@ -60,6 +63,10 @@ impl Keyboard {
     }
 
     fn send(&mut self, ui: &mut Ui, key: Key) {
+        let key = match key {
+            Key::Char(c) if self.shift != Shift::Off => Key::Char(c.to_ascii_uppercase()),
+            key => key,
+        };
         ui.memory.typed.push(key);
         ui.feel(Feel::Tick);
         if let Key::Char(c) = key {
@@ -85,6 +92,14 @@ impl Keyboard {
         });
     }
 
+    /// Notes what a key writes, if it was tapped.
+    fn mean(&mut self, ui: &mut Ui, id: Id, key: Key) {
+        if ui.tapped(id).is_some() {
+            while ui.tapped(id).is_some() {}
+            self.means.push((ui.own(id), key));
+        }
+    }
+
     fn draw(&mut self, ui: &mut Ui) {
         let t = ui.theme;
         let panel = Rect::new(0.0, HEIGHT - TALL, WIDTH, TALL);
@@ -95,7 +110,8 @@ impl Keyboard {
         let large = self.shift != Shift::Off && self.page == 0;
         let step = WIDTH / 10.0;
         let mut popped = None;
-        let mut sent = None;
+        // Two keys can be tapped within one frame, and the first one comes first.
+        let order: Vec<Id> = ui.memory.tapped().collect();
         for (line, keys) in rows.iter().enumerate() {
             let count = keys.chars().count() as f32;
             let wide = if line == 2 && self.page != 0 {
@@ -122,10 +138,8 @@ impl Keyboard {
                     reach.w = WIDTH - area.x;
                 }
                 ui.hot(key, reach, Kind::Key);
+                self.mean(ui, key, Key::Char(c));
                 let c = if large { c.to_ascii_uppercase() } else { c };
-                while ui.tapped(key).is_some() {
-                    sent = Some(c);
-                }
                 let down = ui.pressed(key);
                 let cap = Rect::new(area.x + GAP / 2.0, area.y + 3.0, area.w - GAP, ROW - 9.0);
                 let label = c.to_string();
@@ -142,12 +156,19 @@ impl Keyboard {
                         .or(popped);
                 }
             }
-            if let Some(c) = sent.take() {
-                self.send(ui, Key::Char(c));
-            }
         }
         self.sides(ui, panel, step, back);
         self.bottom(ui, panel);
+        let means = std::mem::take(&mut self.means);
+        for id in order {
+            let Some(&(_, key)) = means.iter().find(|mean| mean.0 == id) else {
+                continue;
+            };
+            self.send(ui, key);
+            if key == Key::Enter {
+                self.start_sentence();
+            }
+        }
         // The pressed key rises above the finger.
         if let Some((cap, label, down)) = popped {
             let grown = lerp(0.8, 1.0, down);
@@ -206,9 +227,7 @@ impl Keyboard {
             ui.p.text(x, y + 5.5, label, 15.5, BOLD, t.ink, Align::Center);
         }
         ui.hot(DELETE, right, Kind::Repeat);
-        while ui.tapped(DELETE).is_some() {
-            self.send(ui, Key::Delete);
-        }
+        self.mean(ui, DELETE, Key::Delete);
         let down = ui.pressed(DELETE);
         ui.p.shape(cap(right), Look::paint(mix(dim, t.ink, down * 0.25), 10.0));
         let (x, y) = cap(right).center();
@@ -226,9 +245,7 @@ impl Keyboard {
         ui.round(HIDE, (94.0, y + 24.5), 44.0, icons::DOWN, Style::Quiet);
         let space = part(122.0, 184.0);
         ui.hot(SPACE, space, Kind::Slide);
-        if ui.tapped(SPACE).is_some() {
-            self.send(ui, Key::Char(' '));
-        }
+        self.mean(ui, SPACE, Key::Char(' '));
         for s in ui.samples(SPACE) {
             match s.phase {
                 Phase::Down => self.steps = 0,
@@ -252,8 +269,7 @@ impl Keyboard {
         ui.p.icon(x - 58.0, y, icons::BACK, 14.0, faded(t.ink, 0.35));
         ui.p.icon(x + 58.0, y, icons::FORWARD, 14.0, faded(t.ink, 0.35));
         if ui.button(ENTER, part(312.0, 80.0), "Enter", Style::Accent) {
-            self.send(ui, Key::Enter);
-            self.start_sentence();
+            self.means.push((ui.own(ENTER), Key::Enter));
         }
     }
 

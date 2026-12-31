@@ -103,6 +103,8 @@ pub(crate) struct Stage {
     pill: Spring,
     /// What the held power key offers.
     menu: Spring,
+    /// 0 dark, 1 the screen is on.
+    pub wake: Spring,
     touch: Option<Touch>,
     /// What the frame rate tile shows in the corner.
     pub frames: String,
@@ -151,6 +153,7 @@ impl Stage {
             alert: Spring::new(0.0, 0.42, 0.78),
             pill: Spring::new(0.0, 0.36, 0.8),
             menu: Spring::new(0.0, 0.36, 1.0),
+            wake: Spring::new(1.0, 0.34, 1.0),
             touch: None,
             frames: String::new(),
         }
@@ -165,6 +168,28 @@ impl Stage {
     /// Whether the recent apps are shown as cards.
     fn overview(&self) -> bool {
         self.opened() && self.windows[self.front].lift.target() == 1.0
+    }
+
+    // For the rehearsal
+
+    pub fn unlock(&mut self) {
+        self.lock.set_target(1.0);
+    }
+
+    pub fn launch(&mut self, i: usize) {
+        self.open(i);
+    }
+
+    pub fn leave(&mut self, memory: &mut Memory) {
+        self.go_home(memory, 0.0);
+    }
+
+    pub fn cards(&mut self) {
+        self.show_cards();
+    }
+
+    pub fn pull_down(&mut self) {
+        self.pull.set_target(1.0);
     }
 
     /// Opens the menu of the power key. Whatever a finger held is let go.
@@ -196,7 +221,7 @@ impl Stage {
     fn cancel(&mut self, memory: &mut Memory) {
         memory.let_go(memory.now);
         if let Some(touch) = self.touch.take() {
-            for spring in [&mut self.lock, &mut self.pull] {
+            for spring in [&mut self.lock, &mut self.pad, &mut self.pull] {
                 spring.release(0.0);
             }
             self.release(0.0, 0.0, 0.0);
@@ -329,7 +354,7 @@ impl Stage {
         window.y.set_target(-f64::from(HEIGHT));
         window.gone = true;
         self.row.remove(at);
-        self.apps[i] = crate::apps::all().swap_remove(i);
+        self.apps[i].closed();
         if i == self.front {
             match self.row.get(at.min(self.row.len().saturating_sub(1))) {
                 Some(&next) => self.front = next,
@@ -357,6 +382,7 @@ impl Stage {
             &mut self.alert,
             &mut self.pill,
             &mut self.menu,
+            &mut self.wake,
         ];
         let windows = self.windows.iter_mut().flat_map(|window| {
             [
@@ -455,6 +481,8 @@ impl Stage {
         };
         // Catch a moving thing where it is.
         match grip {
+            // With a passcode, it is the keypad that comes with the finger, and not what is behind.
+            Grip::Lock { .. } if system.passcode.is_some() => {}
             Grip::Lock { from } => self.lock.hold(from),
             Grip::Pull { from, .. } => self.pull.hold(from),
             Grip::App | Grip::Cards { .. } => {
@@ -466,7 +494,6 @@ impl Stage {
             }
             _ => {}
         }
-        let _ = system;
         let (mut vx, mut vy) = (VelocityTracker::new(), VelocityTracker::new());
         vx.add(time, f64::from(x));
         vy.add(time, f64::from(y));
@@ -512,6 +539,9 @@ impl Stage {
         touch.moved |= mx.hypot(my) > 9.0;
         let moved = touch.moved;
         match touch.grip {
+            Grip::Lock { .. } if system.passcode.is_some() => {
+                self.pad.hold(past(-my / LOCK_TRAVEL * 1.3, 0.1).max(0.0));
+            }
             Grip::Lock { from } => self.lock.hold(past(from - my / LOCK_TRAVEL, 0.2)),
             Grip::Pull { from, part } => {
                 if let Some(Part::Toggle(i)) = part
@@ -641,11 +671,11 @@ impl Stage {
         let tapped = !touch.moved && !cancelled;
         match touch.grip {
             Grip::Lock { .. } => {
-                settle(&mut self.lock, -vy / LOCK_TRAVEL);
-                if self.lock.target() == 1.0 && system.passcode.is_some() {
-                    self.lock.set_target(0.0);
-                    self.pad.set_target(1.0);
+                if system.passcode.is_some() {
+                    settle(&mut self.pad, -vy / LOCK_TRAVEL);
                     self.typed.clear();
+                } else {
+                    settle(&mut self.lock, -vy / LOCK_TRAVEL);
                 }
             }
             Grip::Pad => {
@@ -843,7 +873,7 @@ impl Stage {
         let covered = self.windows.iter().any(fills) && shown >= 1.0;
         if !covered {
             ui.p.behind(
-                1.10 - l * 0.08 + a * 0.05,
+                1.10 - l * 0.08 + a * 0.05 + (1.0 - self.wake.value() as f32) * 0.10,
                 blur,
                 0.0,
                 rgb(0x04121A, tint.min(0.6)),
@@ -859,7 +889,8 @@ impl Stage {
         let opacity = shown * (1.0 - part(a, 0.55, 1.0)) * (1.0 - part(pull, 0.0, 0.42));
         // Icons can be touched as soon as an app begins to close, before they are seen.
         let least = if self.opened() { 0.0 } else { 0.0025 };
-        ui.deaf = self.opened() || pull > 0.1 || self.alert.target() == 1.0;
+        ui.deaf =
+            self.opened() || pull > 0.1 || self.alert.target() == 1.0 || self.lock.target() == 0.0;
         let mut tapped = None;
         ui.group((0.0, rise), back, center, opacity.max(least), |ui| {
             let front = (open != 0.0 && beside < 0.5).then_some((self.front, open));
@@ -895,7 +926,7 @@ impl Stage {
         let clear = 1.0 - part(pad, 0.0, 0.6);
         let day = day(ui.system);
         ui.group(
-            (0.0, -lock * 200.0),
+            (0.0, -lock * 200.0 + (1.0 - self.wake.value() as f32) * 34.0),
             1.0 - l * 0.05,
             from,
             1.0 - gone,
@@ -1184,7 +1215,8 @@ impl Stage {
             c,
         );
         let x = lerp(lerp(30.0, 28.0, l), 26.0, c);
-        let at = (x, base + (q - 1.0).max(0.0) * 60.0);
+        let rise = (1.0 - self.wake.value() as f32) * 22.0 * (1.0 - l);
+        let at = (x, base + rise + (q - 1.0).max(0.0) * 60.0);
         if let Some(wall) = ui.system.wall {
             let text = time::minute(wall, ui.system.long_hours);
             ui.group(at, size / 64.0, (0.0, 0.0), 1.0, |ui| {
@@ -1335,6 +1367,10 @@ impl Stage {
             window.place.value(),
             window.lift.value(),
         )
+    }
+
+    pub fn unlocked(&self) -> f64 {
+        self.lock.value()
     }
 
     pub fn levels(&self) -> (f64, f64) {

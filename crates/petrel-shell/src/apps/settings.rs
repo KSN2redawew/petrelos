@@ -559,6 +559,10 @@ impl Settings {
 }
 
 impl App for Settings {
+    fn closed(&mut self) {
+        self.pages.jump(&[Page::Main]);
+    }
+
     fn show(&mut self, ui: &mut Ui) {
         let mut pages = std::mem::replace(&mut self.pages, Stack::new(Page::Main));
         pages.show(ui, |ui, page| self.page(ui, page));

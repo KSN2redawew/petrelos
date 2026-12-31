@@ -316,6 +316,14 @@ fn columns(ui: &mut Ui, crest: impl Fn(f32) -> f32, fill: Color, edge: Color) {
 }
 
 impl App for Glide {
+    fn closed(&mut self) {
+        let best = self.best;
+        *self = Self {
+            best,
+            ..Self::new()
+        };
+    }
+
     fn show(&mut self, ui: &mut Ui) {
         for s in ui.drag(AIR, Rect::new(0.0, 60.0, WIDTH, HEIGHT - 100.0)) {
             match s.phase {

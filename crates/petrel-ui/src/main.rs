@@ -126,6 +126,9 @@ enum Press {
 /// A key held for this long is not a press any more.
 const LONG: Duration = Duration::from_millis(500);
 
+/// The screen goes off after this time, even if the picture is still sinking.
+const SINK: Duration = Duration::from_millis(500);
+
 /// Signs of life for PID 1, if it is PetrelOS's. It restarts the phone sooner without them.
 fn tell_alive() {
     let _ = std::fs::write("/run/petrel/alive", "1");
@@ -174,6 +177,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .collect::<Result<Vec<_>, _>>()?;
 
     let mut shell = Shell::new();
+    shell.wake();
     shell.set_zone(arguments.zone);
     shell.set_refresh_rate(hertz);
     if let Some(level) = Backlight::find().and_then(|light| light.get()) {
@@ -212,6 +216,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             End::Asleep => {
                 println!("screen off");
                 ui.shell.lock();
+                ui.shell.wake();
                 if !ui.asleep()? {
                     break End::Finished;
                 }
@@ -262,9 +267,8 @@ impl Ui<'_> {
                 .map(|fd| PollFd::from_borrowed_fd(fd, PollFlags::IN))
                 .collect();
             rustix::io::retry_on_intr(|| poll(&mut sources, Some(&second)))?;
-            self.power();
             // It comes on when the key goes down, and that is all this press does.
-            let pressed = self.held.take().is_some();
+            let pressed = self.power().is_some() | self.held.take().is_some();
             self.tell_time();
             if pressed || self.shell.rings() {
                 self.fingers_changed(); // whatever happened in the dark
@@ -284,7 +288,8 @@ impl Ui<'_> {
             self.touch = None;
             true
         });
-        if changed && !self.used {
+        let touches = |panel: &Touch| panel.fingers().next().is_some();
+        if changed && !self.used && self.touch.as_ref().is_some_and(touches) {
             // Somebody uses the interface: PID 1 need not restart the phone by itself.
             self.used = true;
             let _ = std::fs::write("/run/petrel/used", "1");
@@ -355,6 +360,7 @@ impl Ui<'_> {
         let mut second = Instant::now();
         let (mut asked, mut measured): (Option<Instant>, Option<Instant>) = (None, None);
         let mut brightness = self.shell.brightness();
+        let mut sinks: Option<Instant> = None;
         self.phone.set_fast(true);
         loop {
             let now = Instant::now();
@@ -372,11 +378,15 @@ impl Ui<'_> {
                     match found {
                         Found::Motor => self.shell.set_can_vibrate(),
                         Found::Light => self.shell.set_can_light(),
+                        Found::Lit(on) => {
+                            self.torch = on;
+                            stale |= self.shell.set_torch(on);
+                        }
                     }
                 }
                 let limit = self.shell.timeout().map(Duration::from_secs);
                 if !self.arguments.play && limit.is_some_and(|limit| touched.elapsed() > limit) {
-                    return Ok(End::Asleep);
+                    sinks.get_or_insert(now);
                 }
                 if let Some(text) = self.times.second() {
                     stale |= self.shell.set_frames(&text);
@@ -404,13 +414,26 @@ impl Ui<'_> {
                 touched = now; // it stays on until somebody stops it
             }
             match self.power() {
-                Some(Press::Short) => return Ok(End::Asleep),
+                // A second press while it sinks brings it back.
+                Some(Press::Short) if sinks.take().is_some() => {
+                    self.shell.rise();
+                    touched = now;
+                    stale = true;
+                }
+                Some(Press::Short) => sinks = Some(now),
                 Some(Press::Long) => {
                     self.shell.show_power_menu();
                     touched = now;
                     stale = true;
                 }
                 None => {}
+            }
+            if let Some(since) = sinks {
+                if self.shell.is_dark() || since.elapsed() > SINK {
+                    return Ok(End::Asleep);
+                }
+                self.shell.fall_asleep();
+                stale = true;
             }
             stale |= std::mem::take(&mut self.stale);
             if self.fingers_changed() {
@@ -428,7 +451,7 @@ impl Ui<'_> {
                 stale |= self.hand.guide(&mut self.shell, fingers, time);
                 for request in self.shell.requests() {
                     match request {
-                        Request::ScreenOff => return Ok(End::Asleep),
+                        Request::ScreenOff => sinks = Some(now),
                         Request::Restart => return Ok(End::Restart),
                         Request::PowerOff => return Ok(End::PowerOff),
                         Request::Lock => self.shell.lock(),

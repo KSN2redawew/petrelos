@@ -133,7 +133,8 @@ impl Notes {
                     self.pulled = Some((own, (s.x - s.x0).min(0.0)));
                     if matches!(s.phase, Phase::Up | Phase::Cancel) {
                         self.pulled = None;
-                        if s.x - s.x0 + s.vx * 0.12 < -170.0 {
+                        let far = s.x - s.x0 + s.vx * 0.12 < -170.0;
+                        if far && s.phase == Phase::Up {
                             self.notes[i].gone = true;
                             ui.feel(Feel::Click);
                         }
@@ -340,6 +341,11 @@ fn short(p: &mut Painter, text: &str, size: f32, wide: f32) -> String {
 }
 
 impl App for Notes {
+    fn closed(&mut self) {
+        self.pages.jump(&[Page::List]);
+        self.pulled = None;
+    }
+
     fn show(&mut self, ui: &mut Ui) {
         let mut pages = std::mem::replace(&mut self.pages, Stack::new(Page::List));
         let before = pages.front();

@@ -371,11 +371,18 @@ fn a_note_is_typed_with_two_thumbs() {
     phone.shell.touch(0, Phase::Up, e.0, e.1, phone.now);
     phone.shell.touch(1, Phase::Up, o.0, o.1, phone.now);
     phone.rest();
+    // Three keys from different rows, all before the next frame.
+    for (key, line) in [(0.5, 1.0), (1.5, 0.0), (0.7, 0.0)] {
+        let (x, y) = (step * key, top + 29.0 + 58.0 * line);
+        phone.shell.touch(0, Phase::Down, x, y, phone.now);
+        phone.shell.touch(0, Phase::Up, x, y, phone.now);
+    }
+    phone.rest();
     // Back in the list there is a note, and the keyboard is gone.
     phone.swipe((6.0, 300.0), (260.0, 300.0), 0.12);
     phone.rest();
     assert_eq!(phone.shell.memory.board.value(), 0.0);
-    assert_eq!(phone.shell.stage.text(1), "Eo");
+    assert_eq!(phone.shell.stage.text(1), "Eoawq");
 }
 
 #[test]
@@ -571,5 +578,104 @@ fn the_power_menu_answers_everywhere() {
         assert_eq!(phone.shell.requests(), [request]);
         phone.rest();
         assert_eq!(phone.showing(), "home");
+    }
+}
+
+#[test]
+fn it_sinks_into_the_dark_and_can_be_brought_back() {
+    let mut phone = Phone::new("settings");
+    phone.shell.fall_asleep();
+    phone.frames(6);
+    assert!(!phone.shell.is_dark());
+    phone.shell.rise();
+    phone.rest();
+    assert_eq!(phone.showing(), "Settings");
+    phone.shell.fall_asleep();
+    phone.frames(50);
+    assert!(phone.shell.is_dark(), "within 0.42 s");
+    phone.shell.lock();
+    phone.shell.wake();
+    phone.rest();
+    assert_eq!(phone.showing(), "lock");
+}
+
+/// After the rehearsal, opening an app draws no letter for the first time.
+#[test]
+fn the_rehearsal_covers_what_follows() {
+    let mut phone = Phone::new("lock");
+    Shell::rehearse(&mut phone.text, (1440, 3168));
+    let before = phone.text.drawn();
+    phone.swipe((206.0, 700.0), (206.0, 300.0), 0.12);
+    phone.rest();
+    for i in 0..apps::APPS.len() {
+        phone.open(i);
+        phone.close();
+    }
+    let after = phone.text.drawn();
+    assert!(after.1 < 0.9, "{:.2} of the atlas is taken", after.1);
+    let more = after.0 - before.0;
+    assert!(more < 40, "{more} of {} were new", before.0);
+}
+
+#[test]
+fn a_passcode_hides_what_is_behind() {
+    let mut phone = Phone::new("home");
+    phone.open(1);
+    phone.shell.system.passcode = Some("1234".to_owned());
+    phone.shell.lock();
+    phone.rest();
+    let (x, y) = (206.0, 800.0);
+    phone.shell.touch(0, Phase::Down, x, y, phone.now);
+    for i in 1..=70 {
+        phone.frame();
+        let up = i as f32 * 10.0;
+        phone.shell.touch(0, Phase::Move, x, y - up, phone.now);
+        assert_eq!(phone.shell.stage.unlocked(), 0.0, "after {up} points");
+    }
+    phone.shell.touch(0, Phase::Up, x, 100.0, phone.now);
+    phone.rest();
+    assert_eq!(phone.showing(), "passcode");
+    // Icons behind the keypad do not take its touches.
+    for y in [600.0, 700.0, 780.0] {
+        for x in [60.0, 150.0, 260.0, 350.0] {
+            phone.tap((x, y));
+            assert_eq!(phone.shell.stage.unlocked(), 0.0);
+        }
+    }
+}
+
+#[test]
+fn a_closed_app_keeps_what_was_made_in_it() {
+    let mut phone = Phone::new("writing");
+    let before = phone.shell.stage.text(1);
+    assert!(!before.is_empty());
+    phone.close();
+    phone.swipe((206.0, BOTTOM), (206.0, 700.0), 0.3);
+    phone.rest();
+    assert_eq!(phone.showing(), "recents");
+    let (x, y) = phone.shell.stage.card(1).center();
+    phone.swipe((x, y), (x, y - 300.0), 0.1);
+    phone.rest();
+    assert_eq!(phone.shell.stage.text(1), before);
+}
+
+#[test]
+fn a_note_is_only_thrown_away_by_a_finger_that_lifts() {
+    for menu in [true, false] {
+        let mut phone = Phone::new("notes");
+        let before = phone.shell.stage.text(1);
+        phone.shell.touch(0, Phase::Down, 330.0, 190.0, phone.now);
+        for i in 1..=30 {
+            phone.frame();
+            let x = 330.0 - i as f32 * 9.0;
+            phone.shell.touch(0, Phase::Move, x, 190.0, phone.now);
+        }
+        if menu {
+            phone.shell.show_power_menu();
+        } else {
+            phone.shell.touch(0, Phase::Up, 60.0, 190.0, phone.now);
+        }
+        phone.rest();
+        assert_eq!(phone.shell.stage.text(1) == before, menu);
     }
 }

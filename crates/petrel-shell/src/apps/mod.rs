@@ -22,6 +22,10 @@ pub(crate) trait App {
     /// the status bar, and the last 30 to the edge that closes the app.
     fn show(&mut self, ui: &mut Ui);
 
+    /// Its card was thrown away. It begins at its first page the next time, but forgets nothing that
+    /// somebody made in it.
+    fn closed(&mut self) {}
+
     /// Goes to a state for pictures.
     fn pose(&mut self, _name: &str) {}
 
