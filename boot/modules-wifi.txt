@@ -1,0 +1,8 @@
+# Added to modules-phone.txt for an image with Wi-Fi. The chip sits on PCIe and has a processor of its
+# own, whose firmware the driver hands to it. No part of the modem is needed.
+[wifi]
+# A processor that moves packets between the modem, USB and Wi-Fi. Its driver only comes along because
+# the Wi-Fi driver is linked against it.
+@hold 3e00000.qcom,ipa
+cnss2
+qca_cld3_peach_v2

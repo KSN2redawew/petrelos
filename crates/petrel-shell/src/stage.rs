@@ -13,7 +13,6 @@ use crate::system::{Charge, LIGHTS, Link, Request, System, Timer};
 use crate::ui::{Feel, Memory, Style, Theme, Ui, id, nth};
 use crate::{
     BOLD, FOAM, HEAVY, HEIGHT, INK, MARGIN, MEDIUM, WIDTH, ease, faded, icons, lerp, part, time,
-    wifi,
 };
 
 /// How far from the bottom edge a finger takes hold of the open app.
@@ -1364,7 +1363,13 @@ impl Stage {
             && radio.on
         {
             let bars = ui.to(id("wifi bars"), f32::from(bars), 0.3, 1.0);
-            right = wifi::bars(ui.p, (right, 34.5), 12.5, bars, color) - 14.0;
+            for (i, wave) in icons::WAVES.into_iter().enumerate() {
+                let lit = (bars.max(1.0) - i as f32).clamp(0.0, 1.0);
+                let [r, g, b, a] = color;
+                let color = [r, g, b, a * lerp(0.3, 1.0, lit)];
+                ui.p.icon(right - 10.0, 28.0, wave, 20.0, color);
+            }
+            right -= 20.0 + 10.0;
         }
         if !self.frames.is_empty() {
             ui.p.text(right, 34.0, &self.frames, 14.0, BOLD, color, Align::Right);

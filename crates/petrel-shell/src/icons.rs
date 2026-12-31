@@ -31,6 +31,13 @@ pub const HIDE: Icon = line(
 pub const WIFI: Icon = line(
     "M2.800 9.300a13.200 13.200 0 0 1 18.400 0M6 12.900a8.600 8.600 0 0 1 12 0M9.200 16.400a4 4 0 0 1 5.600 0M12 19.500h.1",
 );
+/// The same in parts, from the inside out: each one shines from a strength on.
+pub const WAVES: [Icon; 4] = [
+    line("M12 19.500h.1"),
+    line("M9.200 16.400a4 4 0 0 1 5.600 0"),
+    line("M6 12.900a8.600 8.600 0 0 1 12 0"),
+    line("M2.800 9.300a13.200 13.200 0 0 1 18.400 0"),
+];
 pub const PULSE: Icon = line("M3 12h4l2.700-6.500 4.600 13L17 12h4");
 pub const HOURGLASS: Icon = line(
     "M7 3.500h10M7 20.500h10M8 3.500c0 5 8 5.500 8 8.500s-8 3.500-8 8.500M16 3.500c0 5-8 5.500-8 8.500s8 3.500 8 8.500",
