@@ -3,7 +3,7 @@
 mod dex;
 mod vm;
 use std::{collections::BTreeMap, sync::Arc};
-pub use vm::Vm;
+pub use vm::android::{App, Draw, Measure, Screen, Store, Touch};
 pub type Error = String;
 type Result<T> = std::result::Result<T, Error>;
 type Map<T> = BTreeMap<String, T>;
@@ -158,12 +158,14 @@ fn value(b: &[u8], p: usize, pool: &[u8]) -> Result<Value> {
 }
 struct Tag {
     name: String,
+    ids: Map<usize>,
     attrs: Map<Value>,
     depth: usize,
 }
 fn xml(b: &[u8]) -> Result<Vec<Tag>> {
     let b = chunk(b, 0)?;
     let mut pool = &[][..];
+    let mut ids_table = &[][..];
     let mut tags = vec![];
     let mut p = b.word(2)?;
     let mut depth = 0usize;
@@ -173,9 +175,11 @@ fn xml(b: &[u8]) -> Result<Vec<Tag>> {
         p += c.len();
         match c.word(0)? {
             1 => pool = c,
+            384 => ids_table = c,
             258 => {
                 let name = string(pool, c.int(20)?)?;
                 left = left.checked_sub(name.len() + 128).ok_or(BAD)?;
+                let mut ids = Map::new();
                 let mut attrs = Map::new();
                 let size = c.word(26)?;
                 if size < 20 {
@@ -186,9 +190,17 @@ fn xml(b: &[u8]) -> Result<Vec<Tag>> {
                     let key = string(pool, c.int(q + 4)?)?;
                     let v = value(c, q + 12, pool)?;
                     left = left.checked_sub(key.len() + v.2.len() + 128).ok_or(BAD)?;
+                    if let Ok(rid) = ids_table.int(8 + 4 * c.int(q + 4)?) {
+                        ids.insert(key.clone(), rid);
+                    }
                     attrs.insert(key, v);
                 }
-                tags.push(Tag { name, attrs, depth });
+                tags.push(Tag {
+                    name,
+                    ids,
+                    attrs,
+                    depth,
+                });
                 depth += 1;
             }
             259 => depth = depth.checked_sub(1).ok_or(BAD)?,
@@ -202,6 +214,7 @@ fn xml(b: &[u8]) -> Result<Vec<Tag>> {
 }
 #[derive(Default)]
 struct Resources {
+    bags: BTreeMap<usize, (i32, usize, BTreeMap<usize, Value>)>,
     entries: BTreeMap<usize, (i32, Value)>,
 }
 impl Resources {
@@ -210,6 +223,14 @@ impl Resources {
         let mut p = b.word(2)?;
         let pool = chunk(b, p)?;
         let mut res = Self::default();
+        for (rid, color) in [
+            (0x106000b, 0xffffffff),
+            (0x106000c, 0xff000000),
+            (0x106000d, 0),
+        ] {
+            res.entries
+                .insert(rid, (0, Value(28, color, String::new())));
+        }
         let mut left = 32usize << 20;
         while p < b.len() {
             let pkg = chunk(b, p)?;
@@ -253,10 +274,23 @@ impl Resources {
                     };
                     let e = start + off;
                     let f = c.word(e + 2)?;
+                    let key = id | ty | idx;
                     if f & 1 != 0 {
+                        if res.bags.get(&key).is_some_and(|x| x.0 >= score) {
+                            continue;
+                        }
+                        let mut bag = BTreeMap::new();
+                        let parent = c.int(e + 8)?;
+                        left = left.checked_sub(128).ok_or("resource limit")?;
+                        for j in 0..c.int(e + 12)? {
+                            let pos = e + c.word(e)? + j * 12;
+                            let v = value(c, pos + 4, pool)?;
+                            left = left.checked_sub(96 + v.2.len()).ok_or("resource limit")?;
+                            bag.insert(c.int(pos)?, v);
+                        }
+                        res.bags.insert(key, (score, parent, bag));
                         continue;
                     }
-                    let key = id | ty | idx;
                     if res.entries.get(&key).is_some_and(|x| x.0 >= score) {
                         continue;
                     }
@@ -305,6 +339,7 @@ pub struct Apk {
     files: Map<Vec<u8>>,
     res: Resources,
     application: String,
+    theme: usize,
     problems: Vec<String>,
 }
 impl Apk {
@@ -325,6 +360,7 @@ impl Apk {
             files,
             res: Resources::default(),
             application: String::new(),
+            theme: 0,
             problems: vec![],
         };
         if let Some(b) = apk.files.get("resources.arsc") {
@@ -367,6 +403,7 @@ impl Apk {
                 }
                 "uses-permission" => info.permissions.push(s("name")?),
                 "application" => {
+                    apk.theme = t.attrs.get("theme").map_or(0, |v| v.1);
                     apk.application = class(s("name")?);
                     match s("label") {
                         Ok(l) => info.label = l,

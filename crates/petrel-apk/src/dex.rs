@@ -41,6 +41,7 @@ pub(super) struct Dex {
 }
 #[derive(Default)]
 pub(super) struct Program {
+    declared: Map<Name>,
     pub files: Vec<Dex>,
     pub supers: Map<String>,
     pub interfaces: Map<Vec<Name>>,
@@ -95,6 +96,21 @@ impl Program {
                 && s.bytes().all(|c| c.is_ascii_digit())
             {
                 prog.parse(b).map_err(|e| format!("{name}: {e}"))?;
+            }
+        }
+        for d in &mut prog.files {
+            for f in &mut d.fields {
+                let (mut c, suffix) = f.split_once('.').ok_or(BAD)?;
+                for _ in 0..64 {
+                    if let Some(field) = prog.declared.get(&format!("{c}.{suffix}")) {
+                        *f = field.clone();
+                        break;
+                    }
+                    let Some(parent) = prog.supers.get(c) else {
+                        break;
+                    };
+                    c = parent;
+                }
             }
         }
         Ok(prog)
@@ -231,6 +247,8 @@ impl Program {
                     leb(b, &mut p, false)?;
                     if kind < 2 {
                         let f = d.fields.at(idx)?;
+                        self.spend(128 + f.len())?;
+                        self.declared.insert(f.to_string(), f.clone());
                         if kind == 0 && j < values {
                             let h = b.byte(v)?;
                             v += 1;

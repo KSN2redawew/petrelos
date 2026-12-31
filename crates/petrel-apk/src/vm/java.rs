@@ -94,6 +94,23 @@ impl Vm {
         let a = || arg(1);
         let b = || arg(2);
         match (c, n) {
+            ("Ljava/util/Objects;", "requireNonNull") => {
+                if id == 0 {
+                    self.raise("NullPointerException")
+                } else {
+                    Ok(id)
+                }
+            }
+            ("Ljava/lang/Enum;", "<init>") => {
+                self.set(id, "name", a()?)?;
+                self.set(id, "ordinal", b()?)?;
+                Ok(0)
+            }
+            ("Ljava/lang/Enum;", "ordinal" | "name") => self.field(id, n),
+            ("Ljava/lang/ref/WeakReference;", "<init>") => self.set(id, "target", a()?).map(|_| 0),
+            ("Ljava/lang/ref/WeakReference;" | "Ljava/lang/ref/Reference;", "get") => {
+                self.field(id, "target")
+            }
             ("Ljava/lang/Object;", "hashCode") => Ok(id),
             ("Ljava/lang/Object;", "getClass") => {
                 let ty = self.obj(id)?.class.clone();
@@ -363,11 +380,13 @@ impl Vm {
             (
                 "Ljava/util/ArrayList;"
                 | "Ljava/util/LinkedList;"
+                | "Ljava/util/concurrent/CopyOnWriteArrayList;"
                 | "Ljava/util/List;"
                 | "Ljava/util/Collection;"
                 | "Ljava/util/HashSet;"
                 | "Ljava/util/Set;"
                 | "Ljava/util/HashMap;"
+                | "Ljava/util/WeakHashMap;"
                 | "Ljava/util/LinkedHashMap;"
                 | "Ljava/util/TreeMap;"
                 | "Ljava/util/Map;"

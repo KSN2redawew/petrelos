@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::{dex::*, *};
+pub(super) mod android;
 mod java;
 mod math;
 #[derive(Default)]
 struct Obj {
+    picture: Option<Picture>,
     class: String,
     fields: Map<i64>,
     data: Vec<i64>,
     text: String,
 }
 pub struct Vm {
+    ui: android::Ui,
     apk: Apk,
     heap: Vec<Obj>,
     left: usize,
@@ -50,6 +53,7 @@ fn arguments(w: &[usize], p: usize, r: &[i64], range: bool) -> Result<Vec<i64>> 
 impl Vm {
     pub fn new(apk: Apk) -> Result<Self> {
         let mut vm = Self {
+            ui: android::Ui::default(),
             apk,
             heap: vec![Obj::default()],
             left: 64 << 20,
@@ -127,6 +131,29 @@ impl Vm {
             return p;
         }
         match c {
+            "Landroid/widget/CheckBox;"
+            | "Landroid/widget/RadioButton;"
+            | "Landroid/widget/Switch;" => "Landroid/widget/CompoundButton;",
+            "Landroid/widget/CompoundButton;" => "Landroid/widget/Button;",
+            "Landroid/widget/Button;" | "Landroid/widget/EditText;" => "Landroid/widget/TextView;",
+            "Landroid/widget/RadioGroup;"
+            | "Landroid/widget/TableLayout;"
+            | "Landroid/widget/TableRow;" => "Landroid/widget/LinearLayout;",
+            "Landroid/widget/ScrollView;" | "Landroid/widget/HorizontalScrollView;" => {
+                "Landroid/widget/FrameLayout;"
+            }
+            "Landroid/widget/LinearLayout;"
+            | "Landroid/widget/FrameLayout;"
+            | "Landroid/widget/RelativeLayout;" => "Landroid/view/ViewGroup;",
+            "Landroid/view/ViewGroup;"
+            | "Landroid/widget/TextView;"
+            | "Landroid/widget/ImageView;" => "Landroid/view/View;",
+            "Landroid/app/Activity;" | "Landroid/app/Application;" => "Landroid/content/Context;",
+            "Ljava/lang/String;" | "Ljava/lang/StringBuilder;" => "Ljava/lang/CharSequence;",
+            "Ljava/util/ArrayList;" | "Ljava/util/LinkedList;" => "Ljava/util/List;",
+            "Ljava/util/HashMap;" | "Ljava/util/LinkedHashMap;" | "Ljava/util/TreeMap;" => {
+                "Ljava/util/Map;"
+            }
             "Ljava/lang/RuntimeException;" => "Ljava/lang/Exception;",
             "Ljava/lang/Exception;" => "Ljava/lang/Throwable;",
             _ if c.ends_with("Exception;") => "Ljava/lang/RuntimeException;",
@@ -173,6 +200,7 @@ impl Vm {
         }
         Ok(())
     }
+    #[cfg(test)]
     pub fn invoke(&mut self, c: &str, name: &str, sig: &str, args: &[i64]) -> Result<i64> {
         self.steps = 500000;
         self.exception = 0;
@@ -226,7 +254,11 @@ impl Vm {
         if name == "<clinit>" || c == "Ljava/lang/Object;" && name == "<init>" {
             return Ok(0);
         }
-        let mut base = c;
+        let mut base = if virt && c == "Ljava/lang/Object;" {
+            self.obj(get(args, 0)?)?.class.as_str()
+        } else {
+            c
+        };
         for _ in 0..64 {
             if !self.apk.program.supers.contains_key(base) {
                 break;
@@ -234,6 +266,18 @@ impl Vm {
             base = self.parent(base);
         }
         let base = base.to_string();
+        if base.starts_with("Landroid/")
+            || matches!(
+                base.as_str(),
+                "Ljava/lang/Thread;"
+                    | "Ljava/util/Timer;"
+                    | "Ljava/util/TimerTask;"
+                    | "Ljava/io/FileInputStream;"
+                    | "Ljava/io/FileOutputStream;"
+            )
+        {
+            return self.android(&base, name, sig, args);
+        }
         self.java(&base, name, sig, args)
     }
     fn run(&mut self, code: &Code, args: &[i64]) -> Result<i64> {

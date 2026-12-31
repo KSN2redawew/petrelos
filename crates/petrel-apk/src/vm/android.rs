@@ -1,0 +1,540 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use super::{java::missing, math::*, *};
+mod framework;
+mod popup;
+mod views;
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Screen {
+    pub width: f32,
+    pub height: f32,
+    pub density: f32,
+    pub dark: bool,
+}
+pub trait Measure {
+    fn width(&self, text: &str, size: f32, bold: bool) -> f32;
+}
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Touch {
+    Down,
+    Move,
+    Up,
+    Cancel,
+}
+#[derive(Clone, Debug)]
+pub enum Draw {
+    Rect {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        color: u32,
+    },
+    Outline {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        width: f32,
+        color: u32,
+    },
+    Text {
+        x: f32,
+        baseline: f32,
+        size: f32,
+        bold: bool,
+        color: u32,
+        text: String,
+    },
+    Picture {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        picture: Picture,
+    },
+    Clip {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+    },
+    Pop,
+    Line {
+        x: f32,
+        y: f32,
+        x2: f32,
+        y2: f32,
+        width: f32,
+        color: u32,
+    },
+    Circle {
+        x: f32,
+        y: f32,
+        radius: f32,
+        color: u32,
+    },
+}
+#[derive(Clone, Default)]
+pub struct Store {
+    prefs: BTreeMap<(String, String), Stored>,
+    files: Map<Vec<u8>>,
+}
+#[derive(Clone)]
+enum Stored {
+    Num(i64),
+    Text(String),
+}
+#[derive(Clone, Copy, Default)]
+struct Area {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+impl Area {
+    fn contains(self, x: f32, y: f32) -> bool {
+        x >= self.x && y >= self.y && x < self.x + self.w && y < self.y + self.h
+    }
+}
+#[derive(Default)]
+pub(super) struct Ui {
+    screen: Screen,
+    measure: Option<Box<dyn Measure + Send>>,
+    store: Store,
+    title: String,
+    activity: i64,
+    application: i64,
+    root: i64,
+    stack: Vec<(i64, i64, String)>,
+    hits: Vec<(i64, Area)>,
+    pressed: Option<(i64, Area)>,
+    focus: i64,
+    popup: i64,
+    frame: Vec<Draw>,
+    dirty: bool,
+    paused: bool,
+    finished: bool,
+    toast: Option<String>,
+    queue: BTreeMap<(i64, u64), (i64, i64)>,
+    serial: u64,
+    origin: Area,
+    canvas: i64,
+    event: i64,
+    frame_bytes: usize,
+}
+pub struct App(Vm);
+impl App {
+    pub fn start(
+        apk: Apk,
+        screen: Screen,
+        store: Store,
+        measure: Box<dyn Measure + Send>,
+    ) -> Result<Self> {
+        if ![screen.width, screen.height, screen.density]
+            .iter()
+            .all(|v| v.is_finite() && *v > 0.0 && *v <= 32768.)
+        {
+            return Err("invalid screen".into());
+        }
+        let mut vm = Vm::new(apk)?;
+        if let Some(b) = vm.apk.files.get("resources.arsc") {
+            vm.apk.res = Resources::read(b, (screen.density * 160.) as i32)?
+        }
+        vm.ui = Ui {
+            screen,
+            store,
+            measure: Some(measure),
+            title: vm.apk.info.label.clone(),
+            ..Ui::default()
+        };
+        vm.ui.canvas = vm.alloc("Landroid/graphics/Canvas;")?;
+        vm.ui.event = vm.alloc("Landroid/view/MotionEvent;")?;
+        if !vm.apk.application.is_empty() {
+            let name = descriptor(&vm.apk.application);
+            let id = vm.create(&name)?;
+            vm.ui.application = id;
+            vm.callback(id, "onCreate", "()V", &[])?;
+        } else {
+            vm.ui.application = vm.alloc("Landroid/app/Application;")?
+        }
+        if vm.apk.info.main_activity.is_empty() {
+            return Err("missing launcher activity".into());
+        }
+        vm.launch(&descriptor(&vm.apk.info.main_activity), 0)?;
+        vm.render()?;
+        Ok(Self(vm))
+    }
+    pub fn frame(&self) -> &[Draw] {
+        &self.0.ui.frame
+    }
+    pub fn title(&self) -> &str {
+        &self.0.ui.title
+    }
+    pub fn problems(&self) -> &[String] {
+        &self.0.apk.problems
+    }
+    pub fn finished(&self) -> bool {
+        self.0.ui.finished
+    }
+    pub fn toast(&mut self) -> Option<String> {
+        self.0.ui.toast.take()
+    }
+    pub fn store(&self) -> Store {
+        self.0.ui.store.clone()
+    }
+    pub fn wants_keyboard(&self) -> bool {
+        self.0.ui.focus != 0
+    }
+    pub fn next_wake(&self) -> Option<u64> {
+        let ui = &self.0.ui;
+        if ui.paused || ui.finished {
+            return None;
+        }
+        if ui.dirty {
+            return Some(self.0.now as u64);
+        }
+        ui.queue.keys().next().map(|k| k.0 as u64)
+    }
+    fn event(&mut self, f: impl FnOnce(&mut Vm) -> Result<()>) -> bool {
+        let vm = &mut self.0;
+        if vm.ui.finished {
+            return false;
+        }
+        vm.steps = 500000;
+        vm.exception = 0;
+        let mut changed = false;
+        if let Err(e) = f(vm).and_then(|_| {
+            if vm.ui.dirty && !vm.ui.paused {
+                vm.render()?;
+                changed = true
+            }
+            Ok(())
+        }) {
+            vm.apk.problems.push(e);
+            vm.ui.finished = true;
+        }
+        changed
+    }
+    pub fn touch(&mut self, t: Touch, x: f32, y: f32) {
+        self.event(|v| v.touch(t, x, y));
+    }
+    pub fn text(&mut self, text: &str) {
+        self.event(|v| v.input(Some(text)));
+    }
+    pub fn backspace(&mut self) {
+        self.event(|v| v.input(None));
+    }
+    pub fn back(&mut self) -> bool {
+        self.event(|v| {
+            if v.ui.popup != 0 {
+                v.dismiss();
+                Ok(())
+            } else if v.ui.focus != 0 {
+                v.ui.focus = 0;
+                v.ui.dirty = true;
+                Ok(())
+            } else {
+                v.callback(v.ui.activity, "onBackPressed", "()V", &[])
+                    .map(|_| ())
+            }
+        });
+        !self.finished()
+    }
+    pub fn pause(&mut self) {
+        self.event(|v| {
+            if !v.ui.paused {
+                v.ui.paused = true;
+                v.callback(v.ui.activity, "onPause", "()V", &[])?;
+            }
+            Ok(())
+        });
+    }
+    pub fn resume(&mut self) {
+        self.event(|v| {
+            if v.ui.paused {
+                v.ui.paused = false;
+                v.callback(v.ui.activity, "onResume", "()V", &[])?;
+                v.ui.dirty = true
+            }
+            Ok(())
+        });
+    }
+    pub fn tick(&mut self, now_ms: u64) -> bool {
+        self.event(|v| {
+            if v.ui.paused {
+                return Ok(());
+            }
+            v.now = v.now.max(now_ms.min(i64::MAX as u64) as i64);
+            while let Some((&(time, _), _)) = v.ui.queue.first_key_value() {
+                if time > v.now {
+                    break;
+                }
+                v.step(1)?;
+                let (_, (id, period)) = v.ui.queue.pop_first().ok_or(BAD)?;
+                if period < 0 {
+                    let left = v.field(id, "end")?.saturating_sub(v.now);
+                    if left <= 0 {
+                        v.callback(id, "onFinish", "()V", &[])?;
+                    } else {
+                        v.schedule(id, left.min(-period), period)?;
+                        v.callback(id, "onTick", "(J)V", &[left, 0])?;
+                    }
+                } else {
+                    if period > 0 {
+                        v.schedule(id, period, period)?
+                    }
+                    v.callback(id, "run", "()V", &[])?;
+                }
+            }
+            Ok(())
+        })
+    }
+}
+fn descriptor(name: &str) -> String {
+    format!("L{};", name.replace('.', "/"))
+}
+impl Vm {
+    fn create(&mut self, c: &str) -> Result<i64> {
+        if !self.apk.program.supers.contains_key(c) {
+            return Err(format!("missing class {c}"));
+        }
+        self.ensure(c)?;
+        let id = self.alloc(c)?;
+        self.call(c, "<init>", "()V", &[id], false)?;
+        Ok(id)
+    }
+    fn callback(&mut self, id: i64, n: &str, s: &str, tail: &[i64]) -> Result<i64> {
+        let c = self.obj(id)?.class.clone();
+        let mut args = vec![id];
+        args.extend_from_slice(tail);
+        self.call(&c, n, s, &args, true)
+    }
+    fn launch(&mut self, c: &str, intent: i64) -> Result<()> {
+        if self.ui.stack.len() >= 24 {
+            return Err("activity limit".into());
+        }
+        if self.ui.activity != 0 {
+            self.callback(self.ui.activity, "onPause", "()V", &[])?;
+            self.ui.stack.push((
+                self.ui.activity,
+                self.ui.root,
+                std::mem::take(&mut self.ui.title),
+            ));
+        }
+        let id = self.create(c)?;
+        self.ui.activity = id;
+        self.ui.root = 0;
+        self.ui.focus = 0;
+        self.set(id, "intent", intent)?;
+        self.set(id, "theme", self.apk.theme as i64)?;
+        self.callback(id, "onCreate", "(Landroid/os/Bundle;)V", &[0])?;
+        self.menu(id)?;
+        self.callback(id, "onStart", "()V", &[])?;
+        self.callback(id, "onResume", "()V", &[])?;
+        self.ui.dirty = true;
+        Ok(())
+    }
+    fn finish(&mut self) -> Result<i64> {
+        let id = self.ui.activity;
+        for n in ["onPause", "onStop", "onDestroy"] {
+            self.callback(id, n, "()V", &[])?;
+        }
+        if let Some((old, root, title)) = self.ui.stack.pop() {
+            self.ui.activity = old;
+            self.ui.root = root;
+            self.ui.title = title;
+            self.ui.focus = 0;
+            self.callback(old, "onResume", "()V", &[])?;
+            self.ui.dirty = true;
+        } else {
+            self.ui.finished = true
+        }
+        Ok(0)
+    }
+    fn schedule(&mut self, id: i64, delay: i64, period: i64) -> Result<()> {
+        if self.ui.queue.len() >= 4096 {
+            return Err("timer queue limit".into());
+        }
+        self.ui.serial = self.ui.serial.wrapping_add(1);
+        self.ui.queue.insert(
+            (self.now.saturating_add(delay.max(0)), self.ui.serial),
+            (id, period),
+        );
+        Ok(())
+    }
+    fn input(&mut self, t: Option<&str>) -> Result<()> {
+        let id = self.ui.focus;
+        if id == 0 {
+            return Ok(());
+        }
+        if let Some(s) = t {
+            self.charge(s.len() * 2)?;
+            self.edit(id)?.text.push_str(s)
+        } else {
+            self.edit(id)?.text.pop();
+        }
+        self.ui.dirty = true;
+        Ok(())
+    }
+    fn touch(&mut self, t: Touch, x: f32, y: f32) -> Result<()> {
+        if self.ui.paused {
+            return Ok(());
+        }
+        if t == Touch::Down {
+            self.ui.pressed = self
+                .ui
+                .hits
+                .iter()
+                .rev()
+                .find(|h| h.1.contains(x, y))
+                .copied()
+        }
+        let Some((id, area)) = self.ui.pressed else {
+            return Ok(());
+        };
+        if self.obj(id)?.class == "Landroid/widget/SeekBar;" && t != Touch::Cancel {
+            let max = self.field(id, "max")?.max(0);
+            let value = (((x - area.x) / area.w).clamp(0., 1.) * max as f32).round() as i64;
+            self.set(id, "progress", value)?;
+            self.ui.dirty = true;
+            let l = self.field(id, "seekListener")?;
+            if l != 0 {
+                if t == Touch::Down {
+                    self.callback(
+                        l,
+                        "onStartTrackingTouch",
+                        "(Landroid/widget/SeekBar;)V",
+                        &[id],
+                    )?;
+                }
+                self.callback(
+                    l,
+                    "onProgressChanged",
+                    "(Landroid/widget/SeekBar;IZ)V",
+                    &[id, value, 1],
+                )?;
+                if t == Touch::Up {
+                    self.callback(
+                        l,
+                        "onStopTrackingTouch",
+                        "(Landroid/widget/SeekBar;)V",
+                        &[id],
+                    )?;
+                }
+            }
+        }
+        if t == Touch::Cancel || t == Touch::Up {
+            self.ui.pressed = None
+        }
+        if self.field(id, "custom")? != 0 || self.field(id, "touch")? != 0 {
+            let event = self.ui.event;
+            let scale = self.ui.screen.density;
+            self.set(event, "x", bits((x - area.x) * scale))?;
+            self.set(event, "y", bits((y - area.y) * scale))?;
+            self.set(
+                event,
+                "action",
+                match t {
+                    Touch::Down => 0,
+                    Touch::Up => 1,
+                    Touch::Move => 2,
+                    Touch::Cancel => 3,
+                },
+            )?;
+            let l = self.field(id, "touch")?;
+            if l != 0 {
+                self.callback(
+                    l,
+                    "onTouch",
+                    "(Landroid/view/View;Landroid/view/MotionEvent;)Z",
+                    &[id, event],
+                )?;
+            } else {
+                self.callback(
+                    id,
+                    "onTouchEvent",
+                    "(Landroid/view/MotionEvent;)Z",
+                    &[event],
+                )?;
+            }
+        }
+        if t == Touch::Up && area.contains(x, y) {
+            self.popup_click(id)?;
+            let items = self.field(id, "items")?;
+            if items != 0 && self.obj(id)?.class.ends_with("Spinner;") {
+                let len = self.obj(items)?.data.len();
+                if len != 0 {
+                    self.select(
+                        id,
+                        (self.field(id, "selected")? as usize).wrapping_add(1) % len,
+                    )?
+                }
+            }
+            let row = self.field(id, "row")?;
+            if row > 0 {
+                let parent = self.field(id, "parent")?;
+                let l = self.field(parent, "itemClick")?;
+                if l != 0 {
+                    self.callback(
+                        l,
+                        "onItemClick",
+                        "(Landroid/widget/AdapterView;Landroid/view/View;IJ)V",
+                        &[parent, id, row - 1, row - 1, 0],
+                    )?;
+                }
+            }
+            if self.field(id, "edit")? != 0 {
+                self.ui.focus = id;
+                self.ui.dirty = true
+            }
+            if self.obj(id)?.class == "Landroid/widget/RadioButton;"
+                && self.field(id, "parent")? != 0
+            {
+                let parent = self.field(id, "parent")?;
+                if self.obj(parent)?.data.len() > 8192 {
+                    return Err("radio group limit".into());
+                }
+                for sibling in self.obj(parent)?.data.clone() {
+                    if self.obj(sibling)?.class == "Landroid/widget/RadioButton;" {
+                        self.checked(sibling, (sibling == id) as i64)?
+                    }
+                }
+                self.set(parent, "radio", self.field(id, "id")?)?;
+            } else if self.field(id, "toggle")? != 0 {
+                self.checked(id, (self.field(id, "checked")? == 0) as i64)?;
+            }
+            let method = self.field(id, "onClick")?;
+            if method != 0 {
+                self.callback(
+                    self.ui.activity,
+                    &self.text_of(method)?,
+                    "(Landroid/view/View;)V",
+                    &[id],
+                )?;
+            }
+            let listener = self.field(id, "click")?;
+            if listener != 0 {
+                self.callback(listener, "onClick", "(Landroid/view/View;)V", &[id])?;
+            }
+        }
+        Ok(())
+    }
+    fn checked(&mut self, id: i64, v: i64) -> Result<()> {
+        if self.field(id, "checked")? != v {
+            self.set(id, "checked", v)?;
+            self.ui.dirty = true;
+            let l = self.field(id, "change")?;
+            if l != 0 {
+                self.callback(
+                    l,
+                    "onCheckedChanged",
+                    "(Landroid/widget/CompoundButton;Z)V",
+                    &[id, v],
+                )?;
+            }
+        }
+        Ok(())
+    }
+}
