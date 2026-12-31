@@ -989,6 +989,16 @@ fn a_password_is_typed_sent_and_forgotten() {
     assert_eq!(phone.shell.memory.board.value(), 1.0);
     type_a(&mut phone, 70);
     assert_eq!(phone.shell.stage.text(3).len(), 63);
+    // Shown, and only dots again once the phone was locked.
+    phone.tap((348.0, 216.0));
+    phone.rest();
+    assert!(phone.shell.stage.text(3).starts_with("shown: a"));
+    phone.shell.lock();
+    phone.rest();
+    phone.swipe((200.0, 700.0), (200.0, 400.0), 0.1);
+    phone.rest();
+    assert_eq!(phone.showing(), "Settings");
+    assert_eq!(phone.shell.stage.text(3).len(), 63);
     // Leaving the page forgets it, too.
     phone.swipe((6.0, 300.0), (260.0, 300.0), 0.12);
     phone.rest();

@@ -326,6 +326,9 @@ impl WifiPages {
         if ui.focused(FIELD) {
             // Passwords do not begin with a large letter.
             ui.memory.exact = true;
+        } else {
+            // It is not to be read on a card, or after the phone was locked.
+            self.visible = false;
         }
         let left = MARGIN + 16.0;
         let title = fit(ui.p, &name(&self.target), 19.0, BOLD, WIDTH - left * 2.0);
@@ -347,6 +350,7 @@ impl WifiPages {
         let at = (r.x + r.w - 32.0, r.center().1);
         if ui.round(nth(FIELD, 3), at, 40.0, icon, Style::Quiet) {
             self.visible = !self.visible;
+            ui.focus(FIELD);
         }
         let (text, color) = if self.wrong {
             ("That password was not right. Try again", t.alert)
@@ -419,7 +423,8 @@ impl WifiPages {
 
     #[cfg(test)]
     pub fn text(&self) -> String {
-        self.password.text.clone()
+        let sign = if self.visible { "shown: " } else { "" };
+        format!("{sign}{}", self.password.text)
     }
 }
 
