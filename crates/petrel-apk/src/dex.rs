@@ -1,0 +1,331 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use super::*;
+pub(super) trait At<T> {
+    fn at(&self, i: usize) -> Result<&T>;
+}
+impl<T> At<T> for [T] {
+    fn at(&self, i: usize) -> Result<&T> {
+        self.get(i).ok_or(BAD.into())
+    }
+}
+type Name = Arc<str>;
+#[derive(Clone)]
+pub(super) struct Method {
+    pub class: Name,
+    pub name: Name,
+    pub sig: Name,
+}
+impl Method {
+    pub fn key(&self, class: &str) -> String {
+        format!("{class}.{}{}", self.name, self.sig)
+    }
+}
+pub(super) struct Catch {
+    pub start: usize,
+    pub end: usize,
+    pub handlers: Vec<(Name, usize)>,
+}
+pub(super) struct Code {
+    pub file: usize,
+    pub regs: usize,
+    pub ins: usize,
+    pub words: Vec<usize>,
+    pub catches: Vec<Catch>,
+}
+#[derive(Default)]
+pub(super) struct Dex {
+    pub strings: Vec<Name>,
+    pub types: Vec<Name>,
+    pub fields: Vec<Name>,
+    pub methods: Vec<Method>,
+}
+#[derive(Default)]
+pub(super) struct Program {
+    pub files: Vec<Dex>,
+    pub supers: Map<String>,
+    pub interfaces: Map<Vec<Name>>,
+    pub code: Map<Arc<Code>>,
+    pub constants: Map<(i64, Option<Name>)>,
+    left: usize,
+}
+fn leb(b: &[u8], p: &mut usize, signed: bool) -> Result<usize> {
+    let mut x = 0u32;
+    for shift in (0..35).step_by(7) {
+        let a = b.byte(*p)?;
+        *p += 1;
+        x |= ((a & 127) as u32) << shift;
+        if a < 128 {
+            if signed && a & 64 != 0 && shift < 28 {
+                x |= u32::MAX << (shift + 7)
+            }
+            return Ok(x as usize);
+        }
+    }
+    Err(BAD.into())
+}
+fn indices(b: &[u8], p: usize, size: usize) -> Result<impl Iterator<Item = usize>> {
+    let n = b.int(p)?;
+    let start = b.int(p + 4)?;
+    b.part(start, n * size)?;
+    Ok((0..n).map(move |i| start + i * size))
+}
+fn list(b: &[u8], p: usize, types: &[Name]) -> Result<Vec<Name>> {
+    let mut out = vec![];
+    if p != 0 {
+        let n = b.int(p)?;
+        if n > 1024 {
+            return Err(BAD.into());
+        }
+        for i in 0..n {
+            out.push(types.at(b.word(p + 4 + i * 2)?)?.clone())
+        }
+    }
+    Ok(out)
+}
+impl Program {
+    pub fn read(files: &Map<Vec<u8>>) -> Result<Self> {
+        let mut prog = Self {
+            left: 96 << 20,
+            ..Self::default()
+        };
+        for (name, b) in files {
+            if let Some(s) = name
+                .strip_prefix("classes")
+                .and_then(|s| s.strip_suffix(".dex"))
+                && s.bytes().all(|c| c.is_ascii_digit())
+            {
+                prog.parse(b).map_err(|e| format!("{name}: {e}"))?;
+            }
+        }
+        Ok(prog)
+    }
+    fn spend(&mut self, n: usize) -> Result<()> {
+        self.left = self.left.checked_sub(n).ok_or("DEX metadata limit")?;
+        Ok(())
+    }
+    fn parse(&mut self, b: &[u8]) -> Result<()> {
+        if b.part(0, 4)? != b"dex\n"
+            || !matches!(
+                b.part(4, 4)?,
+                b"035\0" | b"036\0" | b"037\0" | b"038\0" | b"039\0" | b"040\0"
+            )
+            || b.int(32)? != b.len()
+            || b.int(36)? != 112
+            || b.int(40)? != 0x12345678
+        {
+            return Err("bad DEX header".into());
+        }
+        let mut d = Dex::default();
+        for i in indices(b, 56, 4)? {
+            let mut p = b.int(i)?;
+            let n = leb(b, &mut p, false)?;
+            if n > 1 << 20 {
+                return Err(BAD.into());
+            }
+            self.spend(48 + n * 4)?;
+            let mut units = Vec::new();
+            for _ in 0..n {
+                let a = b.byte(p)?;
+                p += 1;
+                let mut u = match a {
+                    1..=127 => a,
+                    192..=223 => a & 31,
+                    224..=239 => a & 15,
+                    _ => return Err(BAD.into()),
+                } as u16;
+                for _ in 0..usize::from(a >= 192) + usize::from(a >= 224) {
+                    let t = b.byte(p)?;
+                    p += 1;
+                    if t & 192 != 128 {
+                        return Err(BAD.into());
+                    }
+                    u = (u << 6) | (t & 63) as u16
+                }
+                units.push(u)
+            }
+            if b.byte(p)? != 0 {
+                return Err(BAD.into());
+            }
+            d.strings.push(String::from_utf16_lossy(&units).into());
+        }
+        for i in indices(b, 64, 4)? {
+            let t = d.strings.at(b.int(i)?)?;
+            if t.len() > 1024 || t.is_empty() {
+                return Err(BAD.into());
+            }
+            self.spend(32)?;
+            d.types.push(t.clone())
+        }
+        let mut protos: Vec<Name> = vec![];
+        for i in indices(b, 72, 12)? {
+            d.strings.at(b.int(i)?)?;
+            let mut s = String::from("(");
+            for ty in list(b, b.int(i + 8)?, &d.types)? {
+                s.push_str(&ty);
+                if s.len() > 4096 {
+                    return Err(BAD.into());
+                }
+            }
+            s.push(')');
+            s.push_str(d.types.at(b.int(i + 4)?)?);
+            self.spend(48 + s.len())?;
+            protos.push(s.into())
+        }
+        for i in indices(b, 80, 8)? {
+            let c = d.types.at(b.word(i)?)?;
+            let t = d.types.at(b.word(i + 2)?)?;
+            let n = d.strings.at(b.int(i + 4)?)?;
+            if n.len() > 1024 {
+                return Err(BAD.into());
+            }
+            self.spend(64 + c.len() + t.len() + n.len())?;
+            d.fields.push(format!("{c}.{n}:{t}").into())
+        }
+        for i in indices(b, 88, 8)? {
+            let name = d.strings.at(b.int(i + 4)?)?.clone();
+            if name.len() > 1024 {
+                return Err(BAD.into());
+            }
+            self.spend(80)?;
+            d.methods.push(Method {
+                class: d.types.at(b.word(i)?)?.clone(),
+                name,
+                sig: protos.at(b.word(i + 2)?)?.clone(),
+            })
+        }
+        for i in indices(b, 96, 32)? {
+            let class = d.types.at(b.int(i)?)?;
+            let sup = b.int(i + 8)?;
+            let parent = if sup == u32::MAX as usize {
+                ""
+            } else {
+                d.types.at(sup)?
+            };
+            let interfaces = list(b, b.int(i + 12)?, &d.types)?;
+            self.spend(256 + class.len() * 2 + parent.len() + interfaces.len() * 16)?;
+            if self
+                .supers
+                .insert(class.to_string(), parent.into())
+                .is_some()
+            {
+                return Err("duplicate class".into());
+            }
+            self.interfaces.insert(class.to_string(), interfaces);
+            let mut p = b.int(i + 24)?;
+            if p == 0 {
+                continue;
+            }
+            let mut counts = [0; 4];
+            for n in &mut counts {
+                *n = leb(b, &mut p, false)?
+            }
+            let mut v = b.int(i + 28)?;
+            let values = if v == 0 { 0 } else { leb(b, &mut v, false)? };
+            if values > counts[0] {
+                return Err(BAD.into());
+            }
+            for (kind, count) in counts.into_iter().enumerate() {
+                let mut idx = 0usize;
+                for j in 0..count {
+                    idx = idx.checked_add(leb(b, &mut p, false)?).ok_or(BAD)?;
+                    leb(b, &mut p, false)?;
+                    if kind < 2 {
+                        let f = d.fields.at(idx)?;
+                        if kind == 0 && j < values {
+                            let h = b.byte(v)?;
+                            v += 1;
+                            let ty = h & 31;
+                            let width = 1 + (h >> 5);
+                            let mut x = 0i64;
+                            let mut s = None;
+                            if ty == 31 {
+                                x = (h >> 5) as i64
+                            } else if ty != 30 {
+                                for k in 0..width {
+                                    x |= (b.byte(v)? as i64) << (8 * k);
+                                    v += 1
+                                }
+                                let shift = 64 - 8 * width;
+                                match ty {
+                                    0 | 2 | 4 | 6 => x = x << shift >> shift,
+                                    3 => (),
+                                    16 if width <= 4 => x <<= shift - 32,
+                                    17 => x <<= shift,
+                                    23 => s = Some(d.strings.at(x as usize)?.clone()),
+                                    _ => return Err(format!("unsupported encoded value {ty}")),
+                                }
+                            }
+                            self.spend(96 + f.len())?;
+                            self.constants.insert(f.to_string(), (x, s));
+                        }
+                    } else {
+                        let m = d.methods.at(idx)?;
+                        let off = leb(b, &mut p, false)?;
+                        if off != 0 {
+                            let key = m.key(class);
+                            self.spend(160 + key.len())?;
+                            let code = self.body(b, off, &d)?;
+                            self.code.insert(key, Arc::new(code));
+                        }
+                    }
+                }
+            }
+        }
+        self.files.push(d);
+        Ok(())
+    }
+    fn body(&mut self, b: &[u8], p: usize, d: &Dex) -> Result<Code> {
+        let regs = b.word(p)?;
+        let ins = b.word(p + 2)?;
+        let tries = b.word(p + 6)?;
+        let n = b.int(p + 12)?;
+        if ins > regs || regs > 8192 || n == 0 {
+            return Err(BAD.into());
+        }
+        self.spend(n * 8 + tries * 64)?;
+        let words = b
+            .part(p + 16, n * 2)?
+            .chunks_exact(2)
+            .map(|a| u16::from_le_bytes([a[0], a[1]]) as usize)
+            .collect();
+        let start = p + 16 + 2 * (n + n % 2);
+        let mut catches = vec![];
+        for i in 0..tries {
+            let q = start + 8 * i;
+            let lo = b.int(q)?;
+            let end = lo + b.word(q + 4)?;
+            if end > n {
+                return Err(BAD.into());
+            }
+            let mut h = start + 8 * tries + b.word(q + 6)?;
+            let count = leb(b, &mut h, true)? as i32;
+            let num = count.unsigned_abs() as usize;
+            self.spend(32 * (num + 1))?;
+            let mut handlers = vec![];
+            for k in 0..num + usize::from(count <= 0) {
+                let ty = if k == num {
+                    "".into()
+                } else {
+                    d.types.at(leb(b, &mut h, false)?)?.clone()
+                };
+                let addr = leb(b, &mut h, false)?;
+                if addr >= n {
+                    return Err(BAD.into());
+                }
+                handlers.push((ty, addr))
+            }
+            catches.push(Catch {
+                start: lo,
+                end,
+                handlers,
+            })
+        }
+        Ok(Code {
+            file: self.files.len(),
+            regs,
+            ins,
+            words,
+            catches,
+        })
+    }
+}

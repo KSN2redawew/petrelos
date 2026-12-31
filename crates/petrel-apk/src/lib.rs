@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![forbid(unsafe_code)]
+mod dex;
+mod vm;
 use std::{collections::BTreeMap, sync::Arc};
+pub use vm::Vm;
 pub type Error = String;
 type Result<T> = std::result::Result<T, Error>;
 type Map<T> = BTreeMap<String, T>;
@@ -297,6 +300,7 @@ pub struct Info {
     pub icon: Option<Picture>,
 }
 pub struct Apk {
+    program: dex::Program,
     info: Info,
     files: Map<Vec<u8>>,
     res: Resources,
@@ -313,6 +317,7 @@ impl Apk {
     pub fn read(bytes: Vec<u8>) -> Result<Self> {
         let files = zip(&bytes)?;
         let mut apk = Self {
+            program: dex::Program::read(&files)?,
             info: Info {
                 min_sdk: 1,
                 ..Info::default()
