@@ -35,7 +35,7 @@ impl Phone {
             .frame(FRAME, &mut self.scene, &mut self.text, (1440, 3168))
     }
 
-    fn frames(&mut self, count: usize) {
+    pub fn frames(&mut self, count: usize) {
         for _ in 0..count {
             self.frame();
         }

@@ -226,7 +226,9 @@ impl Monkey {
         shell.system.timer = Timer::Off;
         shell.system.stopwatch = Default::default();
         (shell.system.slow, shell.system.pace) = (false, 1);
-        if shell.showing() == "Glide" {
+        // A swipe would catch controls that still move away, and not the app.
+        self.phone.frames(100);
+        if self.phone.showing() == "Glide" {
             // The bird flies on for as long as it can.
             self.phone.close();
         }
