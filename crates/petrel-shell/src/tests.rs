@@ -682,6 +682,18 @@ fn a_note_is_only_thrown_away_by_a_finger_that_lifts() {
     }
 }
 
+#[test]
+fn apps_open_and_close_without_vibration() {
+    let mut phone = Phone::new("home");
+    for i in 0..apps::APPS.len() {
+        phone.open(i);
+        phone.rest();
+        phone.close();
+        phone.rest();
+        assert!(phone.shell.feels().is_empty(), "{}", apps::APPS[i].name);
+    }
+}
+
 /// A finger that wipes over all of the glass passes the test for touch, and nothing less does.
 #[test]
 fn the_touch_test_needs_every_corner() {
