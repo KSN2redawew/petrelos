@@ -4,7 +4,6 @@
 mod cpio;
 mod kernel;
 mod modules;
-mod ramdisk;
 mod rename;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,14 +21,13 @@ usage:
   petrel-image empty --kernel Image --drop FILE --out Image
   petrel-image build --kernel Image --init petrel-init --modules LIST --deny LIST --out boot.img
                      [--cmdline TEXT] [--kernel-out Image] [--system DIR --start FILE]
-                     [--allow MODULE] [--ramdisk DIR]
+                     [--allow MODULE]
 
 inspect  shows the module layer built into the kernel
 empty    takes one file out of that layer, which leaves its place as room
 build    replaces it with PetrelOS and packs a boot image (header v4, no patch level, no signature).
          With --system and --start it brings programs and starts them by itself. --allow lifts one
-         rule that the deny list marks for this. --ramdisk takes a folder of files that do not fit into
-         the kernel: they go into the image's own ramdisk, at the same places";
+         rule that the deny list marks for this";
 
 const LAYER_MODULES: &str = "lib/modules/";
 /// Where the modules go. Not /lib/modules: the phone's own ramdisk has the stock kernel's there.
@@ -98,6 +96,26 @@ fn empty(options: &BTreeMap<String, String>) -> Result<()> {
     Ok(())
 }
 
+/// Everything in a folder, with the folders inside it: some drivers want their firmware in one.
+fn collect(folder: &Path, place: &str, entries: &mut Vec<Entry>) -> Result<()> {
+    let mut files: Vec<_> = fs::read_dir(folder)
+        .with_context(|| format!("cannot read {}", folder.display()))?
+        .collect::<Result<_, _>>()?;
+    files.sort_by_key(fs::DirEntry::file_name);
+    for file in files {
+        let name = file.file_name().into_string().ok().context("file name")?;
+        let name = format!("{place}/{name}");
+        if file.file_type()?.is_dir() {
+            entries.push(Entry::dir(&name));
+            collect(&file.path(), &name, entries)?;
+        } else {
+            let data = fs::read(file.path()).with_context(|| format!("cannot read {name}"))?;
+            entries.push(Entry::file(&name, 0o755, data));
+        }
+    }
+    Ok(())
+}
+
 fn build(options: &BTreeMap<String, String>) -> Result<()> {
     let mut image = read(required(options, "kernel")?)?;
     let init = read(required(options, "init")?)?;
@@ -145,15 +163,7 @@ fn build(options: &BTreeMap<String, String>) -> Result<()> {
     ];
     if let Some(folder) = options.get("system") {
         entries.push(Entry::dir("petrel/system"));
-        let mut files: Vec<_> = fs::read_dir(folder)
-            .with_context(|| format!("cannot read {folder}"))?
-            .collect::<Result<_, _>>()?;
-        files.sort_by_key(|file| file.file_name());
-        for file in files {
-            let name = file.file_name().into_string().ok().context("file name")?;
-            let data = fs::read(file.path()).with_context(|| format!("cannot read {name}"))?;
-            entries.push(Entry::file(&format!("petrel/system/{name}"), 0o755, data));
-        }
+        collect(Path::new(folder), "petrel/system", &mut entries)?;
         let steps = read(required(options, "start")?)?;
         entries.push(Entry::file("petrel/start", 0o644, steps));
     }
@@ -212,24 +222,19 @@ fn build(options: &BTreeMap<String, String>) -> Result<()> {
         );
     }
 
-    let ramdisk = match options.get("ramdisk") {
-        Some(folder) => ramdisk::pack(Path::new(folder))?,
-        None => Vec::new(),
-    };
     let archive = cpio::write(&entries)?;
     let packed = kernel::replace_layer(&mut image, layer, &archive)?;
     if let Some(path) = options.get("kernel-out") {
         fs::write(path, &image).with_context(|| format!("cannot write {path}"))?;
     }
-    fs::write(&out, boot_image(&image, &ramdisk, cmdline)?)
+    fs::write(&out, boot_image(&image, cmdline)?)
         .with_context(|| format!("cannot write {}", out.display()))?;
     println!(
-        "{}: {} modules, initramfs {} bytes compressed (room for {}), ramdisk {} bytes",
+        "{}: {} modules, initramfs {} bytes compressed (room for {})",
         out.display(),
         done.len(),
         packed,
-        layer.room(),
-        ramdisk.len()
+        layer.room()
     );
     Ok(())
 }
@@ -263,7 +268,7 @@ fn check_init(elf: &[u8]) -> Result<()> {
 
 /// Android boot image, header version 4. OS version and patch level stay 0: a patch level newer
 /// than the ROM's would move the phone's keystore forward (docs/safety.md).
-fn boot_image(kernel: &[u8], ramdisk: &[u8], cmdline: &str) -> Result<Vec<u8>> {
+fn boot_image(kernel: &[u8], cmdline: &str) -> Result<Vec<u8>> {
     const PAGE: usize = 4096;
     const HEADER_SIZE: u32 = 1584;
     const CMDLINE_SIZE: usize = 1536;
@@ -272,11 +277,11 @@ fn boot_image(kernel: &[u8], ramdisk: &[u8], cmdline: &str) -> Result<Vec<u8>> {
         cmdline.len() < CMDLINE_SIZE,
         "the command line is longer than {CMDLINE_SIZE} bytes"
     );
-    let mut out = Vec::with_capacity(kernel.len() + ramdisk.len() + 3 * PAGE);
+    let mut out = Vec::with_capacity(kernel.len() + 2 * PAGE);
     out.extend_from_slice(b"ANDROID!");
     for field in [
         u32::try_from(kernel.len())?,
-        u32::try_from(ramdisk.len())?,
+        0, // ramdisk size: this phone's bootloader ignores the ramdisk
         0, // OS version and patch level
         HEADER_SIZE,
         0,
@@ -290,10 +295,8 @@ fn boot_image(kernel: &[u8], ramdisk: &[u8], cmdline: &str) -> Result<Vec<u8>> {
     out.extend_from_slice(cmdline.as_bytes());
     out.resize(HEADER_SIZE as usize, 0); // the last field, the signature size, is 0
     out.resize(PAGE, 0);
-    for part in [kernel, ramdisk] {
-        out.extend_from_slice(part);
-        out.resize(out.len().next_multiple_of(PAGE), 0);
-    }
+    out.extend_from_slice(kernel);
+    out.resize(out.len().next_multiple_of(PAGE), 0);
     Ok(out)
 }
 
@@ -303,22 +306,14 @@ mod tests {
 
     #[test]
     fn boot_image_layout() {
-        let image = boot_image(&[9; 5000], &[], "petrel.failsafe=60").unwrap();
+        let image = boot_image(&[9; 5000], "petrel.failsafe=60").unwrap();
         assert_eq!(image.len(), 4096 * 3);
         assert_eq!(image[8..12], 5000_u32.to_le_bytes());
         assert_eq!(image[16..20], [0; 4], "no OS version or patch level");
         assert_eq!(image[40..44], 4_u32.to_le_bytes());
         assert_eq!(&image[44..62], b"petrel.failsafe=60");
         assert_eq!(image[4096..4096 + 5000], [9; 5000]);
-        assert!(boot_image(&[], &[], &"x".repeat(1536)).is_err());
-
-        let both = boot_image(&[9; 5000], &[7; 10], "").unwrap();
-        assert_eq!(both.len(), 4096 * 4);
-        assert_eq!(both[12..16], 10_u32.to_le_bytes());
-        assert_eq!(
-            both[4096 * 3..4096 * 3 + 11],
-            [7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 0]
-        );
+        assert!(boot_image(&[], &"x".repeat(1536)).is_err());
     }
 
     #[test]
