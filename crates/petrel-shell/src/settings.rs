@@ -4,7 +4,7 @@
 use petrel_motion::Spring;
 use petrel_render::{Align, Color, Look, Painter, Rect, mix, rgb};
 
-use crate::{BOLD, FOAM, HEAVY, INK, MARGIN, MEDIUM, REGULAR, WIDTH, faded, icons};
+use crate::{BOLD, FOAM, HEAVY, MARGIN, MEDIUM, REGULAR, WIDTH, faded, icons};
 
 pub(crate) const SLIDER: Rect = Rect::new(MARGIN, 148.0, WIDTH - MARGIN * 2.0, 66.0);
 const TOP: f32 = 230.0;
