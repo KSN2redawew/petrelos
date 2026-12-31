@@ -2,6 +2,20 @@
 
 What was tried on a phone, and what it showed. Newest first.
 
+## 2. USB, storage and power key, 2026-12-31
+
+The same image with the USB fix from test 1, and `petrel.failsafe=60`.
+
+- The PC was connected to PetrelOS 5.5 seconds after the image started. The gadget was configured 1.9 seconds into the kernel's boot.
+- All 119 modules loaded, in 0.75 seconds. The kernel reports failed loads as successes in this build, but its log showed no driver errors.
+- No physical block devices: the phone's storage was out of reach.
+- KernelSU started and changed nothing we noticed.
+- The USB driver was not ready when module loading ended, and was 0.1 seconds later. That confirms the cause found in test 1.
+- Uploading a program and running it took about 0.1 seconds, at about 36 MB/s for large files.
+- Holding the power key restarted the phone into Android. Boot partitions and slot were unchanged.
+
+Correction to test 1: this kernel puts pstore's memory at `0xbffdbf000`, the stock kernel at `0x880000000`. So Android cannot show our log, whatever the caches do. Whether the next PetrelOS boot can is not tested.
+
 ## 1. First boot, 2026-12-31
 
 `fastboot boot` of the bring-up image, with `petrel.failsafe=180`.

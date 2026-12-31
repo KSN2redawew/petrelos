@@ -30,8 +30,8 @@ cargo build --release -p petrel-init --target aarch64-unknown-linux-musl --featu
 
 ## State
 
-Milestone 0 (groundwork) is done except for the phone: `tools/qemu-test.sh` passes in CI with the test-102 kernel. The first phone test is in `docs/phone-tests.md`: no USB, no log, but the failsafe restart worked.
+Milestones 0 and 1 are done: PID 1 runs on the phone, the USB channel and the power key work, and storage stays out of reach. See `docs/phone-tests.md`.
 
 ## Next
 
-1. Milestone 1: second `fastboot boot`, with the USB fix, after the maintainer agrees. Record the slot state before and after.
+Milestone 2, pixels and touch. The display driver needs `smcinvoke_dlkm`, `hdcp_qseecom_dlkm` and `qseecom_proxy`, and the touch driver needs `oplus_bsp_fw_update`. Loading any of them needs the maintainer's approval first (`boot/modules-deny.txt`).

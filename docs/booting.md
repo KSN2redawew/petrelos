@@ -26,7 +26,7 @@ fastboot getvar current-slot
 fastboot boot out/petrel-boot.img
 ```
 
-The bring-up image draws nothing. Expect the bootloader's logo, or a black screen.
+The bring-up image draws nothing: the bootloader's logo stays on the screen.
 
 ## Getting back to Android
 
@@ -51,7 +51,7 @@ The failsafe adds 10 seconds for each stage of start-up that was reached (`crate
 | 40 | waiting for the PC to configure it |
 | 50 | ready, but nobody connected |
 
-Once Android is back, the kernel log is in `/sys/fs/pstore` if it survived the restart.
+Android cannot show the kernel log of that boot: the two kernels keep it at different addresses.
 
 ## The development channel
 
