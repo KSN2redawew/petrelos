@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread;
 
+use petrel_shell::{Health, Meter};
+
 const GPU: &str = "/sys/class/kgsl/kgsl-3d0";
 /// The slowest GPU speed at which every frame is ready in time, measured on a OnePlus 13. The driver's
 /// own governor stays at 222 MHz and misses almost every second frame.
@@ -19,19 +21,26 @@ enum Task {
     /// Keep the GPU fast, or let it rest.
     Fast(bool),
     Read,
+    Measure,
 }
 
 pub struct Phone {
     tasks: Sender<Task>,
     readings: Receiver<Readings>,
+    health: Receiver<Health>,
 }
 
 impl Phone {
     pub fn new(screen: String) -> Self {
         let (tasks, todo) = channel();
         let (answers, readings) = channel();
-        thread::spawn(move || work(&todo, &answers, &screen));
-        Self { tasks, readings }
+        let (measured, health) = channel();
+        thread::spawn(move || work(&todo, &answers, &measured, &screen));
+        Self {
+            tasks,
+            readings,
+            health,
+        }
     }
 
     // If the thread is gone, the interface goes on without it.
@@ -48,23 +57,39 @@ impl Phone {
         let _ = self.tasks.send(Task::Read);
     }
 
+    pub fn ask_health(&self) {
+        let _ = self.tasks.send(Task::Measure);
+    }
+
+    pub fn health(&self) -> Option<Health> {
+        self.health.try_iter().last()
+    }
+
     pub fn readings(&self) -> Option<Readings> {
         self.readings.try_iter().last()
     }
 }
 
-fn work(todo: &Receiver<Task>, answers: &Sender<Readings>, screen: &str) {
+fn work(
+    todo: &Receiver<Task>,
+    answers: &Sender<Readings>,
+    measured: &Sender<Health>,
+    screen: &str,
+) {
+    let mut meter = Meter::default();
+    meter.measure();
     let backlight = Backlight::find();
     let gpu = Path::new(GPU);
     while let Ok(first) = todo.recv() {
         // Only the newest of each kind counts.
-        let (mut level, mut fast, mut read) = (None, None, false);
+        let (mut level, mut fast, mut read, mut health) = (None, None, false, false);
         let mut next = Ok(first);
         loop {
             match next {
                 Ok(Task::Brightness(new)) => level = Some(new),
                 Ok(Task::Fast(new)) => fast = Some(new),
                 Ok(Task::Read) => read = true,
+                Ok(Task::Measure) => health = true,
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
             }
             next = todo.try_recv();
@@ -76,6 +101,9 @@ fn work(todo: &Receiver<Task>, answers: &Sender<Readings>, screen: &str) {
             backlight.set(level);
         }
         if read && answers.send(measure(screen)).is_err() {
+            return;
+        }
+        if health && measured.send(check(&mut meter, gpu)).is_err() {
             return;
         }
     }
@@ -131,24 +159,40 @@ fn text(path: impl AsRef<Path>) -> Option<String> {
     Some(fs::read_to_string(path).ok()?.trim().to_owned())
 }
 
+/// The hottest of all processor cores, in thousandths of a degree.
+fn processor_heat() -> Option<f64> {
+    let zones = fs::read_dir("/sys/class/thermal").ok()?.flatten();
+    zones
+        .filter(|zone| text(zone.path().join("type")).is_some_and(|kind| kind.starts_with("cpu")))
+        .filter_map(|zone| number(zone.path().join("temp")))
+        .reduce(f64::max)
+}
+
+fn number(file: PathBuf) -> Option<f64> {
+    text(file)?.parse().ok()
+}
+
+fn check(meter: &mut Meter, gpu: &Path) -> Health {
+    let degrees = |heat: f64| (heat / 1000.0) as f32;
+    let busy = text(gpu.join("gpu_busy_percentage"));
+    let busy = busy.and_then(|text| text.split_whitespace().next()?.parse::<f32>().ok());
+    Health {
+        graphics: busy.map(|percent| percent / 100.0),
+        graphics_speed: number(gpu.join("gpuclk")).map(|speed| (speed / 1e6) as f32),
+        graphics_heat: number(gpu.join("temp")).map(degrees),
+        processor_heat: processor_heat().map(degrees),
+        ..meter.measure()
+    }
+}
+
 fn measure(screen: &str) -> Readings {
     let gpu = Path::new(GPU);
-    let number = |file: PathBuf| text(file)?.parse::<f64>().ok();
     let mut found = Readings::new();
     let mut add = |name: &str, value: Option<String>| {
         found.extend(value.map(|value| (name.to_owned(), value)));
     };
-    let hottest = fs::read_dir("/sys/class/thermal")
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|zone| text(zone.path().join("type")).is_some_and(|kind| kind.starts_with("cpu")))
-        .filter_map(|zone| number(zone.path().join("temp")))
-        .fold(None, |most: Option<f64>, now| {
-            Some(most.map_or(now, |most| most.max(now)))
-        });
     let degrees = |value: f64| format!("{:.0} °C", value / 1000.0);
-    add("Processor", hottest.map(degrees));
+    add("Processor", processor_heat().map(degrees));
     add("Graphics", number(gpu.join("temp")).map(degrees));
     let speed = number(gpu.join("gpuclk")).filter(|speed| *speed > 0.0);
     add(

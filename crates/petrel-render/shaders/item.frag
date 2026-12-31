@@ -6,6 +6,7 @@ layout(set = 0, binding = 1) uniform sampler2D atlas;
 layout(set = 0, binding = 2) uniform sampler2D behind; // each level is blurred twice as far
 layout(location = 0) flat in int index;
 layout(location = 1) in vec2 at;
+layout(location = 2) flat in int mask;
 layout(location = 0) out vec4 color;
 
 // Distance to a rounded box. Its corners ease into the sides, except on a circle or a pill.
@@ -48,13 +49,26 @@ float grain() { return (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.067
 
 void main() {
     Item item = items[index];
-    int kind = int(item.look.y);
+    int kind = int(item.look.y) & 7;
     float opacity = item.look.w;
+    if (mask >= 0) {
+        vec4 r = items[mask].rect;
+        opacity *= clamp(0.5 - box(at - r.xy - r.zw * 0.5, r.zw * 0.5, items[mask].look.x), 0.0, 1.0);
+        if (opacity <= 0.0) discard;
+    }
     vec2 half_size = item.rect.zw * 0.5, p = at - item.rect.xy - half_size;
 
     if (kind == GLYPH) {
         vec2 uv = mix(item.more.xy, item.more.zw, (at - item.rect.xy) / item.rect.zw);
         float a = textureLod(atlas, uv / vec2(textureSize(atlas, 0)), 0.0).r * item.fill.a * opacity;
+        color = vec4(item.fill.rgb * a, a);
+        return;
+    }
+    if (kind == LINE) {
+        vec2 along = item.more.zw - item.more.xy, from = at - item.more.xy;
+        float t = clamp(dot(from, along) / max(dot(along, along), 1e-4), 0.0, 1.0);
+        float a = clamp(0.5 + item.look.x - distance(from, along * t), 0.0, 1.0) * item.fill.a * opacity;
+        if (a <= 0.0) discard;
         color = vec4(item.fill.rgb * a, a);
         return;
     }
@@ -66,7 +80,8 @@ void main() {
         return;
     }
     if (kind == PICTURE) {
-        vec2 uv = (at / screen.size - 0.5) / item.more.x + 0.5;
+        vec2 uv = item.more.w > 0.5 ? (at - item.rect.xy) / item.rect.zw : (at / screen.size - 0.5) / item.more.x + 0.5;
+        uv.x += item.more.z;
         vec3 c = mix(blurred(uv, item.more.y), item.fill.rgb, item.fill.a);
         float a = item.look.x > 0.0 ? clamp(0.5 - box(p, half_size, item.look.x), 0.0, 1.0) : 1.0;
         a *= opacity;

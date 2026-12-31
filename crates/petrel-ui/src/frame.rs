@@ -103,19 +103,21 @@ impl<'a> Painter<'a> {
     }
 
     /// Starts drawing. The picture must not be on the screen. With `fence`, returns a sync file that
-    /// tells when it is finished, or `None` if it is already.
+    /// tells when it is finished, or `None` if it is already. Moves the shell on by `dt` seconds first, and
+    /// also returns whether there is more to come.
     pub fn draw(
         &mut self,
         picture: &SharedImage,
-        shell: &Shell,
+        shell: &mut Shell,
+        dt: f64,
         fence: bool,
-    ) -> Result<Option<OwnedFd>> {
+    ) -> Result<(Option<OwnedFd>, bool)> {
         let slot = self.submitted as usize % SLOTS;
         self.wait(self.slots[slot].value)?;
         let device = self.gpu.device();
         let renderer = self.renderer.as_mut().expect("only gone after the drop");
         self.gpu_time = renderer.gpu_time(slot);
-        shell.draw(&mut self.scene, &mut self.text, self.size);
+        let moving = shell.frame(dt, &mut self.scene, &mut self.text, self.size);
         let target = Target {
             image: picture.raw(),
             view: picture.view(),
@@ -156,10 +158,11 @@ impl<'a> Painter<'a> {
         unsafe { device.queue_submit2(*self.gpu.queue(), &submit, vk::Fence::null()) }
             .step("vkQueueSubmit2")?;
         if !fence {
-            return Ok(None);
+            return Ok((None, moving));
         }
         // SAFETY: the work above signals the semaphore, and nothing else waits for it.
-        unsafe { used.done.export_sync_file() }
+        let fence = unsafe { used.done.export_sync_file() }?;
+        Ok((fence, moving))
     }
 }
 

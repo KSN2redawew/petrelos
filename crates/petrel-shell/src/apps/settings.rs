@@ -1,0 +1,611 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The settings app. Everything in it takes effect at once.
+
+use petrel_render::{Align, Look, Rect, rgb};
+
+use crate::apps::App;
+use crate::system::{ACCENTS, LANDS, LIGHTS, PACES, RATES, Request, TIMES};
+use crate::ui::{Feel, ROW, Stack, Style, Ui, id, nth};
+use crate::{BOLD, HEAVY, MARGIN, MEDIUM, WIDTH, controls, faded, icons, lerp, time};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Main,
+    Display,
+    Wallpaper,
+    Look,
+    Movement,
+    Lock,
+    Passcode,
+    Time,
+    Vibration,
+    Developer,
+    Phone,
+    System,
+}
+
+pub(crate) struct Settings {
+    pages: Stack<Page>,
+    /// The passcode that is being typed, and the first try once it has to be repeated.
+    typed: String,
+    first: Option<String>,
+    differs: bool,
+    /// What waits for a second tap, and since when.
+    asking: Option<(Request, f64)>,
+    /// Where the page that is drawn now wants to go.
+    step: Option<Step>,
+    tried: bool,
+}
+
+enum Step {
+    To(Page),
+    Back,
+}
+
+impl Settings {
+    pub fn new() -> Self {
+        Self {
+            pages: Stack::new(Page::Main),
+            typed: String::new(),
+            first: None,
+            differs: false,
+            asking: None,
+            step: None,
+            tried: false,
+        }
+    }
+
+    fn page(&mut self, ui: &mut Ui, page: Page) {
+        let (title, draw): (_, fn(&mut Self, &mut Ui)) = match page {
+            Page::Main => ("Settings", Self::main),
+            Page::Display => ("Display", Self::display),
+            Page::Wallpaper => ("Wallpaper", Self::wallpaper),
+            Page::Look => ("Look", Self::look),
+            Page::Movement => ("Movement", Self::movement),
+            Page::Lock => ("Lock screen", Self::lock),
+            Page::Passcode => ("Passcode", Self::passcode),
+            Page::Time => ("Date and time", Self::time),
+            Page::Vibration => ("Vibration", Self::vibration),
+            Page::Developer => ("Developer tools", Self::developer),
+            Page::Phone => ("This phone", Self::phone),
+            Page::System => ("Restart", Self::system),
+        };
+        let back = page != Page::Main;
+        let went = ui.page(nth(id("page"), page as usize), title, back, |ui| {
+            ui.y = 148.0;
+            draw(self, ui);
+            ui.y
+        });
+        if went {
+            self.step = Some(Step::Back);
+        }
+    }
+
+    fn main(&mut self, ui: &mut Ui) {
+        let s = &*ui.system;
+        let hertz = format!("{} Hz", s.hertz);
+        let look = if s.dark { "Dark" } else { "Light" };
+        let land = LANDS[s.land].0;
+        let pace = PACES[s.pace].0;
+        let code = if s.passcode.is_some() {
+            "Passcode"
+        } else {
+            "Swipe"
+        };
+        let now = s
+            .wall
+            .map_or(String::new(), |wall| time::minute(wall, s.long_hours));
+        let vibrates = if s.vibrate { "On" } else { "Off" };
+        let can_vibrate = s.can_vibrate;
+        let link = |ui: &mut Ui, page: Page, icon, color, title: &str, value: &str| {
+            let icon = Some((icon, rgb(color, 1.0)));
+            ui.link(nth(id("link"), page as usize), icon, title, value)
+                .then_some(page)
+        };
+        let mut to = None;
+        ui.card(4);
+        to = to.or(link(
+            ui,
+            Page::Display,
+            icons::SUN,
+            0xC07A24,
+            "Display",
+            &hertz,
+        ));
+        to = to.or(link(ui, Page::Look, icons::MOON, 0x4F5C9A, "Look", look));
+        to = to.or(link(
+            ui,
+            Page::Wallpaper,
+            icons::PICTURE,
+            0x2C7F86,
+            "Wallpaper",
+            land,
+        ));
+        to = to.or(link(
+            ui,
+            Page::Movement,
+            icons::WAVE,
+            0x3B7350,
+            "Movement",
+            pace,
+        ));
+        ui.space(14.0);
+        ui.card(if can_vibrate { 3 } else { 2 });
+        to = to.or(link(
+            ui,
+            Page::Lock,
+            icons::LOCK,
+            0x9C4560,
+            "Lock screen",
+            code,
+        ));
+        to = to.or(link(
+            ui,
+            Page::Time,
+            icons::GLOBE,
+            0x2F6FA0,
+            "Date and time",
+            &now,
+        ));
+        if can_vibrate {
+            to = to.or(link(
+                ui,
+                Page::Vibration,
+                icons::VIBRATE,
+                0xA2603A,
+                "Vibration",
+                vibrates,
+            ));
+        }
+        ui.space(14.0);
+        ui.card(3);
+        to = to.or(link(
+            ui,
+            Page::Developer,
+            icons::CODE,
+            0x47506B,
+            "Developer tools",
+            "",
+        ));
+        to = to.or(link(
+            ui,
+            Page::System,
+            icons::POWER,
+            0xB9503A,
+            "Restart and power off",
+            "",
+        ));
+        to = to.or(link(
+            ui,
+            Page::Phone,
+            icons::PHONE,
+            0x1B5263,
+            "About this phone",
+            "",
+        ));
+        ui.space(6.0);
+        ui.note("Settings last until PetrelOS restarts, because it does not write to the phone's storage yet.");
+        if let Some(page) = to {
+            self.go(page);
+        }
+    }
+
+    fn go(&mut self, page: Page) {
+        self.typed.clear();
+        self.first = None;
+        self.differs = false;
+        self.asking = None;
+        self.step = Some(Step::To(page));
+    }
+
+    fn display(&mut self, ui: &mut Ui) {
+        ui.card_of(82.0 + 1.0);
+        let level = ui.system.brightness as f32;
+        if let Some(new) = ui.slider(id("brightness"), icons::SUN, "Brightness", level) {
+            ui.system.brightness = f64::from(new);
+        }
+        ui.space(14.0);
+        ui.card_of(200.0);
+        let names = RATES.map(|rate| rate.0);
+        let now = RATES.iter().position(|rate| rate.1 == ui.system.hertz);
+        if let Some(i) = ui.choice(id("rate"), "Refresh rate", &names, now.unwrap_or(1)) {
+            ui.system.hertz = RATES[i].1;
+        }
+        let names = TIMES.map(|time| time.0);
+        let now = TIMES.iter().position(|time| time.1 == ui.system.timeout);
+        if let Some(i) = ui.choice(id("timeout"), "Screen off after", &names, now.unwrap_or(1)) {
+            ui.system.timeout = TIMES[i].1;
+        }
+        ui.space(14.0);
+        ui.card_of(72.0);
+        let on = ui.system.stay_on;
+        if ui.switch(
+            id("stay"),
+            "Stay on",
+            "The screen never goes off by itself",
+            on,
+        ) {
+            ui.system.stay_on = !on;
+        }
+        ui.space(6.0);
+        ui.note("120 Hz makes movement smoother, 60 Hz needs less power.");
+    }
+
+    fn look(&mut self, ui: &mut Ui) {
+        ui.card_of(64.0);
+        let dark = usize::from(ui.system.dark);
+        if let Some(i) = ui.choice(id("dark"), "", &["Light", "Dark"], dark) {
+            ui.system.dark = i == 1;
+        }
+        ui.heading("Colour");
+        ui.card_of(188.0);
+        let r = ui.next_row(188.0);
+        for (i, (name, color)) in ACCENTS.into_iter().enumerate() {
+            let step = r.w / 3.0;
+            let x = r.x + ((i % 3) as f32 + 0.5) * step;
+            let y = r.y + 36.0 + (i / 3) as f32 * 88.0;
+            let key = nth(id("accent"), i);
+            let area = Rect::new(x - step / 2.0, y - 34.0, step, 84.0);
+            if ui.tap(key, area) {
+                ui.system.accent = i;
+                ui.feel(Feel::Click);
+            }
+            let chosen = ui.system.accent == i;
+            let on = ui.to(nth(key, 1), f32::from(u8::from(chosen)), 0.32, 0.68);
+            let down = ui.pressed(key);
+            let half = 20.0 + on * 3.0 - down * 2.0;
+            let dot = Rect::new(x - half, y - half, half * 2.0, half * 2.0);
+            let color = rgb(color, 1.0);
+            let ring = dot.grow(4.5 * on.max(0.0));
+            ui.p.shape(ring, Look::paint(faded(color, 0.35), ring.w / 2.0));
+            ui.p.shape(dot, Look::paint(color, half));
+            if on > 0.05 {
+                ui.p.icon(x, y, icons::CHECK, 24.0 * on, rgb(0xFFFFFF, 1.0));
+            }
+            let soft = ui.theme.soft;
+            ui.p.text(x, y + 44.0, name, 13.5, MEDIUM, soft, Align::Center);
+        }
+    }
+
+    fn wallpaper(&mut self, ui: &mut Ui) {
+        // What is on the home screen now, as it looks there.
+        let whole = Rect::new(WIDTH / 2.0 - 78.0, ui.y, 156.0, 156.0 * 2.2);
+        ui.p.shadow(whole, 26.0, 16.0, rgb(0x04121A, 0.30));
+        ui.p.picture(whole, 26.0, rgb(0x04121A, 0.0));
+        if let Some(wall) = ui.system.wall {
+            let text = time::minute(wall, ui.system.long_hours);
+            let at = (whole.x + 14.0, whole.y + 84.0);
+            let foam = rgb(0xF3F8F7, 1.0);
+            ui.p.text(at.0, at.1, &text, 46.0, HEAVY, foam, Align::Left);
+        }
+        ui.y += whole.h + 22.0;
+        ui.card_of(64.0);
+        let names = LANDS.map(|land| land.0);
+        if let Some(i) = ui.choice(id("land"), "", &names, ui.system.land) {
+            ui.system.land = i;
+        }
+        ui.space(14.0);
+        let follows = ui.system.light.is_none();
+        let tall = ui.to(id("lights"), if follows { 0.0 } else { 64.0 }, 0.34, 1.0);
+        ui.card_of(72.0 + tall);
+        let detail = "Dawn, noon and night, as it is outside";
+        if ui.switch(id("follow"), "Follow the day", detail, follows) {
+            ui.system.light = follows.then_some(3);
+        }
+        if tall > 1.0 {
+            let r = Rect::new(0.0, ui.y, WIDTH, tall);
+            let before = ui.y;
+            ui.clipped(r, |ui| {
+                let names = LIGHTS.map(|light| light.0);
+                let now = ui.system.light.unwrap_or(3);
+                if let Some(i) = ui.choice(id("light"), "", &names, now) {
+                    ui.system.light = Some(i);
+                }
+            });
+            ui.y = before + tall;
+        }
+    }
+
+    fn movement(&mut self, ui: &mut Ui) {
+        ui.card_of(100.0);
+        let names = PACES.map(|pace| pace.0);
+        if let Some(i) = ui.choice(id("pace"), "Speed", &names, ui.system.pace) {
+            ui.system.pace = i;
+        }
+        ui.space(14.0);
+        // Something to try it on.
+        let stage = Rect::new(MARGIN - 4.0, ui.y, WIDTH - MARGIN * 2.0 + 8.0, 190.0);
+        ui.p.shape(stage, Look::paint(ui.theme.card, 24.0));
+        let key = id("stage");
+        let count = 5;
+        for i in 0..count {
+            let response = 0.34 + i as f64 * 0.07;
+            let target = f32::from(u8::from(self.tried));
+            let at = ui.to(nth(key, 10 + i), target, response, 0.72);
+            let size = 24.0;
+            let x = lerp(stage.x + 22.0, stage.x + stage.w - 22.0 - size, at);
+            let y = stage.y + 16.0 + i as f32 * 28.0;
+            let color = faded(ui.theme.accent, 1.0 - i as f32 * 0.15);
+            ui.p.shape(Rect::new(x, y, size, size), Look::paint(color, 9.0));
+        }
+        let soft = ui.theme.soft;
+        let (x, y) = (stage.center().0, stage.y + stage.h - 14.0);
+        ui.p.text(
+            x,
+            y,
+            "Tap, and tap again on the way",
+            13.5,
+            MEDIUM,
+            soft,
+            Align::Center,
+        );
+        if ui.tap(key, stage) {
+            self.tried = !self.tried;
+            ui.feel(Feel::Tick);
+        }
+        ui.y += stage.h + 6.0;
+    }
+
+    fn lock(&mut self, ui: &mut Ui) {
+        let on = ui.system.passcode.is_some();
+        ui.card(if on { 2 } else { 1 });
+        let detail = "";
+        if ui.switch(id("passcode"), "Ask for a passcode", detail, on) {
+            if on {
+                ui.system.passcode = None;
+            } else {
+                self.go(Page::Passcode);
+            }
+        }
+        if on && ui.link(id("change"), None, "Change the passcode", "") {
+            self.go(Page::Passcode);
+        }
+        ui.space(14.0);
+        ui.card(1);
+        if ui.link(id("lock now"), None, "Lock now", "") {
+            ui.system.requests.push(Request::Lock);
+        }
+        ui.space(6.0);
+        ui.note("The passcode is forgotten when PetrelOS restarts. It keeps curious hands away, and does not encrypt anything.");
+    }
+
+    fn passcode(&mut self, ui: &mut Ui) {
+        let text = match (self.differs, &self.first) {
+            (true, _) => "Those two were different. Choose again",
+            (_, Some(_)) => "Once more, to be sure",
+            _ => "Choose four digits",
+        };
+        let soft = ui.theme.soft;
+        ui.p.text(WIDTH / 2.0, 208.0, text, 17.0, MEDIUM, soft, Align::Center);
+        let ink = ui.theme.ink;
+        controls::dots(ui, id("dots"), (WIDTH / 2.0, 256.0), self.typed.len(), ink);
+        let fill = faded(ink, 0.08);
+        if let Some(key) = controls::pad(ui, id("pad"), 310.0, fill, ink) {
+            self.differs = false;
+            match key {
+                '<' => {
+                    self.typed.pop();
+                }
+                digit if self.typed.len() < 4 => self.typed.push(digit),
+                _ => {}
+            }
+            if self.typed.len() == 4 {
+                let typed = std::mem::take(&mut self.typed);
+                match self.first.take() {
+                    None => self.first = Some(typed),
+                    Some(first) if first == typed => {
+                        ui.system.passcode = Some(typed);
+                        ui.feel(Feel::Click);
+                        self.step = Some(Step::Back);
+                    }
+                    Some(_) => {
+                        self.differs = true;
+                        ui.feel(Feel::Heavy);
+                        ui.kick(nth(id("dots"), 99), 900.0);
+                    }
+                }
+            }
+        }
+        ui.y = 740.0;
+    }
+
+    fn time(&mut self, ui: &mut Ui) {
+        ui.each_second();
+        let long = ui.system.long_hours;
+        ui.card_of(132.0);
+        let r = ui.next_row(132.0);
+        let (ink, soft) = (ui.theme.ink, ui.theme.soft);
+        if let Some(wall) = ui.system.wall {
+            let text = format!("{}:{:02}", time::minute(wall, long), wall.rem_euclid(60));
+            ui.digits(r.center().0, r.y + 70.0, &text, 52.0, ink, Align::Center);
+            let half = if long { "" } else { time::half(wall) };
+            let day = format!("{} {}{half}", time::weekday(wall), time::day(wall));
+            ui.p.text(
+                r.center().0,
+                r.y + 102.0,
+                &day,
+                16.0,
+                MEDIUM,
+                soft,
+                Align::Center,
+            );
+        }
+        ui.space(14.0);
+        ui.card(2);
+        if ui.switch(id("hours"), "24-hour clock", "", long) {
+            ui.system.long_hours = !long;
+        }
+        let r = ui.next_row(ROW);
+        let y = r.center().1;
+        ui.p.text(
+            r.x + 18.0,
+            y + 6.0,
+            "Time zone",
+            17.0,
+            MEDIUM,
+            ink,
+            Align::Left,
+        );
+        let zone = zone(ui.system.zone);
+        ui.p.text(
+            r.x + r.w - 118.0,
+            y + 6.0,
+            &zone,
+            16.0,
+            BOLD,
+            soft,
+            Align::Right,
+        );
+        // Some countries are a quarter of an hour apart.
+        for (i, (icon, by)) in [(icons::MINUS, -15), (icons::PLUS, 15)]
+            .into_iter()
+            .enumerate()
+        {
+            let x = r.x + r.w - 84.0 + i as f32 * 50.0;
+            if ui.round(nth(id("zone"), i), (x, y), 40.0, icon, Style::Quiet) {
+                ui.system.zone = (ui.system.zone + by).clamp(-12 * 60, 14 * 60);
+            }
+        }
+        ui.space(6.0);
+        ui.note("The time comes from the computer that started PetrelOS, until there is Wi-Fi.");
+    }
+
+    fn vibration(&mut self, ui: &mut Ui) {
+        ui.card(1);
+        let on = ui.system.vibrate;
+        if ui.switch(id("vibrate"), "Vibrate on touch", "", on) {
+            ui.system.vibrate = !on;
+        }
+        ui.space(14.0);
+        ui.card(3);
+        for (i, (name, feel)) in [
+            ("Tick", Feel::Tick),
+            ("Click", Feel::Click),
+            ("Heavy", Feel::Heavy),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if ui.link(nth(id("feel"), i), None, name, "Try it") {
+                ui.feel(feel);
+            }
+        }
+    }
+
+    fn developer(&mut self, ui: &mut Ui) {
+        ui.card_of(72.0 * 3.0);
+        let s = &mut *ui.system;
+        let rows = [
+            (
+                "Show the frame rate",
+                "At the top, with missed frames",
+                s.frames,
+            ),
+            ("Show touches", "Every finger, and where it was", s.touches),
+            (
+                "Slow animations",
+                "Five times slower, to look closely",
+                s.slow,
+            ),
+        ];
+        for (i, (title, detail, on)) in rows.into_iter().enumerate() {
+            if ui.switch(nth(id("tool"), i), title, detail, on) {
+                let s = &mut *ui.system;
+                *[&mut s.frames, &mut s.touches, &mut s.slow][i] = !on;
+            }
+        }
+    }
+
+    fn system(&mut self, ui: &mut Ui) {
+        if self.asking.is_some_and(|(_, since)| ui.now() - since > 3.0) {
+            self.asking = None;
+        }
+        if self.asking.is_some() {
+            ui.keep_moving();
+        }
+        let rows = [
+            (Request::Restart, "Restart into Android"),
+            (Request::PowerOff, "Power off"),
+        ];
+        for (i, (request, label)) in rows.into_iter().enumerate() {
+            let asks = self.asking.is_some_and(|asking| asking.0 == request);
+            let r = Rect::new(MARGIN, ui.y, WIDTH - MARGIN * 2.0, 64.0);
+            let (label, style) = if asks {
+                ("Tap again", Style::Alert)
+            } else {
+                (label, Style::Quiet)
+            };
+            if ui.button(nth(id("system"), i), r, label, style) {
+                if asks {
+                    ui.system.requests.push(request);
+                }
+                self.asking = (!asks).then_some((request, ui.now()));
+            }
+            ui.y += 78.0;
+        }
+        ui.note("PetrelOS runs from memory only. After a restart the phone is back in Android, as it was.");
+    }
+
+    fn phone(&mut self, ui: &mut Ui) {
+        ui.system.wants_readings = true;
+        let readings = ui.system.readings.clone();
+        ui.card_of(readings.len() as f32 * 52.0);
+        for (name, value) in &readings {
+            ui.info(name, value);
+        }
+        ui.space(6.0);
+        ui.note("PetrelOS is free software under the GPL, version 3 or later. The phone's firmware is not.");
+    }
+}
+
+impl App for Settings {
+    fn show(&mut self, ui: &mut Ui) {
+        let mut pages = std::mem::replace(&mut self.pages, Stack::new(Page::Main));
+        pages.show(ui, |ui, page| self.page(ui, page));
+        match self.step.take() {
+            Some(Step::To(page)) => pages.push(page),
+            Some(Step::Back) => pages.pop(),
+            None => {}
+        }
+        self.pages = pages;
+    }
+
+    fn pose(&mut self, name: &str) {
+        let page = match name {
+            "display" => Page::Display,
+            "look" => Page::Look,
+            "wallpaper" => Page::Wallpaper,
+            "movement" => Page::Movement,
+            "locking" => Page::Lock,
+            "passcode" => Page::Passcode,
+            "time" => Page::Time,
+            "developer" => Page::Developer,
+            "about" => Page::Phone,
+            "power" => Page::System,
+            _ => return self.pages.jump(&[Page::Main]),
+        };
+        self.pages.jump(&[Page::Main, page]);
+    }
+}
+
+fn zone(minutes: i64) -> String {
+    let sign = if minutes < 0 { '−' } else { '+' };
+    let (hours, rest) = (minutes.abs() / 60, minutes.abs() % 60);
+    match (hours, rest) {
+        (0, 0) => "UTC".to_owned(),
+        (_, 0) => format!("UTC{sign}{hours}"),
+        _ => format!("UTC{sign}{hours}:{rest:02}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zones() {
+        assert_eq!(zone(0), "UTC");
+        assert_eq!(zone(90), "UTC+1:30");
+        assert_eq!(zone(-210), "UTC−3:30");
+    }
+}

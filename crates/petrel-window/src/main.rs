@@ -11,7 +11,7 @@ use std::error::Error;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use petrel_shell::{HEIGHT, Phase, Request, Shell, WIDTH};
+use petrel_shell::{HEIGHT, Meter, Phase, Request, Shell, WIDTH};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, TouchPhase, WindowEvent};
@@ -30,6 +30,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     events.set_control_flow(ControlFlow::Wait);
     let mut app = App {
         shell: Shell::new(),
+        meter: Meter::default(),
         view: None,
         began: Instant::now(),
         last: None,
@@ -60,6 +61,7 @@ fn zone() -> i64 {
 
 struct App {
     shell: Shell,
+    meter: Meter,
     view: Option<(Surface, Arc<Window>)>,
     began: Instant,
     /// When the last frame was drawn, while things are moving.
@@ -80,7 +82,7 @@ impl App {
         let y = y as f32 / size.height as f32 * HEIGHT;
         self.cursor = (x, y);
         self.shell
-            .touch(phase, x, y, self.began.elapsed().as_secs_f64());
+            .touch(0, phase, x, y, self.began.elapsed().as_secs_f64());
         window.request_redraw();
     }
 
@@ -92,7 +94,6 @@ impl App {
         let dt = self.last.map_or(1.0 / 120.0, |t| (now - t).as_secs_f64());
         self.shell
             .set_time(self.began.elapsed().as_secs_f64(), Some(utc()));
-        let moving = self.shell.advance(dt.min(0.05));
         for request in self.shell.requests() {
             // A window has no phone to switch off.
             if request == Request::ScreenOff || request == Request::Lock {
@@ -100,7 +101,7 @@ impl App {
             }
         }
         let size = window.inner_size();
-        surface.draw((size.width, size.height), &self.shell)?;
+        let moving = surface.draw((size.width, size.height), &mut self.shell, dt.min(0.05))?;
         self.last = moving.then_some(now);
         if moving {
             window.request_redraw();
@@ -116,6 +117,9 @@ impl ApplicationHandler for App {
         if self.tick.is_none_or(|tick| now >= tick) {
             let tick = now + Duration::from_secs(1);
             self.tick = Some(tick);
+            if self.shell.wants_health() {
+                self.shell.set_health(self.meter.measure());
+            }
             events.set_control_flow(ControlFlow::WaitUntil(tick));
             if let Some((_, window)) = &self.view {
                 window.request_redraw();
@@ -188,7 +192,7 @@ impl ApplicationHandler for App {
                 let phase = if self.down { Phase::Down } else { Phase::Up };
                 let (x, y) = self.cursor;
                 self.shell
-                    .touch(phase, x, y, self.began.elapsed().as_secs_f64());
+                    .touch(0, phase, x, y, self.began.elapsed().as_secs_f64());
                 if let Some((_, window)) = &self.view {
                     window.request_redraw();
                 }

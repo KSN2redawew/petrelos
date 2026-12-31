@@ -219,8 +219,10 @@ impl Ui<'_> {
                 self.power = None; // it is gone
                 continue;
             };
-            if presses % 2 == 1 {
+            self.tell_time();
+            if presses % 2 == 1 || self.shell.rings() {
                 self.fingers_changed(); // whatever happened in the dark
+                self.hand.forget();
                 return Ok(true);
             }
         }
@@ -284,7 +286,7 @@ impl Ui<'_> {
         let mut last_turn: Option<Duration> = None;
         let mut touched = Instant::now();
         let mut second = Instant::now();
-        let mut asked: Option<Instant> = None;
+        let (mut asked, mut measured): (Option<Instant>, Option<Instant>) = (None, None);
         let mut brightness = self.shell.brightness();
         self.phone.set_fast(true);
         loop {
@@ -315,6 +317,18 @@ impl Ui<'_> {
             if let Some(readings) = self.phone.readings() {
                 stale |= self.shell.set_readings(readings);
             }
+            if self.shell.wants_health()
+                && measured.is_none_or(|at| at.elapsed() > Duration::from_secs(1))
+            {
+                measured = Some(now);
+                self.phone.ask_health();
+            }
+            if let Some(health) = self.phone.health() {
+                stale |= self.shell.set_health(health);
+            }
+            if self.shell.rings() {
+                touched = now; // it stays on until somebody stops it
+            }
             if self.power_pressed() {
                 return Ok(End::Asleep);
             }
@@ -328,10 +342,9 @@ impl Ui<'_> {
 
             if !queued && let Some(&next) = free.last() {
                 let time = self.began.elapsed().as_secs_f64();
-                let fingers = self.touch.as_ref();
-                let finger = fingers.and_then(|touch| self.hand.choose(touch.fingers()));
                 stale |= self.tell_time();
-                stale |= self.hand.guide(&mut self.shell, finger, time);
+                let fingers = self.touch.iter().flat_map(|touch| touch.fingers());
+                stale |= self.hand.guide(&mut self.shell, fingers, time);
                 for request in self.shell.requests() {
                     match request {
                         Request::ScreenOff => return Ok(End::Asleep),
@@ -354,10 +367,10 @@ impl Ui<'_> {
                         self.phone.set_fast(true);
                     }
                     let start = Instant::now();
-                    stale = self.shell.advance(dt);
-                    let fence = self
-                        .painter
-                        .draw(&self.pictures[next], &self.shell, fences)?;
+                    let (fence, more) =
+                        self.painter
+                            .draw(&self.pictures[next], &mut self.shell, dt, fences)?;
+                    stale = more;
                     let mut waited = Duration::ZERO;
                     if !fences {
                         let start = Instant::now();

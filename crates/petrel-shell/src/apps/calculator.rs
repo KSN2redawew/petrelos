@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The calculator: what was typed, and what it comes to.
 
+use petrel_render::{Align, Look, Rect, mix};
+
+use crate::apps::App;
+use crate::ui::{Feel, Id, Kind, Ui, id, nth};
+use crate::{BOLD, HEIGHT, MARGIN, MEDIUM, WIDTH, faded, icons, lerp};
+
 const LONGEST: usize = 40;
 
 #[derive(Default)]
@@ -15,7 +21,8 @@ fn operator(c: char) -> bool {
 }
 
 impl Calculator {
-    pub fn typed(&self) -> &str {
+    #[cfg(test)]
+    fn typed(&self) -> &str {
         &self.typed
     }
 
@@ -172,6 +179,81 @@ fn written(value: f64) -> String {
         &text
     };
     if text == "-0" { "0" } else { text }.replace('-', "−")
+}
+
+const KEYS: [[char; 4]; 5] = [
+    ['C', '(', ')', '÷'],
+    ['7', '8', '9', '×'],
+    ['4', '5', '6', '−'],
+    ['1', '2', '3', '+'],
+    ['0', '.', '<', '='],
+];
+const KEY: Id = id("key");
+const GAP: f32 = 10.0;
+const WIDE: f32 = (WIDTH - MARGIN * 2.0 - GAP * 3.0) / 4.0;
+
+impl App for Calculator {
+    fn show(&mut self, ui: &mut Ui) {
+        let t = ui.theme;
+        let all = Rect::new(0.0, 0.0, WIDTH, HEIGHT);
+        ui.p.shape(all, Look::paint(t.paper, 0.0));
+        for (i, c) in KEYS.into_iter().flatten().enumerate() {
+            let r = Rect::new(
+                MARGIN + (i % 4) as f32 * (WIDE + GAP),
+                386.0 + (i / 4) as f32 * (78.0 + GAP),
+                WIDE,
+                78.0,
+            );
+            let key = nth(KEY, i);
+            let kind = if c == '<' { Kind::Repeat } else { Kind::Key };
+            ui.hot(key, r.grow(GAP / 2.0), kind);
+            while ui.tapped(key).is_some() {
+                self.press(c);
+                ui.feel(Feel::Tick);
+            }
+            let down = ui.pressed(key);
+            let (fill, tone) = match c {
+                '=' => (t.accent, t.on_accent),
+                '÷' | '×' | '−' | '+' => (faded(t.accent, 0.22), t.ink),
+                'C' | '(' | ')' => (faded(t.ink, 0.10), t.ink),
+                _ => (t.card, t.ink),
+            };
+            ui.group((0.0, 0.0), 1.0 - down * 0.06, r.center(), 1.0, |ui| {
+                // The corners open up under the finger.
+                let radius = lerp(26.0, 39.0, down);
+                ui.p.shape(r, Look::paint(mix(fill, t.accent, down * 0.35), radius));
+                let (x, y) = r.center();
+                if c == '<' {
+                    ui.p.icon(x, y, icons::DELETE, 30.0, tone);
+                } else {
+                    let label = c.to_string();
+                    ui.p.text(x, y + 10.0, &label, 30.0, MEDIUM, tone, Align::Center);
+                }
+            });
+        }
+        // What is typed shrinks smoothly to fit, and the result moves up when it becomes the line.
+        let result = self.result();
+        let typed = if self.typed.is_empty() {
+            "0"
+        } else {
+            &self.typed
+        };
+        let wide = ui.p.width(typed, 1.0, BOLD).max(0.01);
+        let size = ui.to(
+            id("size"),
+            ((WIDTH - 60.0) / wide).clamp(13.0, 72.0),
+            0.22,
+            1.0,
+        );
+        let lift = ui.to(id("lift"), f32::from(u8::from(result.is_some())), 0.3, 0.9);
+        let right = WIDTH - 28.0;
+        let y = 332.0 - lift * 46.0;
+        ui.p.text(right, y, typed, size, BOLD, t.ink, Align::Right);
+        if let Some(result) = result {
+            let color = faded(t.soft, lift.clamp(0.0, 1.0));
+            ui.p.text(right, 344.0, &result, 34.0, BOLD, color, Align::Right);
+        }
+    }
 }
 
 #[cfg(test)]

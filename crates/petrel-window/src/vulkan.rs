@@ -355,9 +355,15 @@ impl Surface {
         }
     }
 
-    pub fn draw(&mut self, size: (u32, u32), shell: &Shell) -> Result<(), Box<dyn Error>> {
+    /// Moves the shell on by `dt` seconds and shows it. Returns whether there is more to come.
+    pub fn draw(
+        &mut self,
+        size: (u32, u32),
+        shell: &mut Shell,
+        dt: f64,
+    ) -> Result<bool, Box<dyn Error>> {
         if size.0 == 0 || size.1 == 0 {
-            return Ok(());
+            return Ok(false);
         }
         // A second try is enough after the window changed its size.
         for _ in 0..2 {
@@ -366,16 +372,16 @@ impl Surface {
                 self.drop_chain();
                 self.chain = Some(self.make_chain(size)?);
             }
-            if self.try_draw(shell)? {
-                return Ok(());
+            if let Some(moving) = self.try_draw(shell, dt)? {
+                return Ok(moving);
             }
             self.drop_chain();
         }
-        Ok(())
+        Ok(true)
     }
 
-    /// Returns false if the swapchain has to be made again.
-    fn try_draw(&mut self, shell: &Shell) -> Result<bool, Box<dyn Error>> {
+    /// Returns nothing if the swapchain has to be made again.
+    fn try_draw(&mut self, shell: &mut Shell, dt: f64) -> Result<Option<bool>, Box<dyn Error>> {
         let chain = self.chain.as_mut().ok_or("no swapchain")?;
         let device = &self.context.device;
         let slot = self.slot;
@@ -391,12 +397,13 @@ impl Surface {
             );
             let index = match next {
                 Ok((index, _)) => index,
-                Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => return Ok(false),
+                Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => return Ok(None),
                 Err(error) => return Err(error.into()),
             };
             device.reset_fences(&[self.fences[slot]])?;
             let (image, view, drawn) = chain.images[index as usize];
-            shell.draw(
+            let moving = shell.frame(
+                dt,
                 &mut self.scene,
                 &mut self.text,
                 (chain.size.width, chain.size.height),
@@ -429,8 +436,8 @@ impl Surface {
                 .image_indices(slice::from_ref(&index));
             self.slot = (slot + 1) % SLOTS;
             match self.swapchains.queue_present(self.context.queue, &present) {
-                Ok(_) => Ok(true),
-                Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => Ok(false),
+                Ok(_) => Ok(Some(moving)),
+                Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => Ok(None),
                 Err(error) => Err(error.into()),
             }
         }

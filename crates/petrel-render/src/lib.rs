@@ -4,10 +4,12 @@
 
 mod gpu;
 mod painter;
+mod paper;
 mod scene;
 mod text;
 
 pub use gpu::{Gpu, Renderer, SLOTS, Target, features};
-pub use painter::{Align, Drop, Painter};
+pub use painter::{Align, Drop, Painter, Place};
+pub use paper::{Land, Paper};
 pub use scene::{Color, Light, Look, Rect, Scene, mix, rgb};
 pub use text::{Face, Icon, Text};

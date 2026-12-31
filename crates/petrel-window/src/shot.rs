@@ -7,25 +7,44 @@ use std::path::Path;
 
 use ash::vk;
 use petrel_render::{Renderer, Scene, Target, Text};
-use petrel_shell::{Shell, WIDTH};
+use petrel_shell::{Health, Shell, WIDTH};
 
 use crate::vulkan::{Context, host_buffer};
 
 const SIZE: (u32, u32) = (1440, 3168);
-const STATES: [&str; 13] = [
+const STATES: [&str; 32] = [
     "lock",
+    "asking",
     "unlocking",
     "home",
     "opening",
-    "clock",
-    "calculator",
-    "settings",
-    "about",
+    "alert",
     "beside",
+    "recents",
     "pulling",
     "controls",
-    "lighting",
-    "sliding",
+    "clock",
+    "stopwatch",
+    "timer",
+    "notes",
+    "writing",
+    "draw",
+    "calendar",
+    "calculator",
+    "monitor",
+    "glide",
+    "flying",
+    "settings",
+    "display",
+    "look",
+    "wallpaper",
+    "movement",
+    "locking",
+    "passcode",
+    "time",
+    "developer",
+    "about",
+    "power",
 ];
 
 const EXAMPLES: [(&str, &str); 4] = [
@@ -108,7 +127,19 @@ pub fn save(folder: &Path, states: &[String]) -> Result<(), Box<dyn Error>> {
                     .map(|(name, value)| (name.to_owned(), value.to_owned()))
                     .into(),
             );
-            shell.draw(&mut scene, &mut text, SIZE);
+            shell.set_health(Health {
+                cores: vec![0.42, 0.18, 0.09, 0.31, 0.05, 0.12, 0.77, 0.22],
+                graphics: Some(0.38),
+                graphics_speed: Some(660.0),
+                processor_heat: Some(41.0),
+                graphics_heat: Some(44.0),
+                memory: Some((0.6, 14.8)),
+            });
+            // What comes in with a movement has arrived.
+            for i in 1..=90 {
+                shell.set_time(f64::from(i) / 120.0, Some(1_798_744_500));
+                shell.frame(1.0 / 120.0, &mut scene, &mut text, SIZE);
+            }
             let commands = context.begin(0)?;
             renderer.record(commands, 0, &scene, &mut text, &target);
             let region = vk::BufferImageCopy::default()

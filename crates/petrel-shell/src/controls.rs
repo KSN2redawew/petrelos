@@ -7,13 +7,13 @@
 use petrel_motion::{Spring, rubber_band};
 use petrel_render::{Align, Color, Icon, Light, Look, Painter, Rect, rgb};
 
+use crate::system::System;
+use crate::ui::{Feel, Id, Kind, Ui, id, nth};
 use crate::{
-    ALERT, BOLD, FOAM, HEIGHT, INK, MARGIN, MEDIUM, Request, WIDTH, faded, icons, lerp, part,
+    ALERT, BOLD, FOAM, HEIGHT, INK, MARGIN, MEDIUM, Request, WIDTH, ease, faded, icons, lerp, part,
 };
 
 const LIT: Color = rgb(0xF4F8F6, 0.93);
-/// Light on paper, where white would not show.
-const SUNNY: Color = rgb(0xF2B872, 1.0);
 const DARK: Color = rgb(0x123A47, 0.62);
 const BLUR: f32 = 5.0;
 
@@ -23,27 +23,37 @@ const TILE_H: f32 = 96.0;
 const TILES_Y: f32 = 576.0;
 const SLIDER_Y: f32 = 492.0;
 const SLIDER_H: f32 = 66.0;
-pub(crate) const RADIUS: f32 = 26.0;
+const RADIUS: f32 = 26.0;
 
 pub(crate) const DARK_APPS: usize = 0;
 pub(crate) const STAY_ON: usize = 1;
-pub(crate) const FRAMES: usize = 2;
-pub(crate) const SLOW: usize = 3;
+const FAST: usize = 2;
+const FRAMES: usize = 3;
 const LOCK: usize = 4;
-const SCREEN_OFF: usize = 5;
-const RESTART: usize = 6;
-const POWER_OFF: usize = 7;
+pub(crate) const SCREEN_OFF: usize = 5;
+pub(crate) const RESTART: usize = 6;
+pub(crate) const POWER_OFF: usize = 7;
 /// The first four stay on or off. The others do something once.
 const TILES: [(&str, Icon); 8] = [
     ("Dark apps", icons::MOON),
     ("Stay on", icons::EYE),
+    ("120 Hz", icons::WAVE),
     ("Frame rate", icons::PULSE),
-    ("Slow", icons::HOURGLASS),
     ("Lock", icons::LOCK),
     ("Screen off", icons::SCREEN),
     ("Restart", icons::RESTART),
     ("Power off", icons::POWER),
 ];
+
+/// Whether a tile that stays on is on.
+fn is_on(system: &System, i: usize) -> bool {
+    match i {
+        DARK_APPS => system.dark,
+        STAY_ON => system.stay_on,
+        FAST => system.hertz > 60,
+        _ => system.frames,
+    }
+}
 /// How long a tile that needs a second tap waits for it, in seconds.
 const PATIENCE: f64 = 3.0;
 
@@ -66,7 +76,6 @@ pub(crate) fn tile(i: usize) -> Rect {
 pub(crate) const TRACK: Rect = Rect::new(MARGIN, SLIDER_Y, WIDTH - MARGIN * 2.0, SLIDER_H);
 
 struct Toggle {
-    on: bool,
     light: Spring,
     press: Spring,
     /// Where the light comes from.
@@ -90,7 +99,6 @@ pub(crate) struct Controls {
 impl Controls {
     pub fn new() -> Self {
         let toggles = (0..TILES.len()).map(|i| Toggle {
-            on: false,
             light: Spring::new(0.0, 0.34, 0.9),
             press: Spring::new(0.0, 0.16, 1.0),
             from: tile(i).center(),
@@ -106,7 +114,17 @@ impl Controls {
         }
     }
 
-    pub fn advance(&mut self, dt: f64) -> bool {
+    pub fn advance(&mut self, dt: f64, system: &System) -> bool {
+        for (i, toggle) in self.toggles.iter_mut().enumerate().take(FRAMES + 1) {
+            toggle
+                .light
+                .set_target(f64::from(u8::from(is_on(system, i))));
+        }
+        if self.brightness.held.target() == 0.0
+            && self.brightness.level.target() != system.brightness
+        {
+            self.brightness.level.set_target(system.brightness);
+        }
         let mut moving = false;
         if let Some((i, left)) = &mut self.asking {
             *left -= dt;
@@ -132,7 +150,6 @@ impl Controls {
     pub fn pose(&mut self, name: &str) {
         match name {
             "lighting" => {
-                self.set(DARK_APPS, true);
                 self.toggles[STAY_ON].light.jump(0.62);
                 self.toggles[STAY_ON].from = (tile(1).x + 20.0, tile(1).y + 60.0);
                 self.asking = Some((RESTART, PATIENCE));
@@ -155,21 +172,6 @@ impl Controls {
             .map(Part::Toggle)
     }
 
-    /// From 0, off, to 1.
-    pub fn light(&self, i: usize) -> f32 {
-        self.toggles[i].light.value().clamp(0.0, 1.0) as f32
-    }
-
-    pub fn is_on(&self, i: usize) -> bool {
-        self.toggles[i].on
-    }
-
-    /// Without any movement, for the start.
-    pub fn set(&mut self, i: usize, on: bool) {
-        self.toggles[i].on = on;
-        self.toggles[i].light.jump(f64::from(on));
-    }
-
     pub fn set_brightness(&mut self, level: f64) {
         self.brightness.level.jump(level.clamp(0.0, 1.0));
     }
@@ -183,7 +185,7 @@ impl Controls {
     }
 
     /// A tap on a tile. What cannot be undone needs a second one.
-    pub fn toggle(&mut self, i: usize, x: f32, y: f32) -> Option<Request> {
+    pub fn toggle(&mut self, system: &mut System, i: usize, (x, y): (f32, f32)) -> Option<Request> {
         let request = match i {
             LOCK => return Some(Request::Lock),
             SCREEN_OFF => return Some(Request::ScreenOff),
@@ -203,8 +205,12 @@ impl Controls {
             self.asking = Some((i, PATIENCE));
             toggle.light.set_target(1.0);
         } else {
-            toggle.on = !toggle.on;
-            toggle.light.set_target(f64::from(toggle.on));
+            match i {
+                DARK_APPS => system.dark = !system.dark,
+                STAY_ON => system.stay_on = !system.stay_on,
+                FAST => system.hertz = if system.hertz > 60 { 60 } else { 120 },
+                _ => system.frames = !system.frames,
+            }
         }
         None
     }
@@ -238,23 +244,27 @@ impl Controls {
 
     /// `pull` is how far down the controls are: 0 away, 1 in place, more when pulled further.
     pub fn draw(&self, p: &mut Painter, pull: f32, day: &str) {
-        // It all hangs from the finger as one piece, and arrives while the picture behind it blurs.
+        // Everything hangs from the finger. Each row hangs a little lower than the one below it until
+        // they all arrive together.
         let q = pull.clamp(0.0, 1.0);
-        let drop = (pull.min(1.0) - 1.0) * 250.0 + (pull - 1.0).max(0.0) * 130.0;
-        let opacity = part(pull, 0.22, 0.70);
-        let scale = lerp(0.93, 1.0, q);
-        p.group((0.0, drop), scale, (WIDTH / 2.0, HEIGHT), opacity, |p| {
-            // The time arrives in its place first.
-            p.group((0.0, 0.0), 1.0, (0.0, 0.0), part(pull, 0.72, 1.0), |p| {
-                p.text(28.0, 176.0, day, 19.0, MEDIUM, FOAM, Align::Left)
-            });
-            self.level(p, TRACK, Look::glass(DARK, RADIUS, BLUR), FOAM);
-            self.tiles(p);
+        let more = (pull - 1.0).max(0.0);
+        let row = |p: &mut Painter, i: f32, draw: &mut dyn FnMut(&mut Painter)| {
+            let come = ease(part(q, 0.10 + i * 0.07, 0.86 + i * 0.045));
+            let drop = (come - 1.0) * (190.0 + i * 46.0) + more * (110.0 + i * 60.0);
+            let size = lerp(0.90, 1.0, come);
+            p.group((0.0, drop), size, (WIDTH / 2.0, HEIGHT), come, draw);
+        };
+        // The time arrives in its place first.
+        p.group((0.0, 0.0), 1.0, (0.0, 0.0), part(pull, 0.72, 1.0), |p| {
+            p.text(28.0, 176.0, day, 19.0, MEDIUM, FOAM, Align::Left)
         });
+        row(p, 2.0, &mut |p| self.level(p));
+        row(p, 1.0, &mut |p| self.tiles(p, 0));
+        row(p, 0.0, &mut |p| self.tiles(p, 1));
     }
 
-    /// The brightness slider, also for the settings. `ink` writes where there is no light.
-    pub fn level(&self, p: &mut Painter, base: Rect, look: Look, ink: Color) {
+    fn level(&self, p: &mut Painter) {
+        let (base, look, ink) = (TRACK, Look::glass(DARK, RADIUS, BLUR), FOAM);
         let slider = &self.brightness;
         let (name, icon) = ("Brightness", icons::SUN);
         let held = slider.held.value() as f32;
@@ -272,7 +282,7 @@ impl Controls {
         let edge = r.x + r.w * level;
         let light = Light::UpTo {
             x: edge,
-            color: if look.glass.is_some() { LIT } else { SUNNY },
+            color: LIT,
         };
         p.shape(r, look.lit(light));
         // The writing changes colour exactly at the edge of the light.
@@ -311,8 +321,8 @@ impl Controls {
         }
     }
 
-    fn tiles(&self, p: &mut Painter) {
-        for (i, toggle) in self.toggles.iter().enumerate() {
+    fn tiles(&self, p: &mut Painter, row: usize) {
+        for (i, toggle) in self.toggles.iter().enumerate().skip(row * 4).take(4) {
             let (name, icon) = TILES[i];
             let asking = self.asking.is_some_and(|(waiting, _)| waiting == i);
             let name = if asking { "Tap again" } else { name };
@@ -348,3 +358,58 @@ impl Controls {
         }
     }
 }
+
+/// Four dots for a passcode. They shake if `kick` pushes the spring called 99.
+pub(crate) fn dots(ui: &mut Ui, key: Id, (x, y): (f32, f32), count: usize, color: Color) {
+    let shake = ui.to(nth(key, 99), 0.0, 0.14, 0.22);
+    for i in 0..4 {
+        let on = f32::from(u8::from(i < count));
+        let on = ui.to(nth(key, i), on, 0.22, 0.55);
+        let x = x + (i as f32 - 1.5) * 30.0 + shake;
+        let half = 5.0 + on * 3.0;
+        let r = Rect::new(x - half, y - half, half * 2.0, half * 2.0);
+        ui.p.shape(r, Look::paint(faded(color, lerp(0.28, 1.0, on)), half));
+    }
+}
+
+/// Keys for a passcode, from `top` on. '<' takes the last one back.
+pub(crate) fn pad(ui: &mut Ui, key: Id, top: f32, fill: Color, ink: Color) -> Option<char> {
+    const SIZE: f32 = 82.0;
+    let mut pressed = None;
+    for (i, c) in "123456789 0<".chars().enumerate() {
+        if c == ' ' {
+            continue;
+        }
+        let x = WIDTH / 2.0 + ((i % 3) as f32 - 1.0) * 106.0;
+        let y = top + (i / 3) as f32 * 98.0 + SIZE / 2.0;
+        let r = Rect::new(x - SIZE / 2.0, y - SIZE / 2.0, SIZE, SIZE);
+        let key = nth(key, i);
+        ui.hot(key, r.grow(6.0), Kind::Key);
+        if ui.tapped(key).is_some() {
+            pressed = Some(c);
+            ui.feel(Feel::Tick);
+        }
+        let down = ui.pressed(key);
+        ui.group((0.0, 0.0), 1.0 - down * 0.06, (x, y), 1.0, |ui| {
+            if c == '<' {
+                ui.p.icon(x, y, icons::DELETE, 31.0, ink);
+                return;
+            }
+            let light = [ink[0], ink[1], ink[2], fill[3] + down * 0.30];
+            let look = if down > 0.01 { light } else { fill };
+            ui.p.shape(r, Look::paint(look, SIZE / 2.0));
+            ui.p.text(
+                x,
+                y + 11.5,
+                &c.to_string(),
+                33.0,
+                MEDIUM,
+                ink,
+                Align::Center,
+            );
+        });
+    }
+    pressed
+}
+
+pub(crate) const PAD: Id = id("pad");

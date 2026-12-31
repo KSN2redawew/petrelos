@@ -3,6 +3,8 @@
 
 use bytemuck::{Pod, Zeroable};
 
+use crate::paper::Paper;
+
 /// A colour that is not premultiplied: red, green, blue, opacity.
 pub type Color = [f32; 4];
 
@@ -79,6 +81,9 @@ pub(crate) const PICTURE: f32 = 2.0;
 pub(crate) const FUSED: f32 = 3.0;
 pub(crate) const SHADOW: f32 = 4.0;
 pub(crate) const MEMBER: f32 = 5.0;
+pub(crate) const LINE: f32 = 6.0;
+/// The place of the mask, plus one, is added to the kind as a multiple of this.
+pub(crate) const KINDS: f32 = 8.0;
 
 /// Where the light on a shape is.
 #[derive(Clone, Copy, Debug)]
@@ -131,16 +136,27 @@ impl Look {
 }
 
 /// Two layers. When `over` has anything in it, `world` is drawn first and can be blurred behind it.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Scene {
     pub(crate) world: Vec<Item>,
     pub(crate) over: Vec<Item>,
+    pub(crate) paper: Option<Paper>,
 }
 
 impl Scene {
+    /// The wallpaper. It is painted again only when it changes.
+    pub fn set_paper(&mut self, paper: Paper) {
+        self.paper = Some(paper);
+    }
+
     pub fn clear(&mut self) {
         self.world.clear();
         self.over.clear();
+    }
+
+    /// How many things there are to draw.
+    pub fn len(&self) -> usize {
+        self.world.len() + self.over.len()
     }
 
     pub fn is_empty(&self) -> bool {

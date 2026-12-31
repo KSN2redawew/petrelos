@@ -4,14 +4,26 @@
 #include "item.glsl"
 layout(location = 0) flat out int index;
 layout(location = 1) out vec2 at;
+layout(location = 2) flat out int mask; // negative: none
 
 void main() {
     index = gl_InstanceIndex;
     Item item = items[index];
-    int kind = int(item.look.y);
+    int kind = int(item.look.y) & 7;
+    mask = (int(item.look.y) >> 3) - 1;
     float room = kind == GLYPH ? 0.0 : kind == SHADOW ? item.more.x * 2.0 : 1.5;
     vec2 low = max(item.rect.xy - room, item.clip.xy);
     vec2 high = min(item.rect.xy + item.rect.zw + room, item.clip.zw);
+    if (mask >= 0) {
+        // Only what comes near a corner has to look at the mask.
+        vec4 r = items[mask].rect;
+        float in_corner = items[mask].look.x * 0.45 + 1.0;
+        vec2 to_low = low - r.xy, to_high = r.xy + r.zw - high;
+        bool upright = min(to_low.x, to_high.x) > in_corner && min(to_low.y, to_high.y) > 1.0;
+        bool level = min(to_low.y, to_high.y) > in_corner && min(to_low.x, to_high.x) > 1.0;
+        if (upright && min(to_low.y, to_high.y) > in_corner || upright && to_low.x > items[mask].look.x * 1.25 && to_high.x > items[mask].look.x * 1.25
+            || level && to_low.y > items[mask].look.x * 1.25 && to_high.y > items[mask].look.x * 1.25) mask = -1;
+    }
     vec2 corner = vec2(gl_VertexIndex & 1, gl_VertexIndex >> 1);
     at = mix(low, high, corner);
     if (kind == MEMBER || any(lessThanEqual(high, low)) || item.look.w <= 0.0) at = vec2(-10.0);

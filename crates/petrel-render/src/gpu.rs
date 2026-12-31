@@ -6,12 +6,13 @@ use std::slice;
 
 use ash::{Device, Instance, prelude::VkResult, vk};
 
-use crate::scene::{Item, Scene};
+use crate::paper::{Land, Paper};
+use crate::scene::{FUSED, Item, KINDS, Scene};
 use crate::text::{ATLAS, Text};
 
 /// How many frames can be in progress at once.
 pub const SLOTS: usize = 2;
-const MOST_ITEMS: usize = 4096;
+const MOST_ITEMS: usize = 16384;
 /// Levels of blur, each half the size of the one before.
 const LEVELS: u32 = 7;
 const DEEP: vk::Format = vk::Format::A2B10G10R10_UNORM_PACK32;
@@ -91,6 +92,8 @@ pub struct Renderer {
     clock_period: f32,
     clock_used: [bool; SLOTS],
     started: bool,
+    /// What the wallpaper shows now.
+    paper: Option<Paper>,
 }
 
 impl Renderer {
@@ -167,8 +170,13 @@ impl Renderer {
                     .push_constant_ranges(slice::from_ref(&push)),
                 None,
             )?;
+            let push = vk::PushConstantRange::default()
+                .stage_flags(fragment)
+                .size(size_of::<Paper>() as u32);
             let full_layout = device.create_pipeline_layout(
-                &vk::PipelineLayoutCreateInfo::default().set_layouts(slice::from_ref(&shrink_set)),
+                &vk::PipelineLayoutCreateInfo::default()
+                    .set_layouts(slice::from_ref(&shrink_set))
+                    .push_constant_ranges(slice::from_ref(&push)),
                 None,
             )?;
 
@@ -290,6 +298,7 @@ impl Renderer {
                 clock_period: limits.timestamp_period,
                 clock_used: [false; SLOTS],
                 started: false,
+                paper: None,
             })
         }
     }
@@ -317,11 +326,15 @@ impl Renderer {
             items
                 .add(lower)
                 .copy_from_nonoverlapping(scene.over.as_ptr(), upper);
-            // Shapes that flow together name their members by position in the whole list.
+            // Shapes that flow together name their members by position in the whole list, and what is
+            // cut to a shape names that.
             for i in lower..lower + upper {
                 let item = &mut *items.add(i);
-                if item.look[1] == crate::scene::FUSED {
+                if item.look[1] % KINDS == FUSED {
                     item.more[0] += lower as f32;
+                }
+                if item.look[1] >= KINDS {
+                    item.look[1] += KINDS * lower as f32;
                 }
             }
 
@@ -386,8 +399,11 @@ impl Renderer {
                 );
             }
 
-            if !self.started {
-                self.started = true;
+            let paper = scene
+                .paper
+                .unwrap_or_else(|| Paper::at(19.2, Land::Swells, 0.0));
+            if self.paper != Some(paper) {
+                self.paper = Some(paper);
                 self.turn(commands, self.wallpaper.image, 0, 1, L::UNDEFINED, draw);
                 self.pass(commands, self.wallpaper.levels[0], self.size, || {
                     device.cmd_bind_pipeline(
@@ -395,9 +411,19 @@ impl Renderer {
                         vk::PipelineBindPoint::GRAPHICS,
                         self.paint_wallpaper,
                     );
+                    device.cmd_push_constants(
+                        commands,
+                        self.full_layout,
+                        vk::ShaderStageFlags::FRAGMENT,
+                        0,
+                        bytemuck::bytes_of(&paper),
+                    );
                     device.cmd_draw(commands, 3, 1, 0, 0);
                 });
                 self.blur(commands, 0);
+            }
+            if !self.started {
+                self.started = true;
                 // The upper layer's inputs must have a valid layout even in a frame that skips it.
                 let levels = self.world.levels.len() as u32;
                 self.turn(commands, self.world.image, 0, levels, L::UNDEFINED, read);

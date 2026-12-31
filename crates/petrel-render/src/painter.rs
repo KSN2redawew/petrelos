@@ -2,7 +2,8 @@
 //! Adds things to a scene, in points. Everything can be moved, scaled and faded as a group.
 
 use crate::scene::{
-    Color, FUSED, GLYPH, Item, Light, Look, MEMBER, PICTURE, Rect, SHADOW, SHAPE, Scene,
+    Color, FUSED, GLYPH, Item, KINDS, LINE, Light, Look, MEMBER, PICTURE, Rect, SHADOW, SHAPE,
+    Scene,
 };
 use crate::text::{Face, Icon, Slot, Text};
 
@@ -13,13 +14,16 @@ pub enum Align {
     Right,
 }
 
+/// Where a group is drawn.
 #[derive(Clone, Copy)]
-struct Place {
+pub struct Place {
     scale: f32,
     x: f32,
     y: f32,
     opacity: f32,
     clip: [f32; 4],
+    /// The item with the round corners that everything is cut to, plus one. 0: none.
+    mask: usize,
 }
 
 /// One of several shapes that flow together.
@@ -62,6 +66,7 @@ impl<'a> Painter<'a> {
                 y: 0.0,
                 opacity: 1.0,
                 clip: [0.0, 0.0, size.0, size.1],
+                mask: 0,
             },
         }
     }
@@ -78,17 +83,29 @@ impl<'a> Painter<'a> {
         if opacity <= 0.002 {
             return;
         }
+        let before = self.enter((dx, dy), scale, (cx, cy), opacity);
+        draw(self);
+        self.leave(before);
+    }
+
+    /// Begins a group. Everything until `leave` belongs to it.
+    pub fn enter(
+        &mut self,
+        (dx, dy): (f32, f32),
+        scale: f32,
+        (cx, cy): (f32, f32),
+        opacity: f32,
+    ) -> Place {
         let before = self.place;
         self.place.x += (cx + dx - cx * scale) * before.scale;
         self.place.y += (cy + dy - cy * scale) * before.scale;
         self.place.scale *= scale;
         self.place.opacity *= opacity;
-        draw(self);
-        self.place = before;
+        before
     }
 
-    /// Draws only within a rectangle.
-    pub fn clipped(&mut self, rect: Rect, draw: impl FnOnce(&mut Self)) {
+    /// Begins a group that is seen only within a rectangle.
+    pub fn enter_clip(&mut self, rect: Rect) -> Place {
         let before = self.place;
         let r = self.pixels(rect);
         let c = before.clip;
@@ -98,8 +115,57 @@ impl<'a> Painter<'a> {
             c[2].min(r[0] + r[2]),
             c[3].min(r[1] + r[3]),
         ];
-        draw(self);
+        before
+    }
+
+    /// Begins a group that is seen only within a rectangle with round corners. A new one replaces the
+    /// one around it, so an outer one only counts for its straight sides.
+    pub fn enter_round(&mut self, rect: Rect, radius: f32) -> Place {
+        let before = self.enter_clip(rect);
+        if radius > 0.3 {
+            let r = self.pixels(rect);
+            let look = [radius * self.place.scale, MEMBER, -1.0];
+            self.push(r, [0.0; 4], look, [0.0; 4]);
+            self.place.mask = self.items.len();
+        }
+        before
+    }
+
+    /// Ends a group, with what its beginning returned.
+    pub fn leave(&mut self, before: Place) {
         self.place = before;
+    }
+
+    pub fn opacity(&self) -> f32 {
+        self.place.opacity
+    }
+
+    /// The part of a rectangle that can be seen, in points of the whole screen: left, top, right and
+    /// bottom.
+    pub fn seen(&self, rect: Rect) -> [f32; 4] {
+        let (r, c, d) = (self.pixels(rect), self.place.clip, self.density);
+        [
+            r[0].max(c[0]) / d,
+            r[1].max(c[1]) / d,
+            (r[0] + r[2]).min(c[2]) / d,
+            (r[1] + r[3]).min(c[3]) / d,
+        ]
+    }
+
+    /// A place on the whole screen, as this group sees it.
+    pub fn local(&self, (x, y): (f32, f32)) -> (f32, f32) {
+        let p = &self.place;
+        (
+            (x * self.density - p.x) / p.scale,
+            (y * self.density - p.y) / p.scale,
+        )
+    }
+
+    /// Draws only within a rectangle.
+    pub fn clipped(&mut self, rect: Rect, draw: impl FnOnce(&mut Self)) {
+        let before = self.enter_clip(rect);
+        draw(self);
+        self.leave(before);
     }
 
     fn pixels(&self, r: Rect) -> [f32; 4] {
@@ -112,22 +178,44 @@ impl<'a> Painter<'a> {
         ]
     }
 
+    /// Whether nothing of a shape would be seen.
+    fn hidden(&self, r: [f32; 4], room: f32) -> bool {
+        let c = self.place.clip;
+        r[0] - room >= c[2]
+            || r[1] - room >= c[3]
+            || r[0] + r[2] + room <= c[0]
+            || r[1] + r[3] + room <= c[1]
+    }
+
     fn push(&mut self, rect: [f32; 4], fill: Color, look: [f32; 3], more: [f32; 4]) -> &mut Item {
         self.items.push(Item {
             rect,
             clip: self.place.clip,
             fill,
             lit: [0.0; 4],
-            look: [look[0], look[1], look[2], self.place.opacity],
+            look: [
+                look[0],
+                look[1] + KINDS * self.place.mask as f32,
+                look[2],
+                self.place.opacity,
+            ],
             more,
         });
         self.items.last_mut().expect("just added")
     }
 
     /// Fills the screen with what is behind this layer: the wallpaper, or the layer below.
-    pub fn behind(&mut self, zoom: f32, blur: f32, tint: Color) {
+    /// `aside` moves it sideways, in widths of the screen.
+    pub fn behind(&mut self, zoom: f32, blur: f32, aside: f32, tint: Color) {
         let all = [0.0, 0.0, self.size.0, self.size.1];
-        self.push(all, tint, [0.0, PICTURE, -1.0], [zoom, blur, 0.0, 0.0]);
+        self.push(all, tint, [0.0, PICTURE, -1.0], [zoom, blur, aside, 0.0]);
+    }
+
+    /// Shows a part of what is behind this layer in a small frame, as if the screen had its size.
+    pub fn picture(&mut self, rect: Rect, radius: f32, tint: Color) {
+        let r = self.pixels(rect);
+        let look = [radius * self.place.scale, PICTURE, -1.0];
+        self.push(r, tint, look, [1.0, 0.0, 0.0, 1.0]);
     }
 
     pub fn shape(&mut self, rect: Rect, look: Look) {
@@ -144,14 +232,39 @@ impl<'a> Painter<'a> {
             Light::UpTo { x: edge, color } => ([x + edge * s, 0.0, 0.0, 2.0], color),
         };
         let r = self.pixels(rect);
+        if self.hidden(r, 2.0) {
+            return;
+        }
         let blur = look.glass.unwrap_or(-1.0);
         self.push(r, look.fill, [look.radius * s, SHAPE, blur], more)
             .lit = lit;
     }
 
+    /// Draws a line with round ends.
+    pub fn line(&mut self, from: (f32, f32), to: (f32, f32), width: f32, color: Color) {
+        let p = self.place;
+        let at = |(x, y): (f32, f32)| (p.x + x * p.scale, p.y + y * p.scale);
+        let (a, b) = (at(from), at(to));
+        let half = (width * p.scale / 2.0).max(0.4);
+        let (left, top) = (a.0.min(b.0) - half, a.1.min(b.1) - half);
+        let rect = [
+            left,
+            top,
+            a.0.max(b.0) + half - left,
+            a.1.max(b.1) + half - top,
+        ];
+        if self.hidden(rect, 1.0) {
+            return;
+        }
+        self.push(rect, color, [half, LINE, -1.0], [a.0, a.1, b.0, b.1]);
+    }
+
     pub fn shadow(&mut self, rect: Rect, radius: f32, soft: f32, color: Color) {
         let s = self.place.scale;
         let r = self.pixels(rect);
+        if self.hidden(r, soft * s * 2.0) {
+            return;
+        }
         self.push(
             r,
             color,
@@ -261,6 +374,9 @@ impl<'a> Painter<'a> {
             slot.w * s,
             slot.h * s,
         ];
+        if self.hidden(rect, 0.0) {
+            return;
+        }
         let place = [slot.x, slot.y, slot.x + slot.w, slot.y + slot.h];
         self.push(rect, color, [0.0, GLYPH, -1.0], place);
     }
