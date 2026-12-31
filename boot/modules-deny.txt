@@ -17,7 +17,7 @@ qseecom_dlkm
 
 # Lets the modem, audio and compute processors start: their drivers begin by themselves once it is
 # there. The audio processor will need it for the battery level, in an image made for that.
-smp2p
+@allowable smp2p
 
 # Would run Android's boot sequence, or reset the phone when Android does not appear
 k618_load

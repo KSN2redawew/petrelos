@@ -1,0 +1,16 @@
+# Added to modules-phone.txt for an image that knows the battery level: the audio processor looks
+# after the battery. Such an image also needs "--allow smp2p", and the processor's firmware from the
+# phone.
+
+# Starts the audio processor as soon as its firmware is there. If the firmware is not genuine, the
+# driver stops the whole system.
+[battery]
+# The driver would start these as well: the modem, the compute processor and the one for wireless.
+@hold 4080000.remoteproc-mss
+@hold 32300000.remoteproc-cdsp
+@hold a3380000.remoteproc-soccp
+# OnePlus's charger would come to life with it. petrel-power asks for the level without that.
+@hold soc:qcom,pmic_glink
+smp2p
+qcom_glink_smem
+qcom_q6v5_pas

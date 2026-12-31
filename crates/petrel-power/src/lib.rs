@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the phone knows about its battery.
 //!
-//! The level comes from a fuel gauge, which on this phone sits behind firmware that PetrelOS does not
-//! start. The power chips still measure the voltage. A voltage is not a level: it falls under load
+//! The level comes from a fuel gauge, which on this phone sits behind the audio processor. `Gauge`
+//! asks it, if an image starts that one. The power chips still measure the voltage. A voltage is not a level: it falls under load
 //! and rises on the charger, so none is made up from it.
+
+mod gauge;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub use gauge::Gauge;
+
 /// Everything is `None` that the phone does not say.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Battery {
     /// The gauge's level, 0 to 100.
     pub percent: Option<u8>,
@@ -19,6 +23,7 @@ pub struct Battery {
     pub input_milliamps: Option<i32>,
     /// What the charging chip gives the battery. Which sign charging has is not known yet.
     pub charge_milliamps: Option<i32>,
+    pub celsius: Option<f32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

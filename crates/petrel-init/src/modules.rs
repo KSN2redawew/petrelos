@@ -3,7 +3,7 @@
 
 use std::ffi::CString;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -14,6 +14,8 @@ use crate::log::log;
 const DIR: &str = "/petrel/modules";
 /// Follows a file name in a list: the module's drivers must not get any device.
 const IDLE: &str = " idle";
+/// Starts a line that names a device, which must not get any driver.
+const HOLD: &str = "hold ";
 
 /// The modules every start needs.
 pub fn load_all() {
@@ -36,7 +38,13 @@ fn load_list(list: &str) -> io::Result<String> {
     let cmdline = fs::read_to_string("/proc/cmdline").unwrap_or_default();
     let start = Instant::now();
     let (mut loaded, mut failed) = (0, 0);
-    for line in list.lines() {
+    // All of them before the first module: one that is missed could start a processor.
+    for device in list.lines().filter_map(|line| line.strip_prefix(HOLD)) {
+        hold(Path::new("/sys/bus/platform/devices"), device)
+            .map_err(|error| io::Error::other(format!("{device} cannot be held: {error}")))?;
+        log!("{device}: held");
+    }
+    for line in list.lines().filter(|line| !line.starts_with(HOLD)) {
         let (file, idle) = match line.strip_suffix(IDLE) {
             Some(file) => (file, true),
             None => (line, false),
@@ -76,6 +84,25 @@ fn load(file: &str, parameters: &str) -> io::Result<()> {
         Err(rustix::io::Errno::EXIST) => Ok(()),
         result => Ok(result?),
     }
+}
+
+/// Keeps every driver away from a device, now and later: it only fits a driver of a name that none
+/// has.
+fn hold(devices: &Path, device: &str) -> io::Result<()> {
+    const NOBODY: &str = "petrel-nobody";
+    let device = devices.join(device);
+    let choice = device.join("driver_override");
+    // Not created if it is missing: then this is no device.
+    let mut file = File::options().write(true).open(&choice)?;
+    file.write_all(NOBODY.as_bytes())?;
+    if fs::read_to_string(&choice)?.trim() != NOBODY {
+        return Err(io::Error::other("the kernel did not take it"));
+    }
+    // Looked at last, so that no driver can come in between.
+    if device.join("driver").exists() {
+        return Err(io::Error::other("it has a driver already"));
+    }
+    Ok(())
 }
 
 /// Loads a module only for its functions. Its drivers register while the kernel does not match
@@ -201,6 +228,23 @@ mod tests {
         paused.end().unwrap();
         assert_eq!((state("platform"), state("i2c")), ("1".into(), "1".into()));
         fs::remove_dir_all(&buses).unwrap();
+    }
+
+    #[test]
+    fn holds_a_device_or_says_so() {
+        let devices = std::env::temp_dir().join(format!("petrel-hold-{}", std::process::id()));
+        let modem = devices.join("4080000.modem");
+        fs::create_dir_all(&modem).unwrap();
+        assert!(hold(&devices, "none").is_err());
+        assert!(hold(&devices, "4080000.modem").is_err());
+        fs::write(modem.join("driver_override"), "").unwrap();
+        hold(&devices, "4080000.modem").unwrap();
+        let choice = fs::read_to_string(modem.join("driver_override")).unwrap();
+        assert_eq!(choice, "petrel-nobody");
+        // Too late: a driver is there.
+        fs::create_dir(modem.join("driver")).unwrap();
+        assert!(hold(&devices, "4080000.modem").is_err());
+        fs::remove_dir_all(&devices).unwrap();
     }
 
     #[test]

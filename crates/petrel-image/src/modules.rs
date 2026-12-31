@@ -34,8 +34,11 @@ pub fn groups(text: &str) -> Result<Vec<(String, String)>> {
                 "{line} is there twice"
             );
             groups.push((name.to_owned(), String::new()));
-        } else if line.starts_with(RENAME) || line.starts_with(IDLE) {
-            continue; // see `renames` and `idle`
+        } else if [RENAME, IDLE, HOLD]
+            .iter()
+            .any(|mark| line.starts_with(mark))
+        {
+            continue; // see `renames`, `idle` and `holds`
         } else if let Some((_, list)) = groups.last_mut() {
             list.push_str(line);
             list.push('\n');
@@ -65,11 +68,47 @@ pub fn idle(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// Starts a line that names a device: "@hold DEVICE". It gets no driver from then on. If that cannot
+/// be made sure, nothing of its group is loaded.
+const HOLD: &str = "@hold ";
+
+/// The devices to hold for one group.
+pub fn holds(text: &str, group: &str) -> Vec<String> {
+    let mut current = "";
+    let mut found = Vec::new();
+    for line in lines(text) {
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            current = name;
+        } else if let Some(device) = line.strip_prefix(HOLD)
+            && current == group
+        {
+            found.push(device.trim().to_owned());
+        }
+    }
+    found
+}
+
+/// Marks a rule that `--allow` can lift for one image. All others hold for every image.
+const ALLOWABLE: &str = "@allowable ";
+
 pub struct DenyList(Vec<String>);
 
 impl DenyList {
-    pub fn parse(text: &str) -> Result<Self> {
-        let rules: Vec<_> = lines(text).map(canonical).collect();
+    pub fn parse(text: &str, allow: Option<&str>) -> Result<Self> {
+        let mut allow = allow.map(canonical);
+        let mut rules = Vec::new();
+        for line in lines(text) {
+            let optional = line.strip_prefix(ALLOWABLE);
+            let rule = canonical(optional.unwrap_or(line).trim());
+            if optional.is_some() && allow.as_ref() == Some(&rule) {
+                allow = None;
+            } else {
+                rules.push(rule);
+            }
+        }
+        if let Some(module) = allow {
+            bail!("{module} cannot be allowed: the deny list does not mark it {ALLOWABLE}");
+        }
         // An empty list would silently drop the protection of the phone's storage.
         ensure!(!rules.is_empty(), "the module deny list is empty");
         Ok(Self(rules))
@@ -248,7 +287,7 @@ mod tests {
 
     #[test]
     fn dependencies_come_first_and_storage_stays_out() {
-        let deny = DenyList::parse("ufs-*").unwrap();
+        let deny = DenyList::parse("ufs-*", None).unwrap();
         let order = available()
             .select("@first-stage\nusb # comment", &deny)
             .unwrap();
@@ -273,18 +312,39 @@ mod tests {
 
     #[test]
     fn refuses_denied_modules_however_they_are_reached() {
-        let deny = DenyList::parse("ufs_qcom").unwrap();
+        let deny = DenyList::parse("ufs_qcom", None).unwrap();
         assert!(available().select("ufs-qcom", &deny).is_err());
         let error = available().select("disk", &deny).unwrap_err();
         assert!(error.to_string().contains("needed by disk"), "{error}");
-        assert!(DenyList::parse("# nothing\n").is_err());
+        assert!(DenyList::parse("# nothing\n", None).is_err());
     }
 
     #[test]
     fn refuses_a_misspelt_rule() {
-        let check = |rules| DenyList::parse(rules).unwrap().check(&available());
+        let check = |rules| DenyList::parse(rules, None).unwrap().check(&available());
         assert!(check("ufs-qcom\nphy*").is_ok());
         let error = check("ufs-qcom\nqcom_ufs").unwrap_err();
         assert!(error.to_string().contains("qcom_ufs"), "{error}");
+    }
+
+    #[test]
+    fn only_marked_rules_can_be_lifted() {
+        let rules = "ufs-qcom\n@allowable phy-a\n";
+        let denies = |allow| DenyList::parse(rules, allow).map(|deny| deny.denies("phy_a"));
+        assert!(denies(None).unwrap());
+        assert!(!denies(Some("phy-a")).unwrap());
+        for wrong in ["ufs-qcom", "ufs*", "phy*", "*", ""] {
+            assert!(denies(Some(wrong)).is_err(), "{wrong}");
+        }
+        let lifted = DenyList::parse(rules, Some("phy-a")).unwrap();
+        assert!(lifted.denies("ufs_qcom"));
+    }
+
+    #[test]
+    fn devices_are_held_for_their_group() {
+        let list = "[a]\nb\n[c]\n@hold 1000.modem # why\n@hold soc:x\nd\n";
+        assert_eq!(holds(list, "c"), ["1000.modem", "soc:x"]);
+        assert!(holds(list, "a").is_empty());
+        assert_eq!(groups(list).unwrap()[2].1, "d\n");
     }
 }

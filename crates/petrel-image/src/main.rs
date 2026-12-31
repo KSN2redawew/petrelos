@@ -7,6 +7,7 @@ mod modules;
 mod rename;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::fs;
 use std::path::PathBuf;
 
@@ -19,10 +20,12 @@ usage:
   petrel-image inspect --kernel Image
   petrel-image build --kernel Image --init petrel-init --modules LIST --deny LIST --out boot.img
                      [--cmdline TEXT] [--kernel-out Image] [--system DIR --start FILE]
+                     [--allow MODULE]
 
 inspect  shows the module layer built into the kernel
 build    replaces it with PetrelOS and packs a boot image (header v4, no patch level, no signature).
-         With --system and --start it brings programs and starts them by itself";
+         With --system and --start it brings programs and starts them by itself. --allow lifts one
+         rule that the deny list marks for this";
 
 const LAYER_MODULES: &str = "lib/modules/";
 /// Where the modules go. Not /lib/modules: the phone's own ramdisk has the stock kernel's there.
@@ -81,7 +84,7 @@ fn build(options: &BTreeMap<String, String>) -> Result<()> {
     check_init(&init)?;
     let wanted = String::from_utf8(read(required(options, "modules")?)?)?;
     let deny = String::from_utf8(read(required(options, "deny")?)?)?;
-    let deny = modules::DenyList::parse(&deny)?;
+    let deny = modules::DenyList::parse(&deny, options.get("allow").map(String::as_str))?;
     let out = PathBuf::from(required(options, "out")?);
     let cmdline = options.get("cmdline").map_or("", String::as_str);
 
@@ -136,9 +139,13 @@ fn build(options: &BTreeMap<String, String>) -> Result<()> {
     }
     deny.check(&available)?;
     let mut done = BTreeSet::new();
-    for (group, wanted) in &groups {
+    for (group, chosen) in &groups {
         let mut load = String::new();
-        for module in available.select(wanted, &deny)? {
+        for device in modules::holds(&wanted, group) {
+            // petrel-init does this before it loads anything of the group.
+            writeln!(load, "hold {device}")?;
+        }
+        for module in available.select(chosen, &deny)? {
             if done.contains(&module) {
                 continue; // an earlier group has it
             }
