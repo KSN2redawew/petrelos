@@ -2,6 +2,48 @@
 
 Newest first. Each entry says what was decided, why, and what it rests on.
 
+## 2027-01-01: Blur is drawn small, and comes and goes with the finger
+
+Checked on a PC with pictures and tests, not on the phone yet.
+
+Things that come in front push what is behind them out of focus: an app the home screen, cards the wallpaper, the controls everything. How far is worked out from the springs that move them, so it follows the finger, and can be caught and turned around. Unlocking goes out of focus and back in, because lock screen and home screen are both sharp at rest and share one wallpaper.
+
+A scene is one list with up to two veils in it: one between the home screen and the apps, one in front of all that. A veil blurs what is before it in the list:
+
+1. That is drawn at half of the screen's width, or at a quarter where the blur is strong, and shrunk only as far as needed.
+2. The two nearest levels are mixed into one soft picture at a quarter of the width. The veil, and the glass on it, read that once for each pixel.
+3. The first step of a blur is a crossfade over the sharp picture, which is drawn straight to the screen. From there on the sharp picture is not drawn.
+
+So nothing of the screen's full size is drawn besides the screen itself. The small pictures are kept while nothing behind the veil changes, for example while cards move or a slider is held. The wallpaper and the first veil are left out where an app covers them, and shadows where their own app does.
+
+Counted from the items of a frame at 1440x3168, not measured (`cargo run --release -p petrel-shell --example cost`). Shaded pixels are in screens of 4.6 million, reads are for each pixel of the screen. The number behind a movement is how far it has come.
+
+| | Passes before | Shaded | Reads | Passes now | Shaded | Reads |
+|:--|--:|--:|--:|--:|--:|--:|
+| Home screen, still | 1 | 1.26 | 1.9 | 1 | 1.26 | 1.5 |
+| App opens, 0.1 | 1 | 1.47 | 1.9 | 4 | 2.83 | 3.9 |
+| App opens, 0.4 | 1 | 2.16 | 1.9 | 5 | 2.05 | 2.7 |
+| App opens, 0.8 | 1 | 3.74 | 1.8 | 5 | 2.57 | 1.3 |
+| App open, still (settings) | 1 | 2.68 | 0.1 | 1 | 2.68 | 0.1 |
+| App to card, 0.1 | 1 | 4.22 | 8.0 | 5 | 2.78 | 1.1 |
+| App to card, 0.5 | 1 | 3.54 | 8.0 | 6 | 2.55 | 1.3 |
+| Home to cards, 0.1 | 1 | 1.71 | 8.9 | 4 | 3.06 | 3.9 |
+| Home to cards, 0.5 | 1 | 2.48 | 8.9 | 5 | 2.12 | 1.8 |
+| Cards | 1 | 3.42 | 8.0 | 6 | 2.73 | 1.5 |
+| Controls over home, 0.1 | 8 | 2.59 | 14.2 | 4 | 2.70 | 3.9 |
+| Controls over home, 0.5 | 8 | 2.83 | 16.0 | 6 | 1.41 | 2.1 |
+| Controls over home | 8 | 2.88 | 16.3 | 7 | 1.47 | 2.2 |
+| Controls over an app, 0.1 | 8 | 3.73 | 12.4 | 4 | 4.12 | 2.1 |
+| Controls over an app | 8 | 4.03 | 14.4 | 7 | 1.54 | 2.1 |
+| Power menu | 8 | 2.59 | 14.3 | 7 | 1.17 | 1.9 |
+| Unlocking, 0.1 | 1 | 1.15 | 1.6 | 4 | 2.55 | 3.7 |
+| Unlocking, 0.3 | 1 | 1.12 | 1.6 | 5 | 1.19 | 1.9 |
+| Message over home | 8 | 3.02 | 8.4 | 5 | 1.78 | 2.4 |
+
+Before, those with 8 passes also stored a second picture of the full size and read it back. The dearest moments now are the first few frames of a blur, while the sharp picture still shows through.
+
+"Blur" in the display settings switches all of it off. Then there is one pass, glass is paint, and things only get darker.
+
 ## 2027-01-01: The boot image's own ramdisk is no way out
 
 PetrelOS replaces the initramfs inside a finished kernel, so it has only the room that was there: 26.7 MB. Battery firmware and Wi-Fi drivers together need 32 MB. The image's own ramdisk has no such limit, and `petrel-image --ramdisk` can fill it.
