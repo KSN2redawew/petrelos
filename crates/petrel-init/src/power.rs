@@ -54,6 +54,11 @@ impl PowerKey {
         }
     }
 
+    /// As `held_for` last saw it.
+    pub fn is_held(&self) -> bool {
+        self.pressed.is_some()
+    }
+
     pub fn held_for(&mut self, time: Duration) -> bool {
         let Some(device) = &mut self.device else {
             return false;
@@ -91,6 +96,8 @@ fn power_key_state(event: &[u8]) -> Option<bool> {
 pub fn reap_children() {
     while let Ok(Some((process, status))) = wait(WaitOptions::NOHANG) {
         log!("process {process} ended: {status:?}");
+        let process = process.as_raw_nonzero().get().unsigned_abs();
+        crate::start::ended(process, status.exit_status() == Some(0));
     }
 }
 

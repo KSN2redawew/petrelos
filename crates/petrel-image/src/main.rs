@@ -18,10 +18,11 @@ const USAGE: &str = "\
 usage:
   petrel-image inspect --kernel Image
   petrel-image build --kernel Image --init petrel-init --modules LIST --deny LIST --out boot.img
-                     [--cmdline TEXT] [--kernel-out Image]
+                     [--cmdline TEXT] [--kernel-out Image] [--system DIR --start FILE]
 
 inspect  shows the module layer built into the kernel
-build    replaces it with PetrelOS and packs a boot image (header v4, no patch level, no signature)";
+build    replaces it with PetrelOS and packs a boot image (header v4, no patch level, no signature).
+         With --system and --start it brings programs and starts them by itself";
 
 const LAYER_MODULES: &str = "lib/modules/";
 /// Where the modules go. Not /lib/modules: the phone's own ramdisk has the stock kernel's there.
@@ -119,6 +120,20 @@ fn build(options: &BTreeMap<String, String>) -> Result<()> {
         Entry::dir("petrel"),
         Entry::dir(MODULES.trim_end_matches('/')),
     ];
+    if let Some(folder) = options.get("system") {
+        entries.push(Entry::dir("petrel/system"));
+        let mut files: Vec<_> = fs::read_dir(folder)
+            .with_context(|| format!("cannot read {folder}"))?
+            .collect::<Result<_, _>>()?;
+        files.sort_by_key(|file| file.file_name());
+        for file in files {
+            let name = file.file_name().into_string().ok().context("file name")?;
+            let data = fs::read(file.path()).with_context(|| format!("cannot read {name}"))?;
+            entries.push(Entry::file(&format!("petrel/system/{name}"), 0o755, data));
+        }
+        let steps = read(required(options, "start")?)?;
+        entries.push(Entry::file("petrel/start", 0o644, steps));
+    }
     let mut done = BTreeSet::new();
     for (group, wanted) in &groups {
         let mut load = String::new();

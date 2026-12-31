@@ -7,14 +7,15 @@
 #[cfg(feature = "dev")]
 mod dev;
 mod devices;
-#[cfg(feature = "dev")]
 mod gpu;
+mod interface;
 mod log;
 mod modules;
 mod mounts;
 mod params;
 mod power;
 mod progress;
+mod start;
 mod usb;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,7 +26,8 @@ use crate::log::log;
 use crate::params::Params;
 use crate::progress::Stage;
 
-/// Set once somebody uses the development channel: the failsafe then no longer applies.
+/// Set once somebody uses the development channel or the interface: the failsafe then no longer
+/// applies.
 static ATTENDED: AtomicBool = AtomicBool::new(false);
 
 fn main() {
@@ -43,6 +45,7 @@ fn main() {
         log!("mounts: {error}");
     }
     let params = Params::read();
+    interface::prepare();
     // Before any driver is loaded, and again after every step that can add devices.
     devices::update();
     let follower = thread::Builder::new().name("devices".into()).spawn(|| {
@@ -56,17 +59,19 @@ fn main() {
 
     let started = thread::Builder::new()
         .name("bring-up".into())
-        .spawn(bring_up);
+        .spawn(move || bring_up(params));
     if let Err(error) = started {
         log!("cannot start the bring-up thread: {error}");
     }
-    watch(&params);
+    watch(params);
 }
 
-fn bring_up() {
+fn bring_up(params: Params) {
     devices::stand_in_for_fuses();
     modules::load_all();
+    params::set_clock(params.clock);
     devices::update();
+    start::all();
     #[cfg(feature = "dev")]
     match usb::start() {
         Ok(gadget) => {
@@ -79,25 +84,42 @@ fn bring_up() {
 }
 
 /// PID 1's own loop. It must never block on anything but its short sleep.
-fn watch(params: &Params) -> ! {
+fn watch(params: Params) -> ! {
     let start = Instant::now();
     let mut key = power::PowerKey::default();
     let mut last_scan = None;
+    let mut given_up: Option<Instant> = None;
     loop {
         power::reap_children();
+        if !start::keep_running() {
+            // The screen shows nothing useful any more. A PC can still look for the reason.
+            let since = *given_up.get_or_insert_with(Instant::now);
+            if since.elapsed() > Duration::from_secs(10) && !ATTENDED.load(Ordering::Relaxed) {
+                log!("the interface does not work: restarting");
+                power::restart();
+            }
+        }
         if key.missing()
             && last_scan.is_none_or(|at: Instant| at.elapsed() > Duration::from_secs(1))
         {
             key.find();
             last_scan = Some(Instant::now());
         }
-        if key.held_for(Duration::from_millis(1200)) {
+        // The interface has a menu on the held key. PID 1 only steps in if that does not answer, or
+        // if the key is held much longer.
+        let patience = if key.is_held() && interface::is_alive() {
+            Duration::from_secs(5)
+        } else {
+            Duration::from_millis(1200)
+        };
+        if key.held_for(patience) {
             log!("power key held: restarting");
             power::restart();
         }
         if let Some(limit) = params.failsafe
             && start.elapsed() > progress::failsafe_delay(limit)
             && !ATTENDED.load(Ordering::Relaxed)
+            && !interface::is_used()
         {
             log!(
                 "failsafe: nobody connected in {} s, restarting",

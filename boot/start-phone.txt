@@ -1,0 +1,5 @@
+# What an image does by itself (petrel-init's start.rs). The order was tested on the phone.
+modules display
+modules gpu
+modules touch
+program petrel-ui driver=/run/dev/libvulkan_freedreno.so

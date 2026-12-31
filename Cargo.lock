@@ -1181,9 +1181,12 @@ dependencies = [
  "ash",
  "petrel-display",
  "petrel-gpu",
+ "petrel-haptics",
  "petrel-input",
+ "petrel-power",
  "petrel-render",
  "petrel-shell",
+ "petrel-torch",
  "rustix 1.1.7",
 ]
 

@@ -1,0 +1,241 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Starts what the image brings, so that PetrelOS needs no PC: first drivers, then programs, which
+//! are started again when they end.
+//!
+//! `/petrel/start` has one step in each line, and `#` begins a comment:
+//!
+//!   modules GROUP             load a group of drivers
+//!   program NAME ARGUMENTS    keep a program from /petrel/system running
+//!
+//! A step that fails ends it: programs may rely on every step before them.
+
+use std::fs;
+use std::io::{self, BufRead, BufReader};
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::log::log;
+use crate::{gpu, modules};
+
+const STEPS: &str = "/petrel/start";
+const SYSTEM: &str = "/petrel/system";
+/// Where programs run and drivers find their firmware. New versions from a PC go there too.
+pub const PLACE: &str = "/run/dev";
+/// A program that fails this often within `WINDOW` is not started again.
+const FAILURES: usize = 5;
+const WINDOW: Duration = Duration::from_secs(60);
+
+struct Program {
+    name: String,
+    arguments: Vec<String>,
+    process: Option<u32>,
+    /// When it may start again.
+    after: Instant,
+    failures: Vec<Instant>,
+    given_up: bool,
+}
+
+/// Only held for moments: the main thread asks for it in every round.
+static PROGRAMS: Mutex<Vec<Program>> = Mutex::new(Vec::new());
+
+fn programs() -> MutexGuard<'static, Vec<Program>> {
+    PROGRAMS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Step<'a> {
+    Modules(&'a str),
+    Program(&'a str, Vec<&'a str>),
+}
+
+fn parse(text: &str) -> io::Result<Vec<Step<'_>>> {
+    let lines = text
+        .lines()
+        .map(|line| line.split('#').next().unwrap_or(""));
+    let steps = lines.map(|line| line.split_whitespace().collect::<Vec<_>>());
+    steps
+        .filter(|words| !words.is_empty())
+        .map(|words| match words[..] {
+            ["modules", group] => Ok(Step::Modules(group)),
+            ["program", name, ref arguments @ ..] if !name.contains('/') => {
+                Ok(Step::Program(name, arguments.to_vec()))
+            }
+            _ => Err(io::Error::other(format!("{STEPS}: {}", words.join(" ")))),
+        })
+        .collect()
+}
+
+/// Does all steps. An image without any is fine.
+pub fn all() {
+    let text = match fs::read_to_string(STEPS) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+        Err(error) => return log!("{STEPS}: {error}"),
+    };
+    if let Err(error) = steps(&text) {
+        log!("start: {error}");
+    }
+}
+
+fn steps(text: &str) -> io::Result<()> {
+    let steps = parse(text)?;
+    move_files(Path::new(SYSTEM), Path::new(PLACE))?;
+    fs::write("/sys/module/firmware_class/parameters/path", PLACE)?;
+    for step in steps {
+        match step {
+            Step::Modules(group) => {
+                log!("{}", modules::load_group(group)?);
+                if group == "gpu" {
+                    log!("{}", gpu::limit()?);
+                }
+            }
+            Step::Program(name, arguments) => programs().push(Program {
+                name: name.to_owned(),
+                arguments: arguments.into_iter().map(str::to_owned).collect(),
+                process: None,
+                after: Instant::now(),
+                failures: Vec::new(),
+                given_up: false,
+            }),
+        }
+    }
+    Ok(())
+}
+
+/// Both places are in memory, so each file is only there twice for a moment.
+fn move_files(from: &Path, to: &Path) -> io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let new = to.join(entry.file_name());
+        fs::copy(entry.path(), &new)?;
+        fs::set_permissions(&new, fs::Permissions::from_mode(0o755))?;
+        fs::remove_file(entry.path())?;
+    }
+    Ok(())
+}
+
+/// Starts what does not run. False once a program is given up.
+pub fn keep_running() -> bool {
+    let mut programs = programs();
+    let now = Instant::now();
+    for program in programs.iter_mut() {
+        if program.process.is_some() || program.given_up || now < program.after {
+            continue;
+        }
+        match spawn(&program.name, &program.arguments) {
+            Ok(process) => {
+                log!("{}: started as process {process}", program.name);
+                program.process = Some(process);
+            }
+            Err(error) => {
+                log!("{}: {error}", program.name);
+                program.failed(now);
+            }
+        }
+    }
+    !programs.iter().any(|program| program.given_up)
+}
+
+/// Tells that a process ended, and whether it did so without a failure.
+pub fn ended(process: u32, fine: bool) {
+    let now = Instant::now();
+    let mut programs = programs();
+    let program = programs.iter_mut().find(|p| p.process == Some(process));
+    if let Some(program) = program {
+        program.process = None;
+        if fine {
+            // It made room for a new version.
+            program.after = now + Duration::from_millis(100);
+        } else {
+            program.failed(now);
+        }
+    }
+}
+
+impl Program {
+    fn failed(&mut self, now: Instant) {
+        self.after = now + Duration::from_secs(1);
+        self.failures.retain(|&at| now.duration_since(at) < WINDOW);
+        self.failures.push(now);
+        if self.failures.len() >= FAILURES {
+            log!("{}: failed {FAILURES} times, giving up", self.name);
+            self.given_up = true;
+        }
+    }
+}
+
+/// What the program prints goes to the kernel log.
+fn spawn(name: &str, arguments: &[String]) -> io::Result<u32> {
+    let (reader, writer) = io::pipe()?;
+    let child = Command::new(Path::new(PLACE).join(name))
+        .args(arguments)
+        .stdin(Stdio::null())
+        .stdout(writer.try_clone()?)
+        .stderr(writer)
+        .spawn()?;
+    let name = name.to_owned();
+    thread::spawn(move || {
+        for line in BufReader::new(reader).lines().map_while(Result::ok) {
+            log!("{name}: {line}");
+        }
+    });
+    Ok(child.id())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_steps() {
+        let text = "# first\nmodules display\n\nprogram ui a=1 b  # last\n";
+        let steps = [
+            Step::Modules("display"),
+            Step::Program("ui", vec!["a=1", "b"]),
+        ];
+        assert_eq!(parse(text).unwrap(), steps);
+        for wrong in ["modules", "modules a b", "program", "program ../x", "erase"] {
+            assert!(parse(wrong).is_err(), "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn gives_up_only_after_failures_in_a_row() {
+        let start = Instant::now();
+        let mut program = Program {
+            name: "test".to_owned(),
+            arguments: Vec::new(),
+            process: None,
+            after: start,
+            failures: Vec::new(),
+            given_up: false,
+        };
+        for minute in 0..10 {
+            program.failed(start + WINDOW * minute);
+        }
+        assert!(!program.given_up);
+        let later = start + WINDOW * 20;
+        for second in 0..5 {
+            assert!(!program.given_up);
+            program.failed(later + Duration::from_secs(second));
+        }
+        assert!(program.given_up);
+    }
+
+    #[test]
+    fn moves_files() {
+        let work = std::env::temp_dir().join(format!("petrel-start-{}", std::process::id()));
+        let (from, to) = (work.join("from"), work.join("to"));
+        fs::create_dir_all(&from).unwrap();
+        fs::write(from.join("a"), "text").unwrap();
+        move_files(&from, &to).unwrap();
+        assert_eq!(fs::read_to_string(to.join("a")).unwrap(), "text");
+        assert!(!from.join("a").exists());
+        fs::remove_dir_all(&work).unwrap();
+    }
+}

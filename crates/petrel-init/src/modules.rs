@@ -23,7 +23,6 @@ pub fn load_all() {
 }
 
 /// A `[group]` of the image's module list.
-#[cfg(feature = "dev")]
 pub fn load_group(name: &str) -> io::Result<String> {
     if !name.chars().all(|c| c.is_ascii_alphanumeric()) {
         return Err(io::ErrorKind::InvalidInput.into());
