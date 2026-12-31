@@ -1056,7 +1056,7 @@ fn strange_names_stay_in_their_places() {
     }
     let mut text = Text::new();
     let mut scene = Scene::default();
-    let mut p = Painter::world(&mut scene, &mut text, (1440, 3168), 1440.0 / WIDTH);
+    let mut p = Painter::new(&mut scene, &mut text, (1440, 3168), 1440.0 / WIDTH, true);
     for name in ["網".repeat(32), "W".repeat(32)] {
         let short = wifi::fit(&mut p, &name, 17.0, MEDIUM, 276.0);
         assert!(short.ends_with('…') && p.width(&short, 17.0, MEDIUM) <= 276.0);
@@ -1221,7 +1221,7 @@ fn an_empty_note_goes_away_with_its_card() {
 #[test]
 fn a_long_timer_stays_in_its_sign() {
     let (mut scene, mut text) = (Scene::default(), Text::new());
-    let mut p = Painter::world(&mut scene, &mut text, (1440, 3168), 1440.0 / WIDTH);
+    let mut p = Painter::new(&mut scene, &mut text, (1440, 3168), 1440.0 / WIDTH, true);
     let short = stage::pill_for(&mut p, "59:59");
     let long = stage::pill_for(&mut p, "11:59:59");
     assert_eq!((short.w, long.center().0), (84.0, WIDTH / 2.0));

@@ -5,7 +5,7 @@
 //! level is light up to the finger. Only what works is here.
 
 use petrel_motion::{Spring, rubber_band};
-use petrel_render::{Align, Color, Icon, Light, Look, Painter, Rect, rgb};
+use petrel_render::{Align, Color, Glass, Icon, Light, Look, Painter, Rect, rgb};
 
 use crate::system::{Link, System, WifiCommand};
 use crate::ui::{Feel, Id, Kind, Ui, id, nth};
@@ -16,7 +16,6 @@ use crate::{
 
 const LIT: Color = rgb(0xF4F8F6, 0.93);
 const DARK: Color = rgb(0x123A47, 0.62);
-const BLUR: f32 = 5.0;
 
 const GAP: f32 = 8.0;
 const TILE_W: f32 = (WIDTH - MARGIN * 2.0 - GAP * 3.0) / 4.0;
@@ -302,7 +301,7 @@ impl Controls {
     }
 
     fn level(&self, p: &mut Painter) {
-        let (base, look, ink) = (TRACK, Look::glass(DARK, RADIUS, BLUR), FOAM);
+        let (base, look, ink) = (TRACK, Look::glass(DARK, RADIUS, Glass::OfVeil), FOAM);
         let slider = &self.brightness;
         let (name, icon) = ("Brightness", icons::SUN);
         let held = slider.held.value() as f32;
@@ -366,7 +365,7 @@ impl Controls {
         let base = tile(WIFI);
         let size = 1.0 - toggle.press.value() as f32 * 0.03;
         let r = base.scaled(size, base.center());
-        p.shape(r, Look::glass(DARK, RADIUS, BLUR));
+        p.shape(r, Look::glass(DARK, RADIUS, Glass::OfVeil));
         let t = (toggle.light.value() as f32).clamp(0.0, 1.0);
         let lit = r.scaled(t, toggle.from);
         if t > 0.01 {
@@ -411,7 +410,7 @@ impl Controls {
             let base = tile(i);
             let size = 1.0 - toggle.press.value() as f32 * 0.05;
             let r = base.scaled(size, base.center());
-            p.shape(r, Look::glass(DARK, RADIUS, BLUR));
+            p.shape(r, Look::glass(DARK, RADIUS, Glass::OfVeil));
             // The light starts at the finger and fills the tile, never more than that.
             let t = (toggle.light.value() as f32).clamp(0.0, 1.0);
             let lit = r.scaled(t, toggle.from);

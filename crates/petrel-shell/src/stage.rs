@@ -3,7 +3,7 @@
 //! controls, and the gestures that lead from one to the other.
 
 use petrel_motion::{Spring, VelocityTracker, project, rubber_band};
-use petrel_render::{Align, Look, Painter, Rect, mix, rgb};
+use petrel_render::{Align, Behind, Glass, Look, Painter, Rect, Veil, mix, rgb};
 
 use crate::apps::{APPS, App, CLOCK, SETTINGS, time_left};
 use crate::controls::{self, Controls, Part};
@@ -997,7 +997,7 @@ impl Stage {
         let window = &self.windows[self.front];
         let (open, beside) = (window.open.value() as f32, window.place.value().abs());
         let cards = (window.lift.value() as f32).clamp(0.0, 1.0) * a;
-        let blur = cards * 3.6 + pad.clamp(0.0, 1.0) * (1.0 - l) * 4.4;
+        let blur = cards * 2.6 + pad.clamp(0.0, 1.0) * (1.0 - l) * 3.4;
         let tint = l * 0.10 + a * 0.26 + pad.clamp(0.0, 1.0) * 0.30 * (1.0 - l);
         // There is nothing to see of the wallpaper behind an app that fills the screen.
         let fills = |window: &Window| {
@@ -1007,12 +1007,14 @@ impl Stage {
         };
         let covered = self.windows.iter().any(fills) && shown >= 1.0;
         if !covered {
-            ui.p.behind(
-                1.10 - l * 0.08 + a * 0.05 + (1.0 - self.wake.value() as f32) * 0.10,
-                blur,
-                0.0,
-                rgb(0x04121A, tint.min(0.6)),
-            );
+            let waking = (1.0 - self.wake.value() as f32) * 0.10;
+            let zoom = 1.10 - l * 0.08 + a * 0.05 + waking;
+            ui.p.wallpaper(zoom, rgb(0x04121A, tint.min(0.6)));
+            let veil = Veil {
+                strength: blur,
+                tint: rgb(0, 0.0),
+            };
+            ui.p.veil(Behind::Apps, veil);
         }
         self.lock_screen(ui, lock, pad);
 
@@ -1133,7 +1135,7 @@ impl Stage {
         let page = ease(part(a, 0.04, 0.34));
         if radius > 0.5 {
             let dark = rgb(0x02090D, 0.45 * part(a, 0.0, 0.3));
-            ui.p.shadow(frame, radius, 24.0, dark);
+            ui.p.shadow_around(frame, radius, 24.0, dark);
         }
         let info = &APPS[i];
         let theme = ui.theme;
@@ -1222,7 +1224,11 @@ impl Stage {
         // White pages need more shade than the wallpaper does.
         let shade = lerp(0.40, 0.66, self.covered());
         let near = 1.0 - (1.0 - q) * (1.0 - q);
-        ui.p.behind(1.0 + q * 0.05, near * 5.2, 0.0, rgb(0x04161E, near * shade));
+        let veil = Veil {
+            strength: near * 4.2,
+            tint: rgb(0x04161E, near * shade),
+        };
+        ui.p.veil(Behind::Front, veil);
         if pull > 0.001 {
             let day = day(ui.system);
             self.controls.draw(ui.p, pull, &day);
@@ -1300,7 +1306,7 @@ impl Stage {
     fn ring_card(&mut self, ui: &mut Ui, y: f32, swing: f32) {
         let r = Rect::new(MARGIN - 6.0, y, WIDTH - MARGIN * 2.0 + 12.0, 132.0);
         ui.p.shadow(r, 34.0, 26.0, rgb(0x02090D, 0.45));
-        ui.p.shape(r, Look::glass(rgb(0x0C2933, 0.72), 34.0, 5.0));
+        ui.p.shape(r, Look::glass(rgb(0x0C2933, 0.72), 34.0, Glass::Own(5.0)));
         let key = id("stop");
         ui.p.icon(
             r.x + 40.0 + swing * 4.0,

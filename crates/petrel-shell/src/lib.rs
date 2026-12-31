@@ -414,25 +414,16 @@ impl Shell {
         scene.set_paper(Paper::at(self.system.hour(), land, 0.0));
         let theme = ui::Theme::new(self.dark.value() as f32, self.accent);
         let density = size.0 as f32 / WIDTH;
-        {
-            let mut p = Painter::world(scene, text, size, density);
-            self.stage
-                .world(&mut p, &mut self.memory, &mut self.system, theme);
-        }
+        let mut p = Painter::new(scene, text, size, density, true);
+        let (memory, system) = (&mut self.memory, &mut self.system);
+        self.stage.world(&mut p, memory, system, theme);
         if self.stage.has_front() {
-            let mut p = Painter::over(scene, text, size, density);
-            self.stage
-                .front(&mut p, &mut self.memory, &mut self.system, theme);
+            self.stage.front(&mut p, memory, system, theme);
         }
-        if self.system.watches_wifi && !watched {
-            self.system.next_scan = 0.0;
+        if system.watches_wifi && !watched {
+            system.next_scan = 0.0;
         }
-        if self.system.touches && !self.fingers.is_empty() {
-            let mut p = if self.stage.has_front() {
-                Painter::over(scene, text, size, density)
-            } else {
-                Painter::world(scene, text, size, density)
-            };
+        if system.touches {
             for &(x, y) in self.fingers.values() {
                 let r = Rect::new(x - 26.0, y - 26.0, 52.0, 52.0);
                 p.shape(r, Look::paint(rgb(0xFF7A4D, 0.35), 26.0));
@@ -440,11 +431,6 @@ impl Shell {
         }
         let dark = 1.0 - (self.stage.wake.value() as f32).clamp(0.0, 1.0);
         if dark > 0.001 {
-            let mut p = if self.stage.has_front() {
-                Painter::over(scene, text, size, density)
-            } else {
-                Painter::world(scene, text, size, density)
-            };
             let all = Rect::new(0.0, 0.0, WIDTH, HEIGHT);
             p.shape(all, Look::paint(rgb(0x000000, dark), 0.0));
         }

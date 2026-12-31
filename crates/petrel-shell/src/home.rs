@@ -2,7 +2,7 @@
 //! The home screen. Icons can be held and moved, and the others make room.
 
 use petrel_motion::Spring;
-use petrel_render::{Align, Look, Rect, rgb};
+use petrel_render::{Align, Glass, Look, Rect, rgb};
 
 use crate::apps::APPS;
 use crate::ui::{Feel, Id, Kind, Ui, id, nth};
@@ -96,7 +96,10 @@ impl Home {
         }
         let rise = (1.0 - ease(part(arrived, 0.2, 1.0))) * 90.0;
         let dock = Rect::new(DOCK.x, DOCK.y + rise, DOCK.w, DOCK.h);
-        ui.p.shape(dock, Look::glass(rgb(0x062029, 0.36), 38.0, 4.5));
+        ui.p.shape(
+            dock,
+            Look::glass(rgb(0x062029, 0.36), 38.0, Glass::Own(5.0)),
+        );
         let mut opened = None;
         let last = self.held.map(|held| held.0);
         let order = (0..APPS.len()).filter(|&i| Some(i) != last).chain(last);

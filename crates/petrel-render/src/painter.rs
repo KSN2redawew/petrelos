@@ -2,8 +2,8 @@
 //! Adds things to a scene, in points. Everything can be moved, scaled and faded as a group.
 
 use crate::scene::{
-    Color, FUSED, GLYPH, Item, KINDS, LINE, Light, Look, MEMBER, PICTURE, Rect, SHADOW, SHAPE,
-    Scene,
+    Behind, Color, FUSED, GLYPH, Glass, Hung, Item, KINDS, LINE, Light, Look, MEMBER, OF_VEIL,
+    PICTURE, Rect, SHADOW, SHAPE, Scene, VEIL, Veil,
 };
 use crate::text::{Face, Icon, Slot, Text};
 
@@ -35,31 +35,31 @@ pub struct Drop {
 
 pub struct Painter<'a> {
     text: &'a mut Text,
-    items: &'a mut Vec<Item>,
+    scene: &'a mut Scene,
     /// Pixels per point.
     density: f32,
     size: (f32, f32),
     place: Place,
+    /// Whether anything is blurred. Without it there is only tint.
+    blur: bool,
 }
 
 impl<'a> Painter<'a> {
-    /// Draws the lower layer.
-    pub fn world(scene: &'a mut Scene, text: &'a mut Text, size: (u32, u32), density: f32) -> Self {
-        Self::new(&mut scene.world, text, size, density)
-    }
-
-    /// Draws the layer above, which can blur the lower one.
-    pub fn over(scene: &'a mut Scene, text: &'a mut Text, size: (u32, u32), density: f32) -> Self {
-        Self::new(&mut scene.over, text, size, density)
-    }
-
-    fn new(items: &'a mut Vec<Item>, text: &'a mut Text, (w, h): (u32, u32), density: f32) -> Self {
+    /// Adds to a scene, in front of what is there.
+    pub fn new(
+        scene: &'a mut Scene,
+        text: &'a mut Text,
+        (w, h): (u32, u32),
+        density: f32,
+        blur: bool,
+    ) -> Self {
         let size = (w as f32, h as f32);
         Self {
             text,
-            items,
+            scene,
             density,
             size,
+            blur,
             place: Place {
                 scale: density,
                 x: 0.0,
@@ -126,7 +126,7 @@ impl<'a> Painter<'a> {
             let r = self.pixels(rect);
             let look = [radius * self.place.scale, MEMBER, -1.0];
             self.push(r, [0.0; 4], look, [0.0; 4]);
-            self.place.mask = self.items.len();
+            self.place.mask = self.scene.items.len();
         }
         before
     }
@@ -188,7 +188,7 @@ impl<'a> Painter<'a> {
     }
 
     fn push(&mut self, rect: [f32; 4], fill: Color, look: [f32; 3], more: [f32; 4]) -> &mut Item {
-        self.items.push(Item {
+        self.scene.items.push(Item {
             rect,
             clip: self.place.clip,
             fill,
@@ -201,17 +201,90 @@ impl<'a> Painter<'a> {
             ],
             more,
         });
-        self.items.last_mut().expect("just added")
+        self.scene.items.last_mut().expect("just added")
     }
 
-    /// Fills the screen with what is behind this layer: the wallpaper, or the layer below.
-    /// `aside` moves it sideways, in widths of the screen.
-    pub fn behind(&mut self, zoom: f32, blur: f32, aside: f32, tint: Color) {
+    /// The wallpaper, over the whole screen.
+    pub fn wallpaper(&mut self, zoom: f32, tint: Color) {
+        self.scene.ground = Some(self.scene.items.len());
         let all = [0.0, 0.0, self.size.0, self.size.1];
-        self.push(all, tint, [0.0, PICTURE, -1.0], [zoom, blur, aside, 0.0]);
+        self.push(all, tint, [0.0, PICTURE, -1.0], [zoom, 0.0, 0.0, 0.0]);
     }
 
-    /// Shows a part of what is behind this layer in a small frame, as if the screen had its size.
+    /// Tells that something without holes covers this place, in front of the wallpaper and the first
+    /// veil. They are not drawn there then, which saves up to a whole screen.
+    pub fn cover(&mut self, rect: Rect) {
+        let r = self.pixels(rect);
+        // Every pixel of the smaller pictures is within it or outside.
+        let step = 4.0;
+        let low = |v: f32, most: f32| (v.clamp(0.0, most) / step).ceil() * step;
+        let high = |v: f32, most: f32| {
+            let v = v.clamp(0.0, most);
+            if v == most {
+                most
+            } else {
+                (v / step).floor() * step
+            }
+        };
+        let hole = [
+            low(r[0], self.size.0),
+            low(r[1], self.size.1),
+            high(r[0] + r[2], self.size.0),
+            high(r[1] + r[3], self.size.1),
+        ];
+        self.scene.hole = (hole[2] > hole[0] && hole[3] > hole[1]).then_some(hole);
+    }
+
+    /// Hangs a veil in front of everything so far. What is drawn from here on is in front of it.
+    pub fn veil(&mut self, behind: Behind, veil: Veil) {
+        let strength = if self.blur { veil.strength } else { 0.0 };
+        let strength = if strength > 0.002 { strength } else { 0.0 };
+        let seen = strength > 0.0 || veil.tint[3] > 0.0;
+        self.scene.veils[behind as usize] = Some(Hung {
+            at: self.scene.items.len(),
+            seen,
+            strength,
+            shared: false,
+            own: None,
+        });
+        if seen {
+            let all = [0.0, 0.0, self.size.0, self.size.1];
+            let more = [strength.min(1.0), strength, 0.0, 0.0];
+            self.push(all, veil.tint, [0.0, VEIL, -1.0], more);
+        }
+    }
+
+    /// The blur level for the shader, after noting what has to be there for it.
+    fn glass(&mut self, glass: Glass) -> f32 {
+        let [apps, front] = &mut self.scene.veils;
+        match (glass, front.as_mut().or(apps.as_mut())) {
+            (Glass::None, _) => -1.0,
+            (Glass::Own(level), _) => {
+                // Behind the front veil, glass shows the wallpaper, which has all levels anyway.
+                if let Some(veil) = front {
+                    let (low, high) = veil.own.unwrap_or((level, level));
+                    veil.own = Some((low.min(level), high.max(level)));
+                }
+                level
+            }
+            (Glass::OfVeil, Some(veil)) => {
+                veil.shared = true;
+                OF_VEIL
+            }
+            (Glass::OfVeil, None) => -1.0,
+        }
+    }
+
+    /// Without blur, glass is paint that lets only a little through.
+    fn tinted(&self, tint: Color, glass: Glass) -> (Color, Glass) {
+        if self.blur || glass == Glass::None {
+            return (tint, glass);
+        }
+        let [r, g, b, a] = tint;
+        ([r, g, b, 1.0 - (1.0 - a) * 0.25], Glass::None)
+    }
+
+    /// Shows the wallpaper in a small frame, as if the screen had its size.
     pub fn picture(&mut self, rect: Rect, radius: f32, tint: Color) {
         let r = self.pixels(rect);
         let look = [radius * self.place.scale, PICTURE, -1.0];
@@ -235,9 +308,9 @@ impl<'a> Painter<'a> {
         if self.hidden(r, 2.0) {
             return;
         }
-        let blur = look.glass.unwrap_or(-1.0);
-        self.push(r, look.fill, [look.radius * s, SHAPE, blur], more)
-            .lit = lit;
+        let (fill, glass) = self.tinted(look.fill, look.glass);
+        let blur = self.glass(glass);
+        self.push(r, fill, [look.radius * s, SHAPE, blur], more).lit = lit;
     }
 
     /// Draws a line with round ends.
@@ -259,6 +332,23 @@ impl<'a> Painter<'a> {
         self.push(rect, color, [half, LINE, -1.0], [a.0, a.1, b.0, b.1]);
     }
 
+    /// The shadow of something that hides all of it but the edge. Only the edge is drawn.
+    pub fn shadow_around(&mut self, rect: Rect, radius: f32, soft: f32, color: Color) {
+        let far = soft * 2.0;
+        // This much inside, even the corners are hidden.
+        let deep = (radius * 0.4 + 2.0).min(rect.w / 2.0).min(rect.h / 2.0);
+        let (out, inner) = (rect.grow(far), rect.grow(-deep));
+        let (right, below) = (inner.x + inner.w, inner.y + inner.h);
+        for part in [
+            Rect::new(out.x, out.y, out.w, inner.y - out.y),
+            Rect::new(out.x, below, out.w, out.y + out.h - below),
+            Rect::new(out.x, inner.y, inner.x - out.x, inner.h),
+            Rect::new(right, inner.y, out.x + out.w - right, inner.h),
+        ] {
+            self.clipped(part, |p| p.shadow(rect, radius, soft, color));
+        }
+    }
+
     pub fn shadow(&mut self, rect: Rect, radius: f32, soft: f32, color: Color) {
         let s = self.place.scale;
         let r = self.pixels(rect);
@@ -274,9 +364,9 @@ impl<'a> Painter<'a> {
     }
 
     /// Draws shapes as one, flowing together where they are within about `reach` of each other.
-    pub fn fused(&mut self, drops: &[Drop], reach: f32, tint: Color, glass: Option<f32>) {
+    pub fn fused(&mut self, drops: &[Drop], reach: f32, tint: Color, glass: Glass) {
         let s = self.place.scale;
-        let first = self.items.len();
+        let first = self.scene.items.len();
         let mut bounds = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
         for drop in drops {
             let r = self.pixels(drop.rect);
@@ -291,7 +381,7 @@ impl<'a> Painter<'a> {
             ];
             self.push(r, [0.0; 4], [drop.radius * s, MEMBER, -1.0], [0.0; 4]);
         }
-        let count = self.items.len() - first;
+        let count = self.scene.items.len() - first;
         if count == 0 {
             return;
         }
@@ -302,10 +392,12 @@ impl<'a> Painter<'a> {
             bounds[2] - bounds[0] + swell * 2.0,
             bounds[3] - bounds[1] + swell * 2.0,
         ];
+        let (tint, glass) = self.tinted(tint, glass);
+        let blur = self.glass(glass);
         self.push(
             rect,
             tint,
-            [0.0, FUSED, glass.unwrap_or(-1.0)],
+            [0.0, FUSED, blur],
             [first as f32, count as f32, reach * s, 0.0],
         );
     }
