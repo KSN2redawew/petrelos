@@ -2,6 +2,16 @@
 
 Newest first. Each entry says what was decided, why, and what it rests on.
 
+## 2027-01-01: Wi-Fi without wpa_supplicant
+
+Tested in a virtual machine with simulated radios (`tools/wifi-test.sh`), not on the phone.
+
+Qualcomm's driver authenticates and associates by itself. What is left for WPA2 with a password is the 4-way handshake, a few hundred lines, so `petrel-wifi` does it and DHCP too. The cryptographic primitives come from RustCrypto. WPA3 alone, enterprise networks, WEP and the first WPA are shown as not supported. Networks that offer both WPA2 and WPA3 are joined with WPA2.
+
+A key that is installed is never installed again (KRACK). With a password, an open network of the same name is never joined. The driver is given one access point and does not choose another by itself, because a change needs a new handshake; if the signal is lost, the network is looked for again.
+
+The kernel disconnects when the program dies, and the address runs out with its lease. Passwords and keys are only in memory.
+
 ## 2026-12-31: The interface rehearses before it is seen
 
 Measured on a PC, not on the phone yet.
