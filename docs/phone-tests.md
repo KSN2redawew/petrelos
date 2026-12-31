@@ -2,6 +2,16 @@
 
 What was tried on a phone, and what it showed. Newest first.
 
+## 9. The Wi-Fi chip, 2027-01-01
+
+An image with the Wi-Fi drivers and without the battery. The firmware came over the cable.
+
+- 17 modules loaded without an error. The chip answered on PCIe, took its firmware and introduced itself.
+- **`qrtr-mhi` was missing from the list.** The chip's firmware talks to its driver through it. Loaded by hand, the two connected at once.
+- **The firmware never became ready.** In Android its calibration takes about 8 seconds. Here nothing came for over a minute, on both attempts, so there was no network device. Android differs in at least three ways: it offers the chip `tmel_peach_20.elf` (which the chip refuses there), it sends the trace settings `qdss_trace_config_v2.cfg`, and it runs `cnss-daemon`. Which one matters is open.
+- **The phone restarted by itself after about four minutes.** No log survived. The likely cause: `cnss2` panics when the firmware is late, unless `/sys/kernel/cnss/recovery` is 1, which it is in Android. The time fits.
+- Boot partitions and slot were unchanged.
+
 ## 5. The GPU, and the first interface, 2026-12-31
 
 An image with the `[gpu]` group and `petrel.failsafe=180`. Turnip and the firmware came from the PC into the phone's memory.

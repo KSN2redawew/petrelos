@@ -4,5 +4,7 @@
 # A processor that moves packets between the modem, USB and Wi-Fi. Its driver only comes along because
 # the Wi-Fi driver is linked against it.
 @hold 3e00000.qcom,ipa
+# The chip's firmware talks to its driver over this. Without it the chip starts and is never heard.
+qrtr-mhi
 cnss2
 qca_cld3_peach_v2
