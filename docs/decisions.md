@@ -2,6 +2,45 @@
 
 Newest first. Each entry says what was decided, why, and what it rests on.
 
+## 2026-12-31: Vibration, with a charger module that stays idle
+
+Not tested on the phone.
+
+The motor hangs on the PMIH010x power chip, and `qcom-hv-haptics` drives it through the kernel's force feedback interface. The waveforms are in the device tree, so no firmware is needed. `petrel-haptics` asks for three of them, for a tap, a click and a heavy click, at 38%, 50% and 75% of full strength, and can buzz for up to a second.
+
+- The driver only stops when an effect is erased, not when it is told to play it 0 times. So every effect is erased after its time, and the kernel erases all of them when the program ends.
+- The driver may sleep, so a thread talks to it and no caller waits.
+
+The module needs two functions of OnePlus's charger module `oplus_chg_v2`. That one works with firmware on the audio processor, which PetrelOS does not start, and it can write to the power chips and switch the phone off. `@idle` in the module list lets it load without ever getting a device: PID 1 sets `drivers_autoprobe` of the platform and I2C buses to 0 meanwhile, then looks whether one of its drivers has a device after all, and stops loading the group if so.
+
+Verified in QEMU with the phone's kernel: all modules load. A device made for one of the charger's drivers was left alone, and was taken when the pause was left out, which PID 1 noticed. The requests of `buzz` were checked with a virtual motor (uinput); uinput cannot carry waveforms.
+
+## 2026-12-31: A battery voltage is shown as a voltage
+
+Not tested on the phone.
+
+The battery's level is counted by firmware on the audio processor (ADSP). Without it there are only measurements:
+
+| Source | Gives | Needs |
+|:--|:--|:--|
+| Low-voltage guard, thermal zone `vbat` | Millivolts, perhaps of the phone's supply and not of the battery itself | Nothing, it is loaded at start |
+| Converter in the power chips | Battery voltage, input current, charging current | `[power]`, one driver and its helper |
+| `ibat` thermal zones | 0, in Android too | |
+
+`petrel-power` gives these as they are. The voltage depends on load, temperature and charging, so no level is derived from it. If a gauge ever appears in `/sys/class/power_supply`, its level and state are used.
+
+Starting the ADSP would give the real level. It needs its firmware from the phone, `qcom_smp2p`, a service that tells the processor's parts about each other, and the charger with its devices. The firmware is checked and started by the secure world, through the kernel's PAS calls (initialise the image, set up memory, authenticate and reset; twice, for the firmware and for its device tree). The driver stops the whole kernel if that fails. So it is not done without a separate decision.
+
+`qcom_smp2p` must stay out of images until then: the drivers for the ADSP, the modem and two more processors are loaded and set to start by themselves, and only wait for it.
+
+## 2026-12-31: Volume keys
+
+Not tested on the phone. On this phone volume up is `pmic_resin` and volume down is `gpio-keys`. `petrel-input` finds keys by what they can send, not by these names, and reports presses, releases and their times. Verified in QEMU with virtual keys.
+
+## 2026-12-31: The torch needs no camera software
+
+Not tested on the phone. `leds-qti-flash` is a plain LED driver. It needs one function of the idle charger module, so its group loads after `[haptics]`. The driver has no time limit for the torch and leaves it on at a restart. `petrel-torch` uses two of the four lights at 40 mA each, of 500 that the driver allows, and switches them off when dropped. The brighter flash is not used.
+
 ## 2026-12-31: Only what works is shown
 
 The first shell had placeholders: chats, a song, Wi-Fi. The maintainer tried it on the phone and did not want any of that. So nothing is shown that is not real. There is no battery level yet, because the phone's charging firmware is not running in PetrelOS.
