@@ -1,0 +1,17 @@
+# Added to modules-phone.txt for an image with Bluetooth. The chip is a second half of the Wi-Fi chip,
+# but it has a serial port and a program of its own, and does not need the Wi-Fi drivers.
+# petrel-bluetooth gives it the program. Loading this group only makes devices: no part of the chip has
+# power before /dev/btpower is told so.
+[bluetooth]
+# The serial port /dev/ttyHS0.
+msm_geni_serial
+# Switches the chip on and off. At its start it only looks up its pins, regulators and three cells of
+# the power chips' memory. It writes to those cells, and can stop the whole system, only when a program
+# asks it to over /dev/btpower. petrel-bluetooth asks for nothing but on and off. No other program may
+# open it, and rfkill's "unblock all" must not be used: it would switch the chip on behind our back.
+btpower
+# The kernel's side: the protocols, controllers on a serial port, and input devices.
+bluetooth
+hci_uart
+hidp
+# Not here: oplus_btuart_ux, which patches the kernel for a higher priority of the serial port's work.
