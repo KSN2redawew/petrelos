@@ -33,6 +33,7 @@ cargo build --release -p petrel-init --target aarch64-unknown-linux-musl --featu
 - `crates/petrel-display`: the screen, through KMS. Shows memory drawn by the CPU, or the GPU's pictures.
 - `crates/petrel-gpu`: opens Vulkan, and shares pictures and fences with the display.
 - `crates/petrel-ui`: the shell on the phone's screen, with touch. `play` moves it by itself and measures.
+- `crates/petrel-haptics`: short vibrations. Its test needs `/dev/uinput`: `cargo test -p petrel-haptics -- --ignored`.
 - `crates/petrel-gpu-demo`: test program for the GPU. `tools/package-gpu.sh` packs it for the phone.
 - `boot/`: which kernel modules an image has, and which it must never have.
 
