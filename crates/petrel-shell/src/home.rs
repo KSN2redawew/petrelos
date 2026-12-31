@@ -67,11 +67,13 @@ impl Home {
     }
 
     /// Draws everything. `arrived` is how far the home screen has come in from the lock screen, `front`
-    /// the app that opens or closes and how open it is. Returns an app that was tapped.
+    /// the app that opens or closes and how open it is, and `written` how much is seen of the large
+    /// writing. Returns an app that was tapped.
     pub fn show(
         &mut self,
         ui: &mut Ui,
         arrived: f32,
+        written: f32,
         front: Option<(usize, f32)>,
         away: impl Fn(usize) -> bool,
     ) -> Option<usize> {
@@ -82,7 +84,8 @@ impl Home {
         if let Some(wall) = ui.system.wall {
             let come = (1.0 - ease(part(arrived, 0.0, 0.8))) * 40.0;
             let weekday = time::weekday(wall);
-            ui.p.text(28.0, 132.0 + come, weekday, 44.0, HEAVY, FOAM, Align::Left);
+            let color = faded(FOAM, written);
+            ui.p.text(28.0, 132.0 + come, weekday, 44.0, HEAVY, color, Align::Left);
             let day = time::day(wall);
             ui.p.text(
                 29.0,
@@ -90,7 +93,7 @@ impl Home {
                 &day,
                 20.0,
                 MEDIUM,
-                FOAM,
+                color,
                 Align::Left,
             );
         }

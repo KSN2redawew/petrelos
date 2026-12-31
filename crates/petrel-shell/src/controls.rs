@@ -283,7 +283,7 @@ impl Controls {
         let q = pull.clamp(0.0, 1.0);
         let more = (pull - 1.0).max(0.0);
         let row = |p: &mut Painter, i: f32, draw: &mut dyn FnMut(&mut Painter)| {
-            let come = ease(part(q, 0.10 + i * 0.07, 0.86 + i * 0.045));
+            let come = ease(part(q, 0.18 + i * 0.06, 0.86 + i * 0.045));
             let drop = (come - 1.0) * (190.0 + i * 46.0) + more * (110.0 + i * 60.0);
             let size = lerp(0.90, 1.0, come);
             p.group((0.0, drop), size, (WIDTH / 2.0, HEIGHT), come, draw);

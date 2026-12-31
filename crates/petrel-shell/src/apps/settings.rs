@@ -245,7 +245,12 @@ impl Settings {
             ui.system.timeout = TIMES[i].1;
         }
         ui.space(14.0);
-        ui.card_of(72.0);
+        ui.card_of(72.0 * 2.0);
+        let on = ui.system.blur;
+        let detail = "What is behind goes out of focus";
+        if ui.switch(id("blur"), "Blur", detail, on) {
+            ui.system.blur = !on;
+        }
         let on = ui.system.stay_on;
         if ui.switch(
             id("stay"),
@@ -256,7 +261,7 @@ impl Settings {
             ui.system.stay_on = !on;
         }
         ui.space(6.0);
-        ui.note("120 Hz makes movement smoother, 60 Hz needs less power.");
+        ui.note("120 Hz makes movement smoother. 60 Hz and no blur need less power.");
     }
 
     fn look(&mut self, ui: &mut Ui) {

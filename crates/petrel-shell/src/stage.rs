@@ -30,6 +30,18 @@ const HOLD: f64 = 0.38;
 /// From one open app to the one beside it.
 const STEP: f32 = WIDTH + 20.0;
 
+/// How far out of focus things are, as the strength of a veil: behind an app, behind the cards, on the
+/// way from the lock screen, behind the keypad, and behind the controls.
+const BEHIND_APP: f32 = 2.8;
+const BEHIND_CARDS: f32 = 3.8;
+const UNLOCKING: f32 = 2.6;
+const BEHIND_PAD: f32 = 3.4;
+const BEHIND_FRONT: f32 = 4.2;
+/// How far a finger rises from the bottom edge of the home screen until the cards come.
+const RISE: f32 = 34.0;
+/// What lies over things that are behind something.
+const SHADE: u32 = 0x04121A;
+
 /// An app on the screen.
 struct Window {
     /// 0 the icon, 1 the open app.
@@ -124,6 +136,8 @@ pub(crate) struct Stage {
     /// 1 while it asks for the passcode.
     pad: Spring,
     typed: String,
+    /// How close a finger from the bottom edge of the home screen is to bringing the cards.
+    rise: Spring,
     /// 0 away, 1 the controls are down.
     pull: Spring,
     pub controls: Controls,
@@ -146,6 +160,11 @@ fn settle(spring: &mut Spring, velocity: f64) {
     let goes = spring.value() + project(velocity, FLICK) * 1.6;
     spring.release(velocity);
     spring.set_target(if goes > 0.5 { 1.0 } else { 0.0 });
+}
+
+/// From 0 to 1, and most of it at the beginning.
+fn soon(t: f32) -> f32 {
+    1.0 - (1.0 - t) * (1.0 - t)
 }
 
 /// Follows a finger, and more slowly past the ends.
@@ -200,6 +219,7 @@ impl Stage {
             lock: Spring::new(0.0, 0.42, 1.0),
             pad: Spring::new(0.0, 0.36, 0.95),
             typed: String::new(),
+            rise: Spring::new(0.0, 0.36, 1.0),
             pull: Spring::new(0.0, 0.36, 0.88),
             controls: Controls::new(),
             keyboard: Keyboard::new(),
@@ -274,9 +294,13 @@ impl Stage {
     fn cancel(&mut self, memory: &mut Memory) {
         memory.let_go(memory.now);
         if self.touch.take().is_some() {
-            for spring in [&mut self.lock, &mut self.pad, &mut self.pull] {
-                spring.release(0.0);
-            }
+            let own = [
+                &mut self.lock,
+                &mut self.pad,
+                &mut self.pull,
+                &mut self.rise,
+            ];
+            own.into_iter().for_each(|spring| spring.release(0.0));
             self.release(0.0, 0.0, 0.0);
             self.controls.let_go();
             // The app may have been caught while it opened, and others have come in beside it.
@@ -297,6 +321,7 @@ impl Stage {
         self.controls.let_go();
         self.lock.jump(0.0);
         self.pad.jump(0.0);
+        self.rise.jump(0.0);
         self.pull.jump(0.0);
         self.menu.jump(0.0);
         self.typed.clear();
@@ -454,6 +479,7 @@ impl Stage {
         let own = [
             &mut self.lock,
             &mut self.pad,
+            &mut self.rise,
             &mut self.pull,
             &mut self.alert,
             &mut self.pill,
@@ -665,10 +691,15 @@ impl Stage {
                 };
                 self.pull.hold(self.pull.value());
             }
-            Grip::Rise if my < -34.0 && !self.row.is_empty() => {
-                self.touch = None;
-                self.show_cards();
-                memory.feels.push(Feel::Tick);
+            Grip::Rise if !self.row.is_empty() => {
+                let near = part(-my as f32, 0.0, RISE);
+                self.rise.hold(f64::from(near));
+                if near == 1.0 {
+                    self.rise.release(0.0);
+                    self.touch = None;
+                    self.show_cards();
+                    memory.feels.push(Feel::Tick);
+                }
             }
             _ => {}
         }
@@ -855,7 +886,8 @@ impl Stage {
                     }
                 }
             }
-            Grip::Home | Grip::Rise => {}
+            Grip::Rise => self.rise.release(0.0),
+            Grip::Home => {}
         }
     }
 
@@ -988,6 +1020,7 @@ impl Stage {
 
     pub fn world(&mut self, p: &mut Painter, memory: &mut Memory, system: &mut System, t: Theme) {
         let ui = &mut Ui::new(p, memory, system, t, id("stage"), false);
+        let blur = ui.system.blur;
         let lock = self.lock.value() as f32;
         let pad = self.pad.value() as f32;
         let pull = (self.pull.value() as f32).clamp(0.0, 1.0);
@@ -997,8 +1030,7 @@ impl Stage {
         let window = &self.windows[self.front];
         let (open, beside) = (window.open.value() as f32, window.place.value().abs());
         let cards = (window.lift.value() as f32).clamp(0.0, 1.0) * a;
-        let blur = cards * 2.6 + pad.clamp(0.0, 1.0) * (1.0 - l) * 3.4;
-        let tint = l * 0.10 + a * 0.26 + pad.clamp(0.0, 1.0) * 0.30 * (1.0 - l);
+        let near = self.rise.value() as f32;
         // There is nothing to see of the wallpaper behind an app that fills the screen.
         let fills = |window: &Window| {
             let away =
@@ -1006,24 +1038,32 @@ impl Stage {
             window.open.value() >= 1.0 && away == 0.0
         };
         let covered = self.windows.iter().any(fills) && shown >= 1.0;
+        let asks = pad.clamp(0.0, 1.0) * (1.0 - l);
+        let dim = soon(a) * 0.20 + cards * 0.10 + asks * 0.30 + near * 0.05;
         if !covered {
+            // Whatever comes in front pushes it a little farther away.
+            let zoom = 1.13 - l * 0.05 - soon(a) * 0.05 - pull * 0.02;
             let waking = (1.0 - self.wake.value() as f32) * 0.10;
-            let zoom = 1.10 - l * 0.08 + a * 0.05 + waking;
-            ui.p.wallpaper(zoom, rgb(0x04121A, tint.min(0.6)));
-            let veil = Veil {
-                strength: blur,
-                tint: rgb(0, 0.0),
-            };
-            ui.p.veil(Behind::Apps, veil);
+            // Without blur, home makes way, and it is enough if the wallpaper gets darker.
+            let dim = if blur { 0.0 } else { dim * 1.5 };
+            let tint = rgb(SHADE, (l * 0.10 + dim).min(0.6));
+            ui.p.wallpaper(zoom + waking, tint);
         }
-        self.lock_screen(ui, lock, pad);
 
-        // Home follows from below, and moves back when something is in front of it.
-        let back = (1.0 - a * 0.06) * (1.0 - pull * 0.04);
+        // Home follows from below, and moves back when something is in front of it. Not farther than
+        // this, because fast fingers aim at where the icons will be.
+        let back = (1.0 - a * 0.07 - cards * 0.02 - near * 0.02) * (1.0 - pull * 0.05);
         let center = (WIDTH / 2.0, HEIGHT / 2.0);
         let rise = (lock - 1.0).max(0.0) * -120.0;
-        // It clears away for the controls, so that the two never mix.
-        let opacity = shown * (1.0 - part(a, 0.55, 1.0)) * (1.0 - part(pull, 0.0, 0.42));
+        // Out of focus, some of its colour stays behind the controls. In focus, it has to make way.
+        let clear = if blur {
+            (1.0 - part(cards, 0.2, 0.9)) * (1.0 - part(pull, 0.05, 0.5) * 0.75)
+        } else {
+            (1.0 - part(a, 0.55, 1.0)) * (1.0 - part(pull, 0.0, 0.42))
+        };
+        // Large writing would only be a smear behind what is written there.
+        let written = 1.0 - part(pull, 0.05, 0.6);
+        let opacity = if covered { 0.0 } else { shown * clear };
         // Icons can be touched as soon as an app begins to close, before they are seen.
         let least = if self.opened() { 0.0 } else { 0.0025 };
         ui.deaf =
@@ -1033,8 +1073,30 @@ impl Stage {
             let front = (open != 0.0 && beside < 0.5).then_some((self.front, open));
             let windows = &self.windows;
             let away = |i: usize| windows[i].open.value().abs() > 0.002;
-            tapped = self.home.show(ui, part(lock, 0.30, 1.0), front, away);
+            tapped = self
+                .home
+                .show(ui, part(lock, 0.30, 1.0), written, front, away);
         });
+        ui.deaf = false;
+
+        if !covered && blur {
+            // The look moves from the lock screen to what is behind it, and focuses there.
+            let focuses = part(l, 0.0, 0.3) * (1.0 - ease(part(l, 0.3, 1.0)));
+            // The strongest counts, and there is no edge where another one takes over.
+            let strength = [
+                lerp(BEHIND_APP, BEHIND_CARDS, cards) * soon(a),
+                BEHIND_PAD * asks,
+                UNLOCKING * focuses,
+                1.2 * near,
+            ];
+            let strength = strength.iter().map(|s| s * s).sum::<f32>().sqrt();
+            let tint = rgb(SHADE, dim);
+            ui.p.veil(Behind::Apps, Veil { strength, tint });
+        }
+        if !covered && shown >= 1.0 {
+            self.cover(ui.p, rise, (back, center));
+        }
+        self.lock_screen(ui, lock, pad);
         ui.group((0.0, rise), 1.0, center, shown, |ui| {
             // The front one last. Apps that close are in front of cards.
             let others = (0..APPS.len()).filter(|&i| i != self.front);
@@ -1051,6 +1113,34 @@ impl Stage {
         }
         if !self.has_front() {
             self.status(ui);
+        }
+    }
+
+    /// Leaves out what is behind the largest app.
+    fn cover(&self, p: &mut Painter, rise: f32, back: (f32, (f32, f32))) {
+        let mut largest = (0.0, Rect::default());
+        for i in 0..APPS.len() {
+            if self.windows[i].open.value() <= 0.002 {
+                continue;
+            }
+            let (frame, radius) = self.shape(i, back);
+            // Within this, its round corners cut nothing off.
+            let inner = frame.grow(if radius > 0.5 {
+                -radius * 0.4 - 2.0
+            } else {
+                0.0
+            });
+            let seen = |from: f32, size: f32, most: f32| (from + size).min(most) - from.max(0.0);
+            let (w, h) = (
+                seen(inner.x, inner.w, WIDTH),
+                seen(inner.y + rise, inner.h, HEIGHT),
+            );
+            if w > 0.0 && h > 0.0 && w * h > largest.0 {
+                largest = (w * h, Rect::new(inner.x, inner.y + rise, inner.w, inner.h));
+            }
+        }
+        if largest.0 > 0.0 {
+            p.cover(largest.1);
         }
     }
 
@@ -1223,9 +1313,10 @@ impl Stage {
         let q = pull.clamp(0.0, 1.0).max(menu);
         // White pages need more shade than the wallpaper does.
         let shade = lerp(0.40, 0.66, self.covered());
-        let near = 1.0 - (1.0 - q) * (1.0 - q);
+        let shade = if ui.system.blur { shade } else { shade + 0.2 };
+        let near = soon(q);
         let veil = Veil {
-            strength: near * 4.2,
+            strength: near * BEHIND_FRONT,
             tint: rgb(0x04161E, near * shade),
         };
         ui.p.veil(Behind::Front, veil);
@@ -1431,6 +1522,11 @@ impl Stage {
     // For pictures
 
     pub fn pose(&mut self, name: &str, memory: &mut Memory, system: &mut System) -> bool {
+        // How far a movement has come, if the name says so.
+        let (name, far) = match name.split_once('@') {
+            Some((name, far)) => (name, far.parse().ok()),
+            None => (name, None),
+        };
         let app = match name {
             "clock" | "stopwatch" | "timer" => Some(0),
             "notes" | "writing" => Some(1),
@@ -1438,7 +1534,7 @@ impl Stage {
             "settings" | "display" | "look" | "wallpaper" | "movement" | "locking" | "passcode"
             | "time" | "wifi" | "wifi-password" | "developer" | "about" | "power" => Some(3),
             "calendar" => Some(4),
-            "calculator" | "opening" => Some(5),
+            "calculator" | "opening" | "lifting" | "covering" => Some(5),
             "monitor" => Some(6),
             "glide" | "flying" => Some(7),
             "test" | "touch" => Some(8),
@@ -1450,11 +1546,15 @@ impl Stage {
             "lock" => lock = 0.0,
             "asking" => {
                 lock = 0.0;
-                self.pad.jump(1.0);
+                self.pad.jump(far.unwrap_or(1.0));
                 self.typed = "12".to_owned();
             }
-            "unlocking" => lock = 0.55,
-            "home" | "alert" | "beside" | "recents" => {}
+            "unlocking" => lock = far.unwrap_or(0.55),
+            "home" | "alert" | "beside" | "recents" | "rising" => {}
+            "menu" => {
+                self.show_menu(memory);
+                self.menu.jump(far.unwrap_or(1.0));
+            }
             "power" => {
                 self.show_menu(memory);
                 lock = 0.0;
@@ -1465,7 +1565,7 @@ impl Stage {
                 system.land = 1;
                 lock = 0.0;
             }
-            "pulling" => pull = 0.5,
+            "pulling" | "covering" => pull = far.unwrap_or(0.5),
             "controls" | "controls-wifi" | "lighting" | "sliding" => pull = 1.0,
             _ if app.is_some() => {}
             _ => return false,
@@ -1490,16 +1590,21 @@ impl Stage {
             self.apps[i].pose(name);
             self.front = i;
             self.row.push(i);
-            let open = if name == "opening" { 0.45 } else { 1.0 };
+            let (open, lift) = match name {
+                "opening" => (far.unwrap_or(0.45), 0.0),
+                "lifting" => (1.0, far.unwrap_or(0.5)),
+                _ => (1.0, 0.0),
+            };
             self.windows[i].open.jump(open);
+            self.windows[i].lift.jump(lift);
         }
-        if name == "beside" || name == "recents" {
-            let cards = name == "recents";
+        if matches!(name, "beside" | "recents" | "rising") {
+            let cards = name != "beside";
             self.row = vec![0, 6, 3];
             self.front = 6;
             for (at, &i) in self.row.iter().enumerate() {
                 let window = &mut self.windows[i];
-                window.open.jump(1.0);
+                window.open.jump(far.unwrap_or(1.0));
                 window.lift.jump(f64::from(u8::from(cards)));
                 let aside = if cards { 0.0 } else { 0.35 };
                 window.place.jump(at as f64 - 1.0 + aside);

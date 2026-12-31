@@ -2,7 +2,9 @@
 //! Runs the PetrelOS shell in a window on a PC, or saves pictures of it.
 //!
 //!   petrel-window                       a window; the mouse is a finger, Escape the power key
-//!   petrel-window shot <dir> [state]..  pictures at the phone's resolution
+//!   petrel-window shot <dir> [state]..  pictures at the phone's resolution. "opening@0.3" is a
+//!                                       movement on its way, "dark-home" and "plain-home" are
+//!                                       with dark apps and without blur
 
 mod shot;
 mod vulkan;

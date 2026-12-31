@@ -352,8 +352,14 @@ impl Shell {
         self.stage.wake.target() == 0.0 && self.stage.wake.value() < 0.02
     }
 
-    /// Goes straight to a state, for pictures. "dark" in front of a name makes it dark.
+    /// Goes straight to a state, for pictures. "dark" in front of a name makes it dark, "plain" leaves
+    /// out all blur, and a number behind it is how far a movement has come: "dark-pulling@0.3".
     pub fn pose(&mut self, name: &str) -> bool {
+        let (name, blur) = match name.strip_prefix("plain-") {
+            Some(name) => (name, false),
+            None => (name, true),
+        };
+        self.system.blur = blur;
         let (name, dark) = match name.strip_prefix("dark-") {
             Some(name) => (name, true),
             None => (name, false),
@@ -414,7 +420,8 @@ impl Shell {
         scene.set_paper(Paper::at(self.system.hour(), land, 0.0));
         let theme = ui::Theme::new(self.dark.value() as f32, self.accent);
         let density = size.0 as f32 / WIDTH;
-        let mut p = Painter::new(scene, text, size, density, true);
+        let blur = self.system.blur;
+        let mut p = Painter::new(scene, text, size, density, blur);
         let (memory, system) = (&mut self.memory, &mut self.system);
         self.stage.world(&mut p, memory, system, theme);
         if self.stage.has_front() {
