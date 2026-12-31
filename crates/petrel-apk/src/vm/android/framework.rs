@@ -1462,6 +1462,30 @@ impl Vm {
                 )?;
                 return Ok(0);
             }
+            "drawCircle" | "drawRect" if self.is_outline(paint)? => {
+                let width = (float(self.field(paint, "stroke")?) / scale).max(1. / scale);
+                // Half of the line is outside of the shape.
+                let (left, top, w, h) = if n == "drawCircle" {
+                    let r = f(3)?;
+                    (x - r, y - r, r * 2., r * 2.)
+                } else {
+                    (x, y, f(3)? - f(1)?, f(4)? - f(2)?)
+                };
+                let round = if n == "drawCircle" {
+                    w / 2. + width / 2.
+                } else {
+                    0.
+                };
+                Draw::Outline {
+                    x: left - width / 2.,
+                    y: top - width / 2.,
+                    w: w + width,
+                    h: h + width,
+                    radius: round,
+                    width,
+                    color,
+                }
+            }
             "drawCircle" => Draw::Circle {
                 x,
                 y,
