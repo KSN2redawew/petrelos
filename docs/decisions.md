@@ -2,6 +2,22 @@
 
 Newest first. Each entry says what was decided, why, and what it rests on.
 
+## 2027-01-01: Files are in memory, and only `/home` can be changed
+
+PetrelOS runs from RAM, and the phone's storage stays out of reach. So the Files app works in `/home` of the root file system, which is gone after a restart, and says so under the free space. It never opens a block device and never mounts anything.
+
+The shell does no I/O. It asks questions (`petrel_shell::FileCommand`), and `petrel-files` answers from two threads: one looks, one copies, moves and deletes. The phone, the PC window and the tests use the same code.
+
+- **The kernel keeps changes inside `/home`.** Every change opens its folder with `openat2` relative to `/home`, with `RESOLVE_BENEATH`, `RESOLVE_NO_SYMLINKS` and `RESOLVE_NO_XDEV`, and works on that descriptor. A check of the path before the change could be outrun by a link that is put there in between.
+- **Links are followed to look, not to change.** Deleting or copying a link means the link.
+- **`/dev`, `/proc` and `/sys` only show names**, because reading some files there has effects. So does every file system of the kernel, wherever it is mounted.
+- **Memory is not filled up.** All programs need it too, so 512 MB of it do not count as free.
+- **Pictures** are PNG, scaled down to at most 2047 pixels on the longer side, and go to the GPU in strips over a few frames. One is shown at a time, with the shader that was there already.
+
+Files that end in `.apk` go through `open_apk` in `apps/files.rs`, which shows their details for now.
+
+Works on a PC. Not tested on the phone yet.
+
 ## 2027-01-01: The boot image's own ramdisk is no way out
 
 PetrelOS replaces the initramfs inside a finished kernel, so it has only the room that was there: 26.7 MB. Battery firmware and Wi-Fi drivers together need 32 MB. The image's own ramdisk has no such limit, and `petrel-image --ramdisk` can fill it.

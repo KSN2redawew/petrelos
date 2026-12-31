@@ -15,7 +15,7 @@ Named after the petrel, a seabird that glides just above the waves.
 | Screen (1440x3168 at 120 Hz) and touch (ten fingers) | Works on the phone |
 | Drawing with the GPU, through Mesa's Turnip | Works on the phone |
 | Lock screen, home, recent apps, controls, power menu | An earlier version ran on the phone, this one on a PC |
-| Clock, Notes, Draw, Calendar, Calculator, Monitor, Settings, and a game | Work on a PC |
+| Clock, Notes, Draw, Files, Calendar, Calculator, Monitor, Settings, and a game | Work on a PC |
 | Starting the interface without a PC | Works in QEMU |
 | Vibration, torch, battery level | Work on the phone |
 | Volume keys | Written, not tested on the phone |
