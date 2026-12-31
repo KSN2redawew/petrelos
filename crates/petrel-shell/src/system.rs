@@ -41,6 +41,8 @@ pub enum Request {
     ScreenOff,
     Restart,
     PowerOff,
+    /// Measure how smoothly everything moves.
+    Measure,
 }
 
 /// Measured on the phone. What it cannot tell is empty.
@@ -126,6 +128,9 @@ pub(crate) struct System {
     pub can_vibrate: bool,
     /// Whether the camera's light works, and whether it is on.
     pub can_light: bool,
+    /// Whether smoothness can be measured, and what came out the last time.
+    pub can_measure: bool,
+    pub measurement: String,
     pub torch: bool,
     pub passcode: Option<String>,
     pub timer: Timer,
@@ -163,6 +168,8 @@ impl System {
             vibrate: true,
             can_vibrate: false,
             can_light: false,
+            can_measure: false,
+            measurement: String::new(),
             torch: false,
             passcode: None,
             timer: Timer::Off,

@@ -159,7 +159,7 @@ impl App {
                     self.shell.fall_asleep();
                 }
                 // A window has no phone to switch off.
-                Request::Restart | Request::PowerOff => {}
+                Request::Restart | Request::PowerOff | Request::Measure => {}
             }
         }
         let size = window.inner_size();

@@ -2,11 +2,12 @@
 //! The PetrelOS interface on the phone's screen, drawn by the GPU.
 //!
 //!   petrel-ui [seconds=N] [hertz=120] [driver=FILE] [clock=N] [zone=MINUTES] [sysmem] [wait]
-//!             [virtual] [play]
+//!             [virtual] [play] [measure]
 //!
 //! It runs until it is replaced by a new version of itself, or for `seconds`. `clock` sets the time,
 //! in seconds since 1970, because the phone's own clock only counts from an unknown start. `zone` is
-//! the local time's distance from UTC. `play` moves a finger by itself, to measure. `sysmem` turns off
+//! the local time's distance from UTC. `play` moves a finger by itself, to measure. `measure` does so
+//! for half a minute, as the button in the settings does, and then hands over. `sysmem` turns off
 //! tiled drawing in Turnip. `wait` lets the CPU wait for the GPU instead of the display. `virtual`
 //! takes a virtual screen instead of the built-in one. It ends with the frame times it measured.
 
@@ -49,6 +50,7 @@ struct Arguments {
     sysmem: bool,
     wait: bool,
     play: bool,
+    measure: bool,
 }
 
 impl Arguments {
@@ -63,6 +65,7 @@ impl Arguments {
             sysmem: false,
             wait: false,
             play: false,
+            measure: false,
         };
         for word in words {
             match word.split_once('=') {
@@ -76,6 +79,7 @@ impl Arguments {
                     "wait" => found.wait = true,
                     "virtual" => found.which = Which::Virtual,
                     "play" => found.play = true,
+                    "measure" => found.measure = true,
                     _ => return Err(format!("unknown argument: {word}").into()),
                 },
             }
@@ -114,6 +118,15 @@ struct Ui<'a> {
     held: Option<Instant>,
     /// A finger was there.
     used: bool,
+    measuring: Option<Measuring>,
+}
+
+/// While smoothness is measured, a fresh shell is on the screen and the user's own one waits here.
+struct Measuring {
+    shell: Shell,
+    hand: Hand,
+    times: Times,
+    until: Instant,
 }
 
 /// What the power key did.
@@ -178,6 +191,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let mut shell = Shell::new();
     shell.wake();
+    shell.set_measurement("");
     shell.set_zone(arguments.zone);
     shell.set_refresh_rate(hertz);
     if let Some(level) = Backlight::find().and_then(|light| light.get()) {
@@ -200,8 +214,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         stale: false,
         held: None,
         used: false,
+        measuring: None,
         arguments,
     };
+    if ui.arguments.measure {
+        ui.measure();
+    }
     let mut screen = Some(screen);
     let end = loop {
         let now = match screen.take() {
@@ -215,6 +233,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         match end {
             End::Asleep => {
                 println!("screen off");
+                println!("{}", ui.times.summary());
                 ui.shell.lock();
                 ui.shell.wake();
                 if !ui.asleep()? {
@@ -226,6 +245,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     };
     println!("{}", ui.times.summary());
+    if let Some(rest) = ui.times.rest() {
+        println!("at rest for {:.1} s", rest.as_secs_f64());
+    }
     // First the painter goes, which waits for the GPU, then the pictures.
     drop(ui.painter);
     drop(ui.hardware); // the light goes off
@@ -323,6 +345,39 @@ impl Ui<'_> {
         press
     }
 
+    fn measure(&mut self) {
+        let hertz = self.shell.refresh_rate();
+        let mut fresh = Shell::new();
+        fresh.set_refresh_rate(hertz);
+        fresh.set_zone(self.shell.zone());
+        self.measuring = Some(Measuring {
+            shell: std::mem::replace(&mut self.shell, fresh),
+            hand: std::mem::replace(&mut self.hand, Hand::new(true)),
+            times: std::mem::replace(&mut self.times, Times::new(hertz)),
+            until: Instant::now() + Duration::from_secs_f64(hand::ROUND_TIME * 3.0),
+        });
+    }
+
+    /// Puts everything back as it was.
+    fn stop_measuring(&mut self) {
+        let Some(before) = self.measuring.take() else {
+            return;
+        };
+        println!("measured: {}", self.times.summary());
+        let done = Instant::now() >= before.until;
+        self.shell = before.shell;
+        let result = if done {
+            self.times.result()
+        } else {
+            "Stopped".to_owned()
+        };
+        self.shell.set_measurement(&result);
+        self.hand = before.hand;
+        self.hand.forget();
+        self.times = before.times;
+        self.stale = true;
+    }
+
     fn tell_time(&mut self) -> bool {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -413,7 +468,16 @@ impl Ui<'_> {
             if self.shell.rings() {
                 touched = now; // it stays on until somebody stops it
             }
-            match self.power() {
+            let mut press = self.power();
+            if let Some(measuring) = &self.measuring {
+                let touches = |panel: &Touch| panel.fingers().next().is_some();
+                let touched_now = self.touch.as_ref().is_some_and(touches);
+                if press.take().is_some() || touched_now || now >= measuring.until {
+                    self.stop_measuring();
+                }
+                touched = now;
+            }
+            match press {
                 // A second press while it sinks brings it back.
                 Some(Press::Short) if sinks.take().is_some() => {
                     self.shell.rise();
@@ -451,13 +515,21 @@ impl Ui<'_> {
                 stale |= self.hand.guide(&mut self.shell, fingers, time);
                 for request in self.shell.requests() {
                     match request {
+                        _ if self.measuring.is_some() => {}
+                        Request::Measure => {
+                            self.measure();
+                            stale = true;
+                            break;
+                        }
                         Request::ScreenOff => sinks = Some(now),
                         Request::Restart => return Ok(End::Restart),
                         Request::PowerOff => return Ok(End::PowerOff),
                         Request::Lock => self.shell.lock(),
                     }
                 }
-                if brightness != self.shell.brightness() {
+                // What the fresh shell does is not for the phone.
+                let measuring = self.measuring.is_some();
+                if !measuring && brightness != self.shell.brightness() {
                     brightness = self.shell.brightness();
                     self.phone.set_brightness(brightness);
                 }
@@ -478,7 +550,7 @@ impl Ui<'_> {
                     for feel in self.shell.feels() {
                         self.hardware.feel(feel);
                     }
-                    if self.torch != self.shell.torch() {
+                    if !measuring && self.torch != self.shell.torch() {
                         self.torch = self.shell.torch();
                         self.hardware.light(self.torch);
                     }
@@ -515,7 +587,7 @@ impl Ui<'_> {
                 Duration::from_secs(2)
             } else if self.held.is_some() {
                 Duration::from_millis(20)
-            } else if self.arguments.play {
+            } else if self.arguments.play || self.measuring.is_some() {
                 Duration::from_millis(4)
             } else if self.touch.is_none() || fast {
                 Duration::from_millis(100)

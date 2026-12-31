@@ -136,6 +136,10 @@ impl Shell {
         self.system.wants_health
     }
 
+    pub fn zone(&self) -> i64 {
+        self.system.zone
+    }
+
     /// Local time, in minutes from UTC.
     pub fn set_zone(&mut self, minutes: i64) {
         self.system.zone = minutes;
@@ -182,6 +186,12 @@ impl Shell {
     /// Tells that the camera's light works.
     pub fn set_can_light(&mut self) {
         self.system.can_light = true;
+    }
+
+    /// Tells that `Request::Measure` is understood, or how it went.
+    pub fn set_measurement(&mut self, result: &str) {
+        self.system.can_measure = true;
+        result.clone_into(&mut self.system.measurement);
     }
 
     pub fn torch(&self) -> bool {

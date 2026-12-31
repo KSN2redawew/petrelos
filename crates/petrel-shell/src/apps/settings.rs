@@ -514,6 +514,15 @@ impl Settings {
                 *[&mut s.frames, &mut s.touches, &mut s.slow][i] = !on;
             }
         }
+        if ui.system.can_measure {
+            ui.space(12.0);
+            ui.card(1);
+            let result = ui.system.measurement.clone();
+            if ui.link(id("measure"), None, "Measure smoothness", &result) {
+                ui.system.requests.push(Request::Measure);
+            }
+            ui.note("A finger moves by itself for half a minute. Touch the screen to stop it.");
+        }
     }
 
     fn system(&mut self, ui: &mut Ui) {

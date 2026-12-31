@@ -32,7 +32,8 @@ few=(virtual seconds=3 shapes=20 blur=2)
 run "frames on the screen, with fences" "^[1-9][0-9]* frames shown" "$demo" show "${few[@]}"
 run "frames on the screen, without" "^[1-9][0-9]* frames shown" "$demo" show "${few[@]}" wait
 run "the interface, moving by itself" "^[1-9][0-9]* frames while moving" "$bin/petrel-ui" virtual play seconds=9 hertz=60
-run "the interface at rest draws nothing" "^[0-2] frames while moving" "$bin/petrel-ui" virtual seconds=3 hertz=60
+# It rises out of the dark first, and then must stop drawing.
+run "the interface at rest draws nothing" "^at rest for ([2-9]|[1-9][0-9])\." "$bin/petrel-ui" virtual seconds=8 hertz=60
 # systemd would switch this machine off when it sees the key.
 press=("$bin/examples/finger" 10 power)
 if [ -d /run/systemd/system ]; then

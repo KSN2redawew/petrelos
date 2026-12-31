@@ -10,6 +10,8 @@ type Places = BTreeMap<usize, (f32, f32)>;
 
 pub struct Hand {
     play: bool,
+    /// When the first round began.
+    start: Option<f64>,
     last: Places,
 }
 
@@ -34,12 +36,13 @@ const ROUND: [Gesture; 13] = [
     (8.2, 0.40, (240.0, 525.0), (250.0, 525.0)),
     (8.9, 0.16, (200.0, 840.0), (200.0, 560.0)),
 ];
-const ROUND_TIME: f64 = 9.7;
+pub const ROUND_TIME: f64 = 9.7;
 
 impl Hand {
     pub fn new(play: bool) -> Self {
         Self {
             play,
+            start: None,
             last: Places::new(),
         }
     }
@@ -52,7 +55,8 @@ impl Hand {
         now: f64,
     ) -> bool {
         let places: Places = if self.play {
-            played(now).into_iter().collect()
+            let start = *self.start.get_or_insert(now);
+            played(now - start).into_iter().collect()
         } else {
             fingers
                 .map(|finger| (finger.slot, (finger.x * WIDTH, finger.y * HEIGHT)))
