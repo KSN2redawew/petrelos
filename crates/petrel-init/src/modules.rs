@@ -90,7 +90,15 @@ fn load(file: &str, parameters: &str) -> io::Result<()> {
     let parameters = CString::new(parameters)?;
     match finit_module(&module, &parameters, 0) {
         Err(rustix::io::Errno::EXIST) => Ok(()),
-        result => Ok(result?),
+        result => {
+            result?;
+            // With op13_modload_tolerate, this kernel says yes even when it did not load a module.
+            if Path::new("/sys/module").join(canonical(file)).exists() {
+                Ok(())
+            } else {
+                Err(io::Error::other("refused, the kernel's log says why"))
+            }
+        }
     }
 }
 
