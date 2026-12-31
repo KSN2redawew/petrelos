@@ -242,6 +242,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "petrel-gpu-demo"
+version = "0.0.1"
+dependencies = [
+ "petrel-display",
+ "petrel-gpu",
+ "rustix",
+]
+
+[[package]]
 name = "petrel-image"
 version = "0.0.1"
 dependencies = [

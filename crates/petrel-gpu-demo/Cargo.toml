@@ -1,0 +1,17 @@
+[package]
+name = "petrel-gpu-demo"
+description = "Draws with the GPU, on the screen or into memory, to test a phone"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+petrel-display = { path = "../petrel-display" }
+petrel-gpu = { path = "../petrel-gpu" }
+rustix = { version = "1.1", features = ["event"] }
+
+[lints]
+workspace = true

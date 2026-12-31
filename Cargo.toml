@@ -4,6 +4,7 @@ members = [
     "crates/petrel-demo",
     "crates/petrel-display",
     "crates/petrel-gpu",
+    "crates/petrel-gpu-demo",
     "crates/petrel-image",
     "crates/petrel-init",
     "crates/petrel-input",
