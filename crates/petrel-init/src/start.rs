@@ -20,6 +20,9 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use rustix::process::{Pid, Signal, kill_process};
+
+use crate::interface::{self, Watch};
 use crate::log::log;
 use crate::{gpu, modules, wifi};
 
@@ -129,7 +132,11 @@ fn steps(text: &str) -> io::Result<()> {
     }
     // On a thread of its own: starting a program can hang, and the main thread must not.
     let keeper = thread::Builder::new().name("programs".into()).spawn(|| {
+        let mut watch = Watch::new();
         loop {
+            if watch.is_silent() {
+                stop(interface::PROGRAM);
+            }
             keep_running();
             thread::sleep(Duration::from_millis(250));
         }
@@ -169,6 +176,20 @@ fn move_files(from: &Path, to: &Path) -> io::Result<()> {
         fs::remove_file(entry.path())?;
     }
     Ok(())
+}
+
+/// Ends a program that hangs. As that is a failure, it is started again.
+fn stop(name: &str) {
+    let state = state();
+    let program = state.programs.iter().find(|program| program.name == name);
+    let process = program.and_then(|program| program.process);
+    // Still locked, so nobody can have been told yet that it ended.
+    if let Some(process) = process.and_then(|process| Pid::from_raw(process.cast_signed())) {
+        log!("{name}: silent for too long, stopping it");
+        if let Err(error) = kill_process(process, Signal::KILL) {
+            log!("{name}: {error}");
+        }
+    }
 }
 
 /// Starts what does not run.
