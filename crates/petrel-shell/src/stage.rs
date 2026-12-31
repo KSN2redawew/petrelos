@@ -5,14 +5,15 @@
 use petrel_motion::{Spring, VelocityTracker, project, rubber_band};
 use petrel_render::{Align, Look, Painter, Rect, mix, rgb};
 
-use crate::apps::{APPS, App, CLOCK, time_left};
+use crate::apps::{APPS, App, CLOCK, SETTINGS, time_left};
 use crate::controls::{self, Controls, Part};
 use crate::home::{Home, TILE};
 use crate::keyboard::Keyboard;
-use crate::system::{Charge, LIGHTS, Request, System, Timer};
+use crate::system::{Charge, LIGHTS, Link, Request, System, Timer};
 use crate::ui::{Feel, Memory, Style, Theme, Ui, id, nth};
 use crate::{
     BOLD, FOAM, HEAVY, HEIGHT, INK, MARGIN, MEDIUM, WIDTH, ease, faded, icons, lerp, part, time,
+    wifi,
 };
 
 /// How far from the bottom edge a finger takes hold of the open app.
@@ -25,6 +26,8 @@ const FLICK: f64 = 0.99;
 const SHRINK: f64 = 0.36;
 /// How far a finger pulls an app up until it is a card.
 const LIFT: f64 = HEIGHT as f64 * SHRINK / 2.0;
+/// How long a finger rests on a tile until its page opens, in seconds.
+const HOLD: f64 = 0.38;
 /// From one open app to the one beside it.
 const STEP: f32 = WIDTH + 20.0;
 
@@ -101,6 +104,7 @@ struct Touch {
     finger: usize,
     x0: f32,
     y0: f32,
+    since: f64,
     moved: bool,
     grip: Grip,
     vx: VelocityTracker,
@@ -580,6 +584,7 @@ impl Stage {
             finger,
             x0: x,
             y0: y,
+            since: time,
             moved: false,
             grip,
             vx,
@@ -912,6 +917,29 @@ impl Stage {
         }
     }
 
+    /// A finger that rests on the Wi-Fi tile opens the page about it.
+    fn held_tile(&mut self, ui: &mut Ui) {
+        let Some(touch) = &self.touch else {
+            return;
+        };
+        let part = Some(Part::Toggle(controls::WIFI));
+        let on_it = matches!(touch.grip, Grip::Pull { from, part: on } if on == part && from > 0.5);
+        if !on_it || touch.moved || self.lock.target() == 0.0 {
+            return;
+        }
+        ui.keep_moving(); // it has to notice when the time is up
+        if ui.now() - touch.since < HOLD {
+            return;
+        }
+        self.touch = None;
+        self.controls.press(controls::WIFI, false);
+        self.pull.release(0.0);
+        self.pull.set_target(0.0);
+        self.apps[SETTINGS].visit("wifi");
+        self.open(SETTINGS);
+        ui.feel(Feel::Click);
+    }
+
     // Drawing
 
     /// The frame of an app on the screen, its corners, and how much larger than an icon it is.
@@ -1183,6 +1211,7 @@ impl Stage {
     /// The controls and messages, over a blurred picture of the rest.
     pub fn front(&mut self, p: &mut Painter, memory: &mut Memory, system: &mut System, t: Theme) {
         let ui = &mut Ui::new(p, memory, system, t, id("front"), false);
+        self.held_tile(ui);
         let pull = self.pull.value() as f32;
         let menu = (self.menu.value() as f32).clamp(0.0, 1.0);
         let q = pull.clamp(0.0, 1.0).max(menu);
@@ -1329,6 +1358,14 @@ impl Stage {
         if let Some(charge) = ui.system.charge {
             right = battery(ui, right, charge, color) - 14.0;
         }
+        let radio = &ui.system.wifi;
+        if let Link::Joined { bars, .. } = radio.link
+            && radio.present
+            && radio.on
+        {
+            let bars = ui.to(id("wifi bars"), f32::from(bars), 0.3, 1.0);
+            right = wifi::bars(ui.p, (right, 34.5), 12.5, bars, color) - 14.0;
+        }
         if !self.frames.is_empty() {
             ui.p.text(right, 34.0, &self.frames, 14.0, BOLD, color, Align::Right);
         }
@@ -1376,7 +1413,7 @@ impl Stage {
             "notes" | "writing" => Some(1),
             "draw" => Some(2),
             "settings" | "display" | "look" | "wallpaper" | "movement" | "locking" | "passcode"
-            | "time" | "developer" | "about" | "power" => Some(3),
+            | "time" | "wifi" | "wifi-password" | "developer" | "about" | "power" => Some(3),
             "calendar" => Some(4),
             "calculator" | "opening" => Some(5),
             "monitor" => Some(6),
@@ -1406,9 +1443,12 @@ impl Stage {
                 lock = 0.0;
             }
             "pulling" => pull = 0.5,
-            "controls" | "lighting" | "sliding" => pull = 1.0,
+            "controls" | "controls-wifi" | "lighting" | "sliding" => pull = 1.0,
             _ if app.is_some() => {}
             _ => return false,
+        }
+        if matches!(name, "wifi" | "wifi-password" | "controls-wifi") {
+            system.pose_wifi();
         }
         self.touch = None;
         self.lock.jump(lock);
@@ -1445,6 +1485,10 @@ impl Stage {
         if name == "writing" {
             memory.board.jump(1.0);
             memory.focus = Some(id("field") ^ nth(id("app"), 1));
+        }
+        if name == "wifi-password" {
+            memory.board.jump(1.0);
+            memory.focus = Some(id("wifi password") ^ nth(id("app"), SETTINGS));
         }
         if name == "alert" {
             self.alert.jump(1.0);

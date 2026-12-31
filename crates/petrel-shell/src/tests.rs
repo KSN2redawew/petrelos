@@ -436,7 +436,7 @@ fn a_cancelled_touch_is_not_a_tap() {
     assert_eq!(phone.showing(), "home");
 }
 
-const POSES: [&str; 34] = [
+const POSES: [&str; 37] = [
     "lock",
     "asking",
     "unlocking",
@@ -471,6 +471,9 @@ const POSES: [&str; 34] = [
     "developer",
     "about",
     "power",
+    "wifi",
+    "wifi-password",
+    "controls-wifi",
 ];
 
 #[test]
@@ -803,4 +806,261 @@ fn seen((open, r): &(f64, Rect)) -> f32 {
         return 0.0;
     }
     ((r.x + r.w).min(WIDTH) - r.x.max(0.0)).max(0.0)
+}
+
+fn network(name: &str, bars: u8, security: Security) -> Network {
+    Network {
+        name: name.to_owned(),
+        bars,
+        security,
+    }
+}
+
+fn radio() -> Wifi {
+    Wifi {
+        present: true,
+        on: true,
+        scanning: false,
+        networks: vec![
+            network("Example Open", 1, Security::Open),
+            network("Example Locked", 4, Security::Personal),
+            network("Example Office", 2, Security::Unsupported),
+        ],
+        link: Link::None,
+    }
+}
+
+/// The page with the networks, opened with fingers. The strongest one is at 290, the next at 356.
+fn wifi_page(wifi: Wifi) -> Phone {
+    let mut phone = Phone::new("home");
+    phone.shell.set_wifi(wifi);
+    phone.open(3);
+    phone.rest();
+    phone.tap((200.0, 178.0));
+    phone.rest();
+    phone
+}
+
+fn type_a(phone: &mut Phone, count: usize) {
+    let a = (WIDTH * 0.05, HEIGHT - keyboard::TALL + 97.0);
+    for _ in 0..count {
+        phone.tap(a);
+    }
+    phone.rest();
+}
+
+const JOIN: (f32, f32) = (200.0, 318.0);
+
+#[test]
+fn without_a_radio_there_is_no_wifi() {
+    for pose in ["home", "settings", "controls"] {
+        let mut without = Phone::new(pose);
+        without.rest();
+        let mut told = Phone::new(pose);
+        // Whatever else it says.
+        let wifi = Wifi {
+            present: false,
+            link: Link::Joined {
+                name: "Example".to_owned(),
+                bars: 4,
+                address: String::new(),
+            },
+            ..radio()
+        };
+        told.shell.set_wifi(wifi);
+        told.rest();
+        assert_eq!(without.scene.len(), told.scene.len(), "{pose}");
+        told.shell.set_wifi(radio());
+        told.rest();
+        let more = told.scene.len() > without.scene.len();
+        assert_eq!(more, pose != "home", "{pose}");
+        told.shell.set_time(told.now + 60.0, None);
+        assert!(told.shell.wifi_commands().is_empty());
+    }
+}
+
+#[test]
+fn it_looks_for_networks_only_while_the_page_is_open() {
+    let mut phone = wifi_page(radio());
+    assert_eq!(phone.shell.wifi_commands(), [WifiCommand::Scan]);
+    assert_eq!(phone.shell.wifi_commands(), []);
+    let later = |phone: &mut Phone, by: f64| {
+        phone.now += by;
+        phone.shell.set_time(phone.now, None);
+        phone.shell.wifi_commands()
+    };
+    assert_eq!(later(&mut phone, 8.0), []);
+    assert_eq!(later(&mut phone, 3.0), [WifiCommand::Scan]);
+    phone.close();
+    phone.rest();
+    assert_eq!(later(&mut phone, 30.0), []);
+    phone.open(3);
+    phone.rest();
+    assert_eq!(phone.shell.wifi_commands(), [WifiCommand::Scan]);
+    phone.shell.lock();
+    assert_eq!(later(&mut phone, 30.0), []);
+}
+
+#[test]
+fn an_open_network_is_joined_with_a_tap_and_left_again() {
+    let mut phone = wifi_page(radio());
+    phone.shell.wifi_commands();
+    phone.tap((200.0, 356.0)); // The one that cannot be joined
+    phone.rest();
+    assert_eq!(phone.shell.wifi_commands(), []);
+    phone.tap((200.0, 422.0));
+    phone.rest();
+    let name = "Example Open".to_owned();
+    let join = WifiCommand::Join {
+        name: name.clone(),
+        password: None,
+    };
+    assert_eq!(phone.shell.wifi_commands(), [join]);
+    assert_eq!(phone.shell.system.wifi.link, Link::Joining(name.clone()));
+    // An old message on its way does not turn it back, but a new one counts.
+    phone.shell.set_wifi(radio());
+    assert_eq!(
+        phone.shell.system.wifi.link,
+        Link::Joining("Example Open".to_owned())
+    );
+    let link = Link::Joined {
+        name,
+        bars: 2,
+        address: "192.0.2.9".to_owned(),
+    };
+    assert!(phone.shell.set_wifi(Wifi { link, ..radio() }));
+    phone.rest();
+    phone.tap((200.0, 325.0)); // Disconnect
+    phone.rest();
+    assert_eq!(phone.shell.wifi_commands(), [WifiCommand::Leave]);
+}
+
+#[test]
+fn what_the_radio_never_confirms_is_taken_back() {
+    let mut phone = wifi_page(radio());
+    phone.tap((200.0, 178.0));
+    phone.rest();
+    assert!(
+        phone
+            .shell
+            .wifi_commands()
+            .contains(&WifiCommand::On(false))
+    );
+    assert!(!phone.shell.system.wifi.on);
+    assert!(phone.shell.set_time(phone.now + 5.0, None));
+    assert!(phone.shell.system.wifi.on);
+}
+
+#[test]
+fn a_password_is_typed_sent_and_forgotten() {
+    let mut phone = wifi_page(radio());
+    phone.shell.wifi_commands();
+    phone.tap((200.0, 290.0));
+    phone.rest();
+    type_a(&mut phone, 7);
+    assert_eq!(phone.shell.stage.text(3), "aaaaaaa", "no large letter");
+    phone.tap(JOIN);
+    phone.rest();
+    assert_eq!(phone.shell.wifi_commands(), [], "seven are not enough");
+    phone.tap((348.0, 216.0)); // Shows it
+    type_a(&mut phone, 1);
+    phone.tap(JOIN);
+    phone.rest();
+    let commands = phone.shell.wifi_commands();
+    let name = "Example Locked".to_owned();
+    let sent = WifiCommand::Join {
+        name: name.clone(),
+        password: Some("aaaaaaaa".to_owned()),
+    };
+    assert!(commands.contains(&sent));
+    assert!(!format!("{commands:?}").contains("aaaa"));
+    assert_eq!(phone.shell.stage.text(3), "");
+    assert_eq!(phone.shell.memory.board.value(), 0.0);
+
+    // It was wrong: the page comes back with the keyboard.
+    phone.shell.set_wifi(Wifi {
+        link: Link::Problem {
+            name,
+            problem: Problem::WrongPassword,
+        },
+        ..radio()
+    });
+    phone.rest();
+    assert_eq!(phone.shell.memory.board.value(), 1.0);
+    type_a(&mut phone, 70);
+    assert_eq!(phone.shell.stage.text(3).len(), 63);
+    // Leaving the page forgets it, too.
+    phone.swipe((6.0, 300.0), (260.0, 300.0), 0.12);
+    phone.rest();
+    assert_eq!(phone.shell.stage.text(3), "");
+    assert_eq!(phone.shell.memory.board.value(), 0.0);
+}
+
+#[test]
+fn the_list_stays_under_a_finger() {
+    let mut phone = wifi_page(radio());
+    phone.shell.wifi_commands();
+    phone.shell.touch(0, Phase::Down, 200.0, 290.0, phone.now);
+    phone.frames(3);
+    let mut wifi = radio();
+    wifi.networks[0].bars = 4;
+    wifi.networks[1].bars = 1;
+    wifi.networks
+        .insert(0, network("Example New", 4, Security::Open));
+    phone.shell.set_wifi(wifi);
+    phone.frames(60);
+    phone.shell.touch(0, Phase::Up, 200.0, 290.0, phone.now);
+    phone.rest();
+    type_a(&mut phone, 1);
+    assert_eq!(phone.shell.stage.text(3), "a", "it asks for the password");
+}
+
+#[test]
+fn strange_names_stay_in_their_places() {
+    let mut wifi = radio();
+    for name in [
+        "網".repeat(32),
+        String::new(),
+        "\u{202E}Example\0\u{7}\n".to_owned(),
+        "W".repeat(32),
+    ] {
+        wifi.networks.push(network(&name, 9, Security::Personal));
+        wifi.link = Link::Joined {
+            name,
+            bars: 9,
+            address: "2001:db8::".repeat(9),
+        };
+        let mut phone = wifi_page(wifi.clone());
+        phone.swipe((300.0, 20.0), (300.0, 330.0), 0.25);
+        phone.rest();
+        assert_eq!(phone.showing(), "controls");
+    }
+    let mut text = Text::new();
+    let mut scene = Scene::default();
+    let mut p = Painter::world(&mut scene, &mut text, (1440, 3168), 1440.0 / WIDTH);
+    for name in ["網".repeat(32), "W".repeat(32)] {
+        let short = wifi::fit(&mut p, &name, 17.0, MEDIUM, 276.0);
+        assert!(short.ends_with('…') && p.width(&short, 17.0, MEDIUM) <= 276.0);
+    }
+}
+
+#[test]
+fn the_wifi_tile_switches_and_leads_to_its_page() {
+    let mut phone = Phone::new("controls");
+    phone.shell.set_wifi(radio());
+    phone.rest();
+    let tile = controls::tile(controls::WIFI);
+    assert!(tile.y + tile.h + 5.0 < controls::TRACK.y - 5.0);
+    phone.tap(tile.center());
+    phone.rest();
+    assert_eq!(phone.shell.wifi_commands(), [WifiCommand::On(false)]);
+    assert_eq!(phone.showing(), "controls");
+    let (x, y) = tile.center();
+    phone.shell.touch(0, Phase::Down, x, y, phone.now);
+    phone.frames(70);
+    phone.shell.touch(0, Phase::Up, x, y, phone.now);
+    phone.rest();
+    assert_eq!(phone.showing(), "Settings");
+    assert!(phone.shell.system.watches_wifi);
+    assert_eq!(phone.shell.wifi_commands(), [], "it is still off");
 }

@@ -69,6 +69,103 @@ pub struct Health {
     pub memory: Option<(f32, f32)>,
 }
 
+/// Whether a network can be joined, and what it needs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Security {
+    Open,
+    /// One password for everybody.
+    Personal,
+    Unsupported,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Network {
+    pub name: String,
+    /// From 0 to 4.
+    pub bars: u8,
+    pub security: Security,
+}
+
+/// Why a network could not be joined.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Problem {
+    WrongPassword,
+    NoAnswer,
+    NoAddress,
+    Failed(String),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Link {
+    #[default]
+    None,
+    Joining(String),
+    Joined {
+        name: String,
+        bars: u8,
+        address: String,
+    },
+    Problem {
+        name: String,
+        problem: Problem,
+    },
+}
+
+impl Link {
+    /// The network it is about.
+    pub fn name(&self) -> Option<&str> {
+        match self {
+            Self::None => None,
+            Self::Joining(name) | Self::Joined { name, .. } | Self::Problem { name, .. } => {
+                Some(name)
+            }
+        }
+    }
+}
+
+/// What the radio says. Without one there is no sign of Wi-Fi anywhere.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Wifi {
+    pub present: bool,
+    pub on: bool,
+    pub scanning: bool,
+    pub networks: Vec<Network>,
+    pub link: Link,
+}
+
+/// What the shell asks the radio to do.
+#[derive(Clone, PartialEq, Eq)]
+pub enum WifiCommand {
+    On(bool),
+    Scan,
+    Join {
+        name: String,
+        password: Option<String>,
+    },
+    Leave,
+}
+
+/// Written by hand, so that no password ever gets into a log.
+impl std::fmt::Debug for WifiCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::On(on) => f.debug_tuple("On").field(on).finish(),
+            Self::Scan => f.write_str("Scan"),
+            Self::Join { name, password } => f
+                .debug_struct("Join")
+                .field("name", name)
+                .field("password", &password.as_ref().map(|_| "(secret)"))
+                .finish(),
+            Self::Leave => f.write_str("Leave"),
+        }
+    }
+}
+
+/// How often it looks for networks while the page with them is open, in seconds.
+const SCANS: f64 = 10.0;
+/// How long what was asked for is shown before the radio has confirmed it.
+const TRUST: f64 = 4.0;
+
 /// Counts down in the background, also while the screen is off.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Timer {
@@ -158,6 +255,17 @@ pub(crate) struct System {
     /// Empty as long as nothing measures it. Then no battery is shown.
     pub charge: Option<Charge>,
     pub requests: Vec<Request>,
+    /// Seconds on the clock that never jumps.
+    pub now: f64,
+    /// Wi-Fi as it is shown: what the radio told, and what was just asked of it.
+    pub wifi: Wifi,
+    told: Wifi,
+    /// Until when what was asked for counts more.
+    trusted: f64,
+    wifi_commands: Vec<WifiCommand>,
+    /// The page with the networks is on the screen.
+    pub watches_wifi: bool,
+    pub next_scan: f64,
 }
 
 impl System {
@@ -195,6 +303,13 @@ impl System {
             wants_health: false,
             charge: None,
             requests: Vec::new(),
+            now: 0.0,
+            wifi: Wifi::default(),
+            told: Wifi::default(),
+            trusted: 0.0,
+            wifi_commands: Vec::new(),
+            watches_wifi: false,
+            next_scan: 0.0,
         }
     }
 
@@ -219,6 +334,99 @@ impl System {
             (None, Some(wall)) => (wall.rem_euclid(86_400) / 240) as f32 / 15.0,
             (None, None) => 19.0,
         }
+    }
+
+    /// Asks the radio for something, and shows it at once.
+    pub fn ask_wifi(&mut self, command: WifiCommand) {
+        match &command {
+            WifiCommand::On(on) => {
+                self.wifi.on = *on;
+                self.wifi.link = Link::None;
+                self.next_scan = 0.0;
+            }
+            WifiCommand::Join { name, .. } => self.wifi.link = Link::Joining(name.clone()),
+            WifiCommand::Leave => self.wifi.link = Link::None,
+            WifiCommand::Scan => {}
+        }
+        self.trusted = self.now + TRUST;
+        self.wifi_commands.push(command);
+    }
+
+    pub fn join_wifi(&mut self, name: String, password: Option<String>) {
+        self.ask_wifi(WifiCommand::Join { name, password });
+    }
+
+    /// Takes over what the radio says. True if somebody can see the difference.
+    pub fn tell_wifi(&mut self, told: Wifi) -> bool {
+        let mut new = told.clone();
+        // The radio may not know yet what was just asked of it.
+        if self.now < self.trusted && told.present {
+            if told.on == self.told.on {
+                new.on = self.wifi.on;
+            }
+            if told.link == self.told.link {
+                new.link = self.wifi.link.clone();
+            }
+        }
+        self.told = told;
+        self.show_wifi(new)
+    }
+
+    fn show_wifi(&mut self, new: Wifi) -> bool {
+        let old = std::mem::replace(&mut self.wifi, new);
+        let new = &self.wifi;
+        let looks = |wifi: &Wifi| wifi.networks.is_empty() && wifi.scanning;
+        let state = |wifi: &Wifi| (wifi.present, wifi.on);
+        state(&old) != state(new)
+            || old.link != new.link
+            || self.watches_wifi && (old.networks != new.networks || looks(&old) != looks(new))
+    }
+
+    /// Goes back to what the radio said, if it never confirmed what was asked. True if that is seen.
+    pub fn check_wifi(&mut self) -> bool {
+        if self.trusted == 0.0 || self.now < self.trusted {
+            return false;
+        }
+        self.trusted = 0.0;
+        self.show_wifi(self.told.clone())
+    }
+
+    pub fn take_wifi_commands(&mut self) -> Vec<WifiCommand> {
+        let wifi = &self.wifi;
+        let free = wifi.present && wifi.on && !wifi.scanning;
+        let free = free && !matches!(wifi.link, Link::Joining(_));
+        if self.watches_wifi && free && self.now >= self.next_scan {
+            self.next_scan = self.now + SCANS;
+            self.wifi_commands.push(WifiCommand::Scan);
+        }
+        std::mem::take(&mut self.wifi_commands)
+    }
+
+    /// Made up, for pictures.
+    pub fn pose_wifi(&mut self) {
+        let network = |name: &str, bars, security| Network {
+            name: name.to_owned(),
+            bars,
+            security,
+        };
+        self.wifi = Wifi {
+            present: true,
+            on: true,
+            scanning: false,
+            networks: vec![
+                network("Example Harbour", 4, Security::Personal),
+                network("Example Café", 3, Security::Open),
+                network("Example Lighthouse with a long name", 3, Security::Personal),
+                network("Example Office", 2, Security::Unsupported),
+                network("Example Island", 1, Security::Personal),
+            ],
+            link: Link::Joined {
+                name: "Example Home".to_owned(),
+                bars: 3,
+                address: "192.0.2.17".to_owned(),
+            },
+        };
+        self.told = self.wifi.clone();
     }
 
     /// True if the timer just ended.

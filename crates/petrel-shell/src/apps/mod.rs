@@ -10,6 +10,7 @@ mod glide;
 mod monitor;
 mod notes;
 mod settings;
+mod wifi;
 
 use petrel_render::Icon;
 
@@ -26,6 +27,9 @@ pub(crate) trait App {
     /// Its card was thrown away. It begins at its first page the next time, but forgets nothing that
     /// somebody made in it.
     fn closed(&mut self) {}
+
+    /// Goes to one of its pages, because something outside of it leads there.
+    fn visit(&mut self, _page: &str) {}
 
     /// Goes to a state for pictures.
     fn pose(&mut self, _name: &str) {}
@@ -60,6 +64,7 @@ pub(crate) const APPS: [Info; 9] = [
     info("Test", icons::PULSE, 0x6A5A8C),
 ];
 pub(crate) const CLOCK: usize = 0;
+pub(crate) const SETTINGS: usize = 3;
 
 pub(crate) fn all() -> Vec<Box<dyn App>> {
     vec![

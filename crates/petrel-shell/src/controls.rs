@@ -7,10 +7,11 @@
 use petrel_motion::{Spring, rubber_band};
 use petrel_render::{Align, Color, Icon, Light, Look, Painter, Rect, rgb};
 
-use crate::system::System;
+use crate::system::{Link, System, WifiCommand};
 use crate::ui::{Feel, Id, Kind, Ui, id, nth};
 use crate::{
     ALERT, BOLD, FOAM, HEIGHT, INK, MARGIN, MEDIUM, Request, WIDTH, ease, faded, icons, lerp, part,
+    wifi,
 };
 
 const LIT: Color = rgb(0xF4F8F6, 0.93);
@@ -23,6 +24,8 @@ const TILE_H: f32 = 96.0;
 const TILES_Y: f32 = 576.0;
 const SLIDER_Y: f32 = 492.0;
 const SLIDER_H: f32 = 66.0;
+const WIFI_H: f32 = 74.0;
+const WIFI_Y: f32 = SLIDER_Y - 18.0 - WIFI_H;
 const RADIUS: f32 = 26.0;
 
 pub(crate) const DARK_APPS: usize = 0;
@@ -33,6 +36,8 @@ const LOCK: usize = 4;
 pub(crate) const SCREEN_OFF: usize = 5;
 pub(crate) const RESTART: usize = 6;
 pub(crate) const POWER_OFF: usize = 7;
+/// Has a row of its own above the others, so that they look the same without it.
+pub(crate) const WIFI: usize = 8;
 /// The first four stay on or off. The others do something once.
 const TILES: [(&str, Icon); 8] = [
     ("Dark apps", icons::MOON),
@@ -51,6 +56,7 @@ fn is_on(system: &System, i: usize) -> bool {
         DARK_APPS => system.dark,
         STAY_ON => system.stay_on,
         FAST => system.hertz > 60,
+        WIFI => system.wifi.on,
         _ if system.can_light => system.torch,
         _ => system.frames,
     }
@@ -65,6 +71,9 @@ pub(crate) enum Part {
 }
 
 pub(crate) fn tile(i: usize) -> Rect {
+    if i == WIFI {
+        return Rect::new(MARGIN, WIFI_Y, WIDTH - MARGIN * 2.0, WIFI_H);
+    }
     let (column, row) = ((i % 4) as f32, (i / 4) as f32);
     Rect::new(
         MARGIN + column * (TILE_W + GAP),
@@ -97,11 +106,13 @@ pub(crate) struct Controls {
     asking: Option<(usize, f64)>,
     /// The torch takes the place of the frame rate, which the settings have too.
     lights: bool,
+    /// What goes on with Wi-Fi, and the bars of the network that is joined. None without a radio.
+    wifi: Option<(String, Option<u8>)>,
 }
 
 impl Controls {
     pub fn new() -> Self {
-        let toggles = (0..TILES.len()).map(|i| Toggle {
+        let toggles = (0..=WIFI).map(|i| Toggle {
             light: Spring::new(0.0, 0.34, 0.9),
             press: Spring::new(0.0, 0.16, 1.0),
             from: tile(i).center(),
@@ -115,12 +126,23 @@ impl Controls {
             },
             asking: None,
             lights: false,
+            wifi: None,
         }
     }
 
     pub fn advance(&mut self, dt: f64, system: &System) -> bool {
         self.lights = system.can_light;
-        for (i, toggle) in self.toggles.iter_mut().enumerate().take(FRAMES + 1) {
+        self.wifi = system.wifi.present.then(|| {
+            let bars = match system.wifi.link {
+                Link::Joined { bars, .. } if system.wifi.on => Some(bars),
+                _ => None,
+            };
+            (wifi::state(&system.wifi), bars)
+        });
+        for (i, toggle) in self.toggles.iter_mut().enumerate() {
+            if i > FRAMES && i != WIFI {
+                continue;
+            }
             toggle
                 .light
                 .set_target(f64::from(u8::from(is_on(system, i))));
@@ -172,6 +194,9 @@ impl Controls {
         if TRACK.grow(5.0).contains(x, y) {
             return Some(Part::Brightness);
         }
+        if self.wifi.is_some() && tile(WIFI).grow(5.0).contains(x, y) {
+            return Some(Part::Toggle(WIFI));
+        }
         (0..TILES.len())
             .find(|&i| tile(i).grow(GAP / 2.0).contains(x, y))
             .map(Part::Toggle)
@@ -213,6 +238,7 @@ impl Controls {
             match i {
                 DARK_APPS => system.dark = !system.dark,
                 STAY_ON => system.stay_on = !system.stay_on,
+                WIFI => system.ask_wifi(WifiCommand::On(!system.wifi.on)),
                 FAST => system.hertz = if system.hertz > 60 { 60 } else { 120 },
                 _ if system.can_light => system.torch = !system.torch,
                 _ => system.frames = !system.frames,
@@ -264,6 +290,9 @@ impl Controls {
         p.group((0.0, 0.0), 1.0, (0.0, 0.0), part(pull, 0.72, 1.0), |p| {
             p.text(28.0, 176.0, day, 19.0, MEDIUM, FOAM, Align::Left)
         });
+        if self.wifi.is_some() {
+            row(p, 3.0, &mut |p| self.wifi(p));
+        }
         row(p, 2.0, &mut |p| self.level(p));
         row(p, 1.0, &mut |p| self.tiles(p, 0));
         row(p, 0.0, &mut |p| self.tiles(p, 1));
@@ -324,6 +353,46 @@ impl Controls {
                     Align::Right,
                 );
             });
+        }
+    }
+
+    fn wifi(&self, p: &mut Painter) {
+        let (Some((state, bars)), toggle) = (&self.wifi, &self.toggles[WIFI]) else {
+            return;
+        };
+        let base = tile(WIFI);
+        let size = 1.0 - toggle.press.value() as f32 * 0.03;
+        let r = base.scaled(size, base.center());
+        p.shape(r, Look::glass(DARK, RADIUS, BLUR));
+        let t = (toggle.light.value() as f32).clamp(0.0, 1.0);
+        let lit = r.scaled(t, toggle.from);
+        if t > 0.01 {
+            let radius = lerp(36.0, RADIUS, t).min(lit.w.min(lit.h) / 2.0);
+            p.shape(lit, Look::paint(LIT, radius));
+        }
+        let mut write = |area: Rect, color| {
+            p.clipped(area, |p| {
+                p.group((0.0, 0.0), size, base.center(), 1.0, |p| {
+                    let (x, y) = (base.x + 62.0, base.center().1);
+                    p.icon(base.x + 34.0, y, icons::WIFI, 29.0, color);
+                    p.text(x, y - 3.0, "Wi-Fi", 16.0, BOLD, color, Align::Left);
+                    let mut wide = base.w - 62.0 - 22.0;
+                    if let Some(bars) = bars {
+                        let at = (base.x + base.w - 22.0, y + 8.0);
+                        wifi::bars(p, at, 17.0, f32::from(*bars), color);
+                        wide -= 36.0;
+                    }
+                    let state = wifi::fit(p, state, 14.0, MEDIUM, wide);
+                    let soft = faded(color, 0.78);
+                    p.text(x, y + 17.0, &state, 14.0, MEDIUM, soft, Align::Left);
+                });
+            });
+        };
+        if t < 0.97 {
+            write(r, FOAM);
+        }
+        if t > 0.02 {
+            write(if t < 0.97 { lit } else { r }, INK);
         }
     }
 

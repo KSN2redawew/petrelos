@@ -12,7 +12,7 @@ use petrel_shell::{Charge, Health, Shell, WIDTH};
 use crate::vulkan::{Context, host_buffer};
 
 const SIZE: (u32, u32) = (1440, 3168);
-const STATES: [&str; 34] = [
+const STATES: [&str; 37] = [
     "lock",
     "asking",
     "unlocking",
@@ -47,6 +47,9 @@ const STATES: [&str; 34] = [
     "developer",
     "about",
     "power",
+    "wifi",
+    "wifi-password",
+    "controls-wifi",
 ];
 
 const EXAMPLES: [(&str, &str); 4] = [
@@ -139,7 +142,7 @@ pub fn save(folder: &Path, states: &[String]) -> Result<(), Box<dyn Error>> {
             });
             shell.set_charge(Some(Charge {
                 percent: 64,
-                charging: state == "controls",
+                charging: state.starts_with("controls"),
             }));
             // What comes in with a movement has arrived.
             for i in 1..=90 {

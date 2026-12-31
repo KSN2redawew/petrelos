@@ -15,6 +15,7 @@ mod stage;
 mod system;
 mod time;
 mod ui;
+mod wifi;
 
 use std::collections::HashMap;
 
@@ -26,7 +27,7 @@ use system::{LANDS, System, Timer};
 use ui::Memory;
 
 pub use meter::Meter;
-pub use system::{Charge, Health, Request};
+pub use system::{Charge, Health, Link, Network, Problem, Request, Security, Wifi, WifiCommand};
 pub use ui::{Feel, Key};
 
 /// The screen in points. The phone has 1440 x 3168 pixels.
@@ -104,9 +105,13 @@ impl Shell {
         let wall = utc.map(|utc| utc + self.system.zone * 60);
         let before = std::mem::replace(&mut self.system.wall, wall);
         self.memory.now = now;
+        self.system.now = now;
+        let answered = self.system.check_wifi();
         let minute = |time: Option<i64>| time.map(|time| time.div_euclid(60));
         let rings = self.system.check_timer(now);
-        rings || before != wall && (minute(before) != minute(wall) || self.memory.seconds)
+        rings
+            || answered
+            || before != wall && (minute(before) != minute(wall) || self.memory.seconds)
     }
 
     /// Something is over and says so, also if the screen is off.
@@ -183,6 +188,17 @@ impl Shell {
         (!stays_on).then_some(self.system.timeout)
     }
 
+    /// What the radio says about Wi-Fi. True if the picture changes with it.
+    pub fn set_wifi(&mut self, wifi: Wifi) -> bool {
+        self.system.tell_wifi(wifi)
+    }
+
+    /// What the radio shall do since the last call. While the page with the networks is open it also
+    /// asks for a new look at them now and then, so this wants to be called about every second.
+    pub fn wifi_commands(&mut self) -> Vec<WifiCommand> {
+        self.system.take_wifi_commands()
+    }
+
     /// Tells that the phone has a motor that works.
     pub fn set_can_vibrate(&mut self) {
         self.system.can_vibrate = true;
@@ -254,6 +270,7 @@ impl Shell {
     /// Locks at once, for when the screen goes off. Open apps stay open behind it.
     pub fn lock(&mut self) {
         self.fingers.clear();
+        self.system.watches_wifi = false;
         self.memory.let_go(self.memory.now);
         self.stage.lock();
     }
@@ -281,7 +298,17 @@ impl Shell {
             shell.pose(pose);
             shell
         };
-        for pose in ["lock", "asking", "power", "writing", "stopwatch", "timer"] {
+        for pose in [
+            "lock",
+            "asking",
+            "power",
+            "writing",
+            "stopwatch",
+            "timer",
+            "wifi",
+            "wifi-password",
+            "controls-wifi",
+        ] {
             go(&mut new(pose));
         }
         // All ten digits, from the large ones to the small.
@@ -365,6 +392,7 @@ impl Shell {
         self.memory.begin(dt);
         self.system.wants_readings = false;
         self.system.wants_health = false;
+        let watched = std::mem::take(&mut self.system.watches_wifi);
         self.dark.set_target(f64::from(u8::from(self.system.dark)));
         self.dark.advance(dt);
         let mut moving = !self.dark.settled(0.002);
@@ -395,6 +423,9 @@ impl Shell {
             let mut p = Painter::over(scene, text, size, density);
             self.stage
                 .front(&mut p, &mut self.memory, &mut self.system, theme);
+        }
+        if self.system.watches_wifi && !watched {
+            self.system.next_scan = 0.0;
         }
         if self.system.touches && !self.fingers.is_empty() {
             let mut p = if self.stage.has_front() {
