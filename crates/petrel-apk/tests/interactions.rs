@@ -133,7 +133,12 @@ fn unsupported() {
     let mut app = start(include_bytes!("apps/Unsupported.apk"), Store::default());
     app.touch(Touch::Down, 50., 72.);
     app.touch(Touch::Up, 50., 72.);
-    assert!(app.finished());
+    assert!(!app.finished());
+    assert!(app.toast().unwrap().contains("Camera.open"));
+    has(&app, "Camera");
+    app.touch(Touch::Down, 50., 120.);
+    app.touch(Touch::Up, 50., 120.);
+    has(&app, "Still here");
     assert!(
         app.problems()
             .iter()
@@ -150,4 +155,53 @@ fn scrolling_adapter() {
     app.touch(Touch::Up, 50., 60.);
     tap(&mut app, 45., 24.);
     assert_eq!(app.title(), "Row 6");
+}
+#[test]
+fn pressure() {
+    let mut app = start(include_bytes!("apps/Pressure.apk"), Store::default());
+    for _ in 0..100 {
+        tap(&mut app, 45., 72.);
+    }
+    has(&app, "Round 100");
+}
+#[test]
+fn workers() {
+    let mut a = start(include_bytes!("apps/Workers.apk"), Store::default());
+    a.tick(0);
+    assert!(!a.tick(99));
+    assert!(a.tick(100), "{:?}", a.problems());
+    has(&a, "Entered 42");
+    a.tick(101);
+    has(&a, "Received 42");
+    assert_ne!(a.title(), "Done 25042");
+    for i in 102..130 {
+        a.tick(i);
+    }
+    assert_eq!(a.title(), "Done 25042");
+    assert_eq!(a.next_wake(), None);
+    assert!(a.problems().is_empty());
+}
+#[test]
+fn picture_versions() {
+    fn picture(a: &App) -> Picture {
+        a.frame()
+            .iter()
+            .find_map(|d| {
+                if let Draw::Picture { picture, .. } = d {
+                    Some(picture.clone())
+                } else {
+                    None
+                }
+            })
+            .unwrap()
+    }
+    let mut a = start(include_bytes!("apps/Surface.apk"), Store::default());
+    let red = picture(&a);
+    a.tick(16);
+    assert_eq!(red.identity, picture(&a).identity);
+    a.tick(32);
+    let blue = picture(&a);
+    assert_ne!(red.identity, blue.identity);
+    assert_eq!(&red.rgba[..4], &[255, 0, 0, 255]);
+    assert_eq!(&blue.rgba[..4], &[0, 0, 255, 255]);
 }

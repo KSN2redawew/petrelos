@@ -13,8 +13,471 @@ impl Vm {
         let b = || get(args, 2);
         let scale = self.ui.screen.density;
         match (c, n) {
+            (_, "setOnFocusChangeListener") => self.set(id, "focusChange", a()?).map(|_| 0),
+            (_, "setInputType") => self.set(id, "inputType", a()?).map(|_| 0),
+            (_, "setGravity") => self.set(id, "gravity", a()?).map(|_| 0),
+            (_, "setPadding" | "setMargins") => {
+                let prefix = if n == "setPadding" {
+                    "padding"
+                } else {
+                    "layout_margin"
+                };
+                for (i, key) in ["Left", "Top", "Right", "Bottom"].iter().enumerate() {
+                    self.set(id, &format!("{prefix}{key}"), get(args, i + 1)?)?;
+                }
+                self.ui.dirty = true;
+                Ok(0)
+            }
+            (_, "setOnLongClickListener") => self.set(id, "longClick", a()?).map(|_| 0),
+            ("Landroid/graphics/Paint;", "setShader") => {
+                self.set(id, "shader", a()?).map(|_| args[1])
+            }
+            ("Landroid/graphics/Paint;", "setTextScaleX" | "setTextAlign") => {
+                self.set(id, n, a()?).map(|_| 0)
+            }
+            ("Landroid/graphics/BitmapShader;" | "Landroid/graphics/LinearGradient;", "<init>") => {
+                self.charge(8 * args.len())?;
+                self.edit(id)?.data = args.get(1..).ok_or(BAD)?.to_vec();
+                Ok(0)
+            }
+            (
+                "Landroid/graphics/BitmapShader;" | "Landroid/graphics/LinearGradient;",
+                "setLocalMatrix",
+            ) => self.set(id, "matrix", a()?).map(|_| 0),
+            ("Landroid/webkit/WebSettings;", "setJavaScriptEnabled") => {
+                if a()? != 0 {
+                    self.ui.toast = Some(
+                        "WebSettings.setJavaScriptEnabled unavailable. Scripts stay off.".into(),
+                    );
+                }
+                self.set(id, "scriptRequested", a()?).map(|_| 0)
+            }
+            ("Landroid/view/MenuItem;", "setIcon") if s.starts_with("(I") => {
+                self.image(id, &self.resource_text(a()?)?)?;
+                Ok(id)
+            }
+            ("Landroid/os/Handler;", "getLooper") => self.android(
+                "Landroid/os/Looper;",
+                "getMainLooper",
+                "()Landroid/os/Looper;",
+                &[],
+            ),
+            ("Landroid/webkit/WebView;", "<init>") => self.set(id, "view", 1).map(|_| 0),
+            ("Landroid/webkit/WebViewClient;", "<init>") => Ok(0),
+            ("Landroid/webkit/WebView;", "getSettings") => {
+                let mut v = self.field(id, "settings")?;
+                if v == 0 {
+                    v = self.alloc("Landroid/webkit/WebSettings;")?;
+                    self.set(id, "settings", v)?
+                }
+                Ok(v)
+            }
+            ("Landroid/webkit/WebView;", "setWebViewClient") => {
+                self.set(id, "client", a()?).map(|_| 0)
+            }
+            (
+                "Landroid/webkit/WebSettings;",
+                "setDisplayZoomControls" | "setBuiltInZoomControls",
+            ) => self.set(id, n, a()?).map(|_| 0),
+            ("Landroid/webkit/WebView;", "canGoBack") => Ok((self.obj(id)?.data.len() > 1) as i64),
+            ("Landroid/webkit/WebView;", "clearHistory") => {
+                self.edit(id)?.data.clear();
+                Ok(0)
+            }
+            ("Landroid/widget/ViewSwitcher;", "setDisplayedChild") => {
+                self.ui.dirty = true;
+                self.set(id, "displayed", a()?).map(|_| 0)
+            }
+            ("Landroid/app/Activity;", "getLastNonConfigurationInstance") => {
+                self.field(id, "lastInstance")
+            }
+            ("Landroid/app/Activity;", "getFragmentManager")
+            | (
+                "Landroid/app/FragmentManager;"
+                | "Landroid/app/FragmentTransaction;"
+                | "Landroid/app/Fragment;",
+                _,
+            ) => self.fragments(c, n, s, args),
+            (_, "getCurrentFocus") => Ok(self.ui.focus),
+            (_, "focusSearch") => {
+                let mut next = false;
+                for &(view, _) in &self.ui.hits {
+                    if next && self.field(view, "edit")? != 0 {
+                        return Ok(view);
+                    }
+                    if view == id {
+                        next = true
+                    }
+                }
+                Ok(0)
+            }
+            (_, "length") if self.is(id, "Landroid/widget/TextView;")? => {
+                Ok(self.obj(id)?.text.encode_utf16().count() as i64)
+            }
+            (_, "removeTextChangedListener") => {
+                self.set(id, "addTextChangedListener", 0).map(|_| 0)
+            }
+            (_, "setCompoundDrawablesWithIntrinsicBounds")
+                if s.starts_with("(Landroid/graphics/drawable/Drawable;") =>
+            {
+                for i in 1..5 {
+                    let drawable = get(args, i)?;
+                    if drawable != 0 {
+                        self.edit(id)?.picture = self.obj(drawable)?.picture.clone();
+                        break;
+                    }
+                }
+                self.ui.dirty = true;
+                Ok(0)
+            }
+            ("Landroid/content/Intent;", "hasExtra" | "removeExtra") => {
+                let key = format!("extra:{}", self.text_of(a()?)?);
+                if n == "removeExtra" {
+                    self.edit(id)?.fields.remove(&key);
+                    Ok(0)
+                } else {
+                    Ok(self.obj(id)?.fields.contains_key(&key) as i64)
+                }
+            }
+            ("Landroid/telephony/PhoneStateListener;", "<init>") => Ok(0),
+            ("Landroid/telephony/TelephonyManager;", "listen") => {
+                self.set(id, "listener", a()?)?;
+                self.set(id, "events", b()?)?;
+                Ok(0)
+            }
+            ("Landroid/content/res/Resources;", "openRawResource") => self.raw_text(a()?),
+            ("Landroid/text/Html;", "fromHtml") => self.html(id),
+            ("Landroid/text/method/LinkMovementMethod;", "getInstance") => self.alloc(c),
+            (_, "setMovementMethod") => self.set(id, "movement", a()?).map(|_| 0),
+            ("Landroid/text/SpannableStringBuilder;", "replace") => self.replace_text(id, args),
+            (_, "setOnEditorActionListener" | "addTextChangedListener") => {
+                self.set(id, n, a()?).map(|_| 0)
+            }
+            ("Landroid/app/Activity;", "getComponentName") => {
+                let obj = self.alloc("Landroid/content/ComponentName;")?;
+                self.set(obj, "activity", id)?;
+                Ok(obj)
+            }
+            ("Landroid/content/pm/PackageManager;", "getActivityInfo") => {
+                let activity = self.field(a()?, "activity")?;
+                let obj = self.alloc("Landroid/content/pm/ActivityInfo;")?;
+                let name = self.string(&self.obj(activity)?.class.clone())?;
+                self.set(
+                    obj,
+                    "Landroid/content/pm/ActivityInfo;.name:Ljava/lang/String;",
+                    name,
+                )?;
+                Ok(obj)
+            }
+            ("Landroid/app/Activity;", "getParentActivityIntent") => self.field(id, "parentIntent"),
+            ("Landroid/view/MenuItem;", "getActionView") => {
+                let view = self.field(id, "actionView")?;
+                if view != 0 {
+                    return Ok(view);
+                }
+                let v = self.alloc("Landroid/widget/SearchView;")?;
+                self.view_init(v, "Landroid/widget/EditText;")?;
+                self.set(id, "actionView", v)?;
+                self.set(self.ui.activity, "searchItem", id)?;
+                Ok(v)
+            }
+            ("Landroid/view/MenuItem;", "isActionViewExpanded") => {
+                Ok((self.field(id, "actionView")? != 0
+                    && self.field(id, "actionView")? == self.ui.focus) as i64)
+            }
+            ("Landroid/view/MenuItem;", "collapseActionView") => {
+                self.ui.focus = 0;
+                Ok(1)
+            }
+            ("Landroid/widget/SearchView;", "setQueryHint") => {
+                self.set(id, "hint", a()?).map(|_| 0)
+            }
+            ("Landroid/widget/SearchView;", "setOnQueryTextListener") => {
+                self.set(id, "query", a()?).map(|_| 0)
+            }
+            ("Landroid/widget/ArrayAdapter;", "getFilter") => {
+                let v = self.alloc("Landroid/widget/Filter;")?;
+                self.set(v, "adapter", id)?;
+                Ok(v)
+            }
+            ("Landroid/widget/Filter;", "filter") => self.filter_list(id, a()?),
+            _ if c.starts_with("Landroid/media/Audio") => self.audio(c, n, s, args),
+            (_, "getPackageManager") => self.alloc("Landroid/content/pm/PackageManager;"),
+            ("Landroid/content/pm/PackageManager;", "getApplicationIcon") => {
+                let pkg = self.text_of(a()?)?;
+                if pkg != self.apk.info.package {
+                    return Err(format!(
+                        "This needs another app ({pkg}). PackageManager.getApplicationIcon is not supported for external apps."
+                    ));
+                }
+                let obj = self.alloc("Landroid/graphics/drawable/BitmapDrawable;")?;
+                self.edit(obj)?.picture =
+                    Some(self.apk.info.icon.clone().ok_or("missing app icon")?);
+                Ok(obj)
+            }
+            ("Landroid/app/Activity;", "recreate") => self.recreate(),
+            ("Landroid/app/Activity;", "setResult") => {
+                self.set(id, "resultCode", a()?)?;
+                self.set(id, "resultData", args.get(2).copied().unwrap_or(0))?;
+                Ok(0)
+            }
+            ("Landroid/app/Activity;", "getActionBar") => {
+                let obj = self.field(id, "bar")?;
+                if obj != 0 {
+                    return Ok(obj);
+                }
+                let obj = self.alloc("Landroid/app/ActionBar;")?;
+                self.set(id, "bar", obj)?;
+                Ok(obj)
+            }
+            (
+                "Landroid/app/ActionBar;",
+                "setDisplayHomeAsUpEnabled" | "setDisplayShowCustomEnabled",
+            ) => self.set(id, n, a()?).map(|_| 0),
+            ("Landroid/app/ActionBar;", "setCustomView") => {
+                let v = if s.starts_with("(I") {
+                    self.inflate(a()?)?
+                } else {
+                    a()?
+                };
+                self.set(id, "custom", v)?;
+                self.set(self.ui.activity, "barCustom", v)?;
+                Ok(0)
+            }
+            ("Landroid/app/ActionBar;", "getCustomView") => self.field(id, "custom"),
+            ("Landroid/widget/Toolbar;", "setNavigationIcon") => {
+                self.image(id, &self.resource_text(a()?)?)?;
+                Ok(0)
+            }
+            ("Landroid/widget/Toolbar;", "setNavigationOnClickListener") => {
+                self.set(id, "click", a()?).map(|_| 0)
+            }
+            ("Landroid/view/LayoutInflater;", "setFactory2") => {
+                self.set(id, "factory", a()?).map(|_| 0)
+            }
+            ("Landroid/os/PowerManager;", "newWakeLock") => {
+                let lock = self.alloc("Landroid/os/PowerManager$WakeLock;")?;
+                self.set(lock, "flags", a()?)?;
+                self.set(lock, "tag", b()?)?;
+                Ok(lock)
+            }
+            ("Landroid/os/PowerManager$WakeLock;", "acquire") => {
+                self.set(id, "deadline", self.now.saturating_add(a()?))?;
+                self.ui.toast = Some("PowerManager cannot keep the host awake".into());
+                Ok(0)
+            }
+            ("Landroid/os/PowerManager$WakeLock;", "release") => {
+                self.set(id, "deadline", 0).map(|_| 0)
+            }
+            ("Landroid/content/res/Resources;", "getStringArray") => self.entries(a()? as usize),
+            ("Landroid/view/Menu;", "findItem") => {
+                for &item in &self.obj(id)?.data {
+                    if self.field(item, "itemId")? == a()? {
+                        return Ok(item);
+                    }
+                }
+                Ok(0)
+            }
+            ("Landroid/view/MenuItem;", "setVisible" | "setChecked") => self
+                .set(
+                    id,
+                    if n == "setVisible" {
+                        "hidden"
+                    } else {
+                        "checked"
+                    },
+                    if n == "setVisible" {
+                        (a()? == 0) as i64
+                    } else {
+                        a()?
+                    },
+                )
+                .map(|_| id),
+            (_, "setEnabled") => self.set(id, "disabled", (a()? == 0) as i64).map(|_| 0),
+            (_, "requestFocus") => {
+                if self.field(id, "edit")? != 0 {
+                    self.ui.focus = id;
+                }
+                Ok(1)
+            }
+            (_, "getItemAtPosition") => {
+                get(&self.obj(self.field(id, "items")?)?.data, a()? as usize)
+            }
+            (_, "getCheckedItemPosition") => Ok(self.field(id, "checkedRow")? - 1),
+            (_, "getCheckedItemCount") => Ok((self.field(id, "checkedRow")? != 0) as i64),
+            (_, "findViewById") if a()? == 0x0102ffff => self.toolbar(),
+            (_, "getString") if s.starts_with("(I[Ljava/lang/Object;") => {
+                let fmt = self.string(&self.resource_text(a()?)?)?;
+                self.format_args(fmt, b()?)
+            }
+            (
+                "Landroid/text/SpannableStringBuilder;" | "Landroid/text/SpannableString;",
+                "<init>" | "append" | "valueOf",
+            ) => {
+                let (v, t) = if n == "valueOf" {
+                    (self.alloc(c)?, id)
+                } else {
+                    (id, args.get(1).copied().unwrap_or(0))
+                };
+                if t != 0 {
+                    let text = self.text_of(t)?;
+                    self.charge(2 * text.len())?;
+                    self.edit(v)?.text.push_str(&text);
+                }
+                Ok(v)
+            }
+            ("Landroid/text/SpannableString;", "length") => {
+                Ok(self.obj(id)?.text.encode_utf16().count() as i64)
+            }
+            ("Landroid/text/style/ForegroundColorSpan;", "<init>") => {
+                self.set(id, "color", a()?).map(|_| 0)
+            }
+            ("Landroid/text/SpannableString;", "setSpan") => {
+                self.charge(64)?;
+                self.edit(id)?
+                    .data
+                    .extend_from_slice(args.get(1..5).ok_or(BAD)?);
+                Ok(0)
+            }
+            ("Landroid/graphics/PointF;", "<init>" | "set") => {
+                if args.len() > 1 {
+                    self.set(id, "Landroid/graphics/PointF;.x:F", a()?)?;
+                    self.set(id, "Landroid/graphics/PointF;.y:F", b()?)?;
+                }
+                Ok(0)
+            }
+            ("Landroid/graphics/Color;", "HSVToColor") if args.len() == 1 => self.hsv(id),
+            ("Landroid/graphics/Color;", "parseColor") => {
+                let name = self.text_of(id)?;
+                let hex = name
+                    .strip_prefix('#')
+                    .ok_or("Color.parseColor name is not supported")?;
+                let color = u32::from_str_radix(hex, 16).map_err(|_| "invalid color")?;
+                Ok((if hex.len() == 6 {
+                    color | 0xff000000
+                } else {
+                    color
+                }) as i32 as i64)
+            }
+            ("Landroid/graphics/Paint;", "<init>") if s == "(Landroid/graphics/Paint;)V" => {
+                for k in ["color", "stroke", "textSize", "setStyle", "setAntiAlias"] {
+                    if let Some(&v) = self.obj(a()?)?.fields.get(k) {
+                        self.set(id, k, v)?;
+                    }
+                }
+                Ok(0)
+            }
+            ("Landroid/graphics/Paint;", "setARGB") => {
+                let color = i32::from_be_bytes([
+                    a()? as u8,
+                    b()? as u8,
+                    get(args, 3)? as u8,
+                    get(args, 4)? as u8,
+                ]);
+                self.set(id, "color", color as i64).map(|_| 0)
+            }
+            ("Landroid/graphics/Paint;", "setStyle" | "setAntiAlias") => {
+                self.set(id, n, a()?).map(|_| 0)
+            }
+            ("Landroid/graphics/Canvas;", "<init>") if s == "(Landroid/graphics/Bitmap;)V" => {
+                self.set(id, "bitmap", a()?).map(|_| 0)
+            }
+            ("Landroid/widget/ArrayAdapter;", "createFromResource") => {
+                let items = self.entries(a()? as usize)?;
+                let adapter = self.alloc(c)?;
+                self.set(adapter, "items", items)?;
+                Ok(adapter)
+            }
+            (surface::DRAWER, _) => self.drawer(id, n, args.get(1).copied().unwrap_or(0)),
+            ("Landroid/view/SurfaceView;", "getHolder") | ("Landroid/view/SurfaceHolder;", _) => {
+                self.holder(id, n, args.get(1).copied().unwrap_or(0))
+            }
+            ("Ljava/lang/Thread;", "sleep") => self.park(0, n, id),
+            ("Ljava/lang/Thread;", "join") if args.len() == 1 => self.park(id, n, 0),
+            (
+                "Ljava/util/concurrent/Executors;",
+                "newFixedThreadPool" | "newCachedThreadPool" | "newSingleThreadExecutor",
+            ) => self.alloc("Ljava/util/concurrent/ExecutorService;"),
+            ("Ljava/util/concurrent/ScheduledThreadPoolExecutor;", "<init>") => {
+                self.set(id, "size", a()?).map(|_| 0)
+            }
+            (
+                "Ljava/util/concurrent/ScheduledThreadPoolExecutor;",
+                "schedule" | "scheduleAtFixedRate",
+            ) => {
+                let period = if n == "schedule" {
+                    0
+                } else {
+                    get(args, 4)?.max(1)
+                };
+                self.spawn(id, a()?, b()?, period, None)?;
+                let future = self.alloc("Ljava/util/concurrent/ScheduledFuture;")?;
+                self.set(future, "task", a()?)?;
+                Ok(future)
+            }
+            (
+                "Ljava/util/concurrent/Executor;" | "Ljava/util/concurrent/ExecutorService;",
+                "execute",
+            ) => self.spawn(id, a()?, 0, 0, None).map(|_| 0),
+            (
+                "Ljava/util/concurrent/ExecutorService;"
+                | "Ljava/util/concurrent/ScheduledThreadPoolExecutor;",
+                "shutdown",
+            ) => {
+                self.work.cancel(id);
+                self.set(id, "shutdown", 1).map(|_| 0)
+            }
+            ("Landroid/os/AsyncTask;", "<init>" | "onPostExecute" | "onPreExecute") => Ok(0),
+            ("Landroid/os/AsyncTask;", "execute") => {
+                self.callback(id, "onPreExecute", "()V", &[])?;
+                self.spawn(id, id, 0, 0, Some(a()?))?;
+                Ok(id)
+            }
+            ("Landroid/view/Window;", "setSoftInputMode") => {
+                self.set(id, "softInput", a()?).map(|_| 0)
+            }
+            ("Landroid/content/Intent;", "getExtras") => {
+                let extras: Vec<_> = self
+                    .obj(id)?
+                    .fields
+                    .iter()
+                    .filter(|(k, _)| k.starts_with("extra:"))
+                    .map(|(k, v)| (k.clone(), *v))
+                    .collect();
+                if extras.is_empty() {
+                    return Ok(0);
+                }
+                let obj = self.alloc("Landroid/os/Bundle;")?;
+                for (k, v) in extras {
+                    self.set(obj, &k, v)?;
+                }
+                Ok(obj)
+            }
+            ("Landroid/os/Vibrator;", "hasVibrator") => Ok(self.ui.vibrator.is_some() as i64),
+            ("Landroid/os/Vibrator;", "vibrate") if s == "(J)V" => {
+                let duration = a()?.clamp(0, 10000) as u64;
+                if let Some(handler) = &mut self.ui.vibrator {
+                    handler(duration)
+                } else {
+                    let message = "Vibrator.vibrate is unavailable on this host".to_string();
+                    if self.apk.problems.len() < 128 && !self.apk.problems.contains(&message) {
+                        self.apk.problems.push(message.clone());
+                    }
+                    self.ui.toast = Some(message);
+                }
+                Ok(0)
+            }
             (_, "getSystemService") if s.starts_with("(Ljava/lang/String;") => {
                 let service = self.text_of(a()?)?;
+                if service == "phone" {
+                    return self.alloc("Landroid/telephony/TelephonyManager;");
+                }
+                if service == "power" {
+                    return self.alloc("Landroid/os/PowerManager;");
+                }
+                if service == "vibrator" {
+                    return self.alloc("Landroid/os/Vibrator;");
+                }
                 if service == "layout_inflater" {
                     return self.alloc("Landroid/view/LayoutInflater;");
                 }
@@ -29,6 +492,9 @@ impl Vm {
                     format!("{kind}/{name}")
                 };
                 let pkg = self.text_of(get(args, 3)?)?;
+                if pkg == "android" && key == "id/action_bar" {
+                    return Ok(0x0102ffff);
+                }
                 if pkg == "android" {
                     return Err(format!("system resource android:{key} is not supported"));
                 }
@@ -455,10 +921,18 @@ impl Vm {
                         .unwrap_or(args.get(2).copied().unwrap_or(0)))
                 }
             }
-            (_, "startActivity") => {
+            (_, "startActivity" | "startActivityForResult") => {
                 let v = a()?;
                 let ty = self.text_of(self.field(v, "target")?)?;
+                if !self.apk.program.supers.contains_key(&ty) {
+                    return Err(format!(
+                        "This needs another app. External {n} is not supported."
+                    ));
+                }
                 self.launch(&ty, v)?;
+                if n == "startActivityForResult" {
+                    self.set(self.ui.activity, "requestCode", b()?)?;
+                }
                 Ok(0)
             }
             (_, "getApplicationContext" | "getApplication") => Ok(self.ui.application),
@@ -537,11 +1011,17 @@ impl Vm {
             }
             ("Ljava/lang/Thread;", "start") => {
                 let task = self.field(id, "task")?;
-                self.schedule(if task == 0 { id } else { task }, 0, 0)?;
+                self.spawn(id, if task == 0 { id } else { task }, 0, 0, None)?;
                 Ok(0)
             }
             ("Ljava/util/Timer;", "schedule" | "scheduleAtFixedRate") => {
-                self.schedule(a()?, b()?, args.get(4).copied().unwrap_or(0).max(0))?;
+                self.spawn(
+                    id,
+                    a()?,
+                    b()?,
+                    args.get(4).copied().unwrap_or(0).max(0),
+                    None,
+                )?;
                 self.set(a()?, "timer", id)?;
                 Ok(0)
             }
@@ -563,6 +1043,7 @@ impl Vm {
                 "Landroid/os/CountDownTimer;" | "Ljava/util/TimerTask;" | "Ljava/util/Timer;",
                 "cancel",
             ) => {
+                self.work.cancel(id);
                 let heap = &self.heap;
                 self.ui.queue.retain(|_, v| {
                     v.0 != id
@@ -866,11 +1347,58 @@ impl Vm {
         }
     }
     fn canvas(&mut self, n: &str, s: &str, args: &[i64]) -> Result<i64> {
+        let bitmap = self.field(get(args, 0)?, "bitmap")?;
+        if bitmap != 0 {
+            return self.raster(bitmap, n, args);
+        }
         let area = self.ui.origin;
         let scale = self.ui.screen.density;
         let arg = |i| get(args, i);
         let f = |i| arg(i).map(|v| float(v) / scale);
         match n {
+            "translate" => {
+                self.ui.origin.x += f(1)?;
+                self.ui.origin.y += f(2)?;
+                return Ok(0);
+            }
+            "clipRect" if args.len() == 2 => {
+                let coord = |k| {
+                    self.field(arg(1)?, &format!("Landroid/graphics/Rect;.{k}:I"))
+                        .map(|v| v as f32 / scale)
+                };
+                let x = coord("left")?;
+                let y = coord("top")?;
+                let w = coord("right")? - x;
+                let h = coord("bottom")? - y;
+                self.draw(Draw::Clip {
+                    x: area.x + x,
+                    y: area.y + y,
+                    w,
+                    h,
+                })?;
+                self.ui.clips += 1;
+                return Ok((w > 0. && h > 0.) as i64);
+            }
+            "drawRoundRect" if args.len() == 5 => {
+                let coord = |k| {
+                    self.field(arg(1)?, &format!("Landroid/graphics/RectF;.{k}:F"))
+                        .map(|v| float(v) / scale)
+                };
+                let x = coord("left")?;
+                let y = coord("top")?;
+                let w = coord("right")? - x;
+                let h = coord("bottom")? - y;
+                let paint = arg(4)?;
+                self.draw(Draw::Rect {
+                    x: area.x + x,
+                    y: area.y + y,
+                    w,
+                    h,
+                    radius: f(2)?,
+                    color: self.field(paint, "color")? as u32,
+                })?;
+                return Ok(0);
+            }
             "getWidth" => return Ok((area.w * scale) as i64),
             "getHeight" => return Ok((area.h * scale) as i64),
             "drawColor" => {
@@ -885,6 +1413,19 @@ impl Vm {
                 return Ok(0);
             }
             _ => (),
+        }
+        if n == "drawBitmap" && s.contains("Matrix;") {
+            let picture = self.obj(arg(1)?)?.picture.clone().ok_or("missing bitmap")?;
+            let m = arg(2)?;
+            let transform = |k| self.field(m, k).map(float);
+            self.draw(Draw::Picture {
+                x: area.x + transform("tx")? / scale,
+                y: area.y + transform("ty")? / scale,
+                w: picture.width as f32 * transform("sx")? / scale,
+                h: picture.height as f32 * transform("sy")? / scale,
+                picture,
+            })?;
+            return Ok(0);
         }
         if n == "drawBitmap" && s.starts_with("(Landroid/graphics/Bitmap;FF") {
             let picture = self.obj(arg(1)?)?.picture.clone().ok_or("missing bitmap")?;

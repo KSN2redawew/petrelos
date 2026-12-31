@@ -5,7 +5,7 @@ pub(super) trait At<T> {
 }
 impl<T> At<T> for [T] {
     fn at(&self, i: usize) -> Result<&T> {
-        self.get(i).ok_or(BAD.into())
+        self.get(i).ok_or_else(|| BAD.into())
     }
 }
 type Name = Arc<str>;
@@ -37,6 +37,7 @@ pub(super) struct Dex {
     pub strings: Vec<Name>,
     pub types: Vec<Name>,
     pub fields: Vec<Name>,
+    pub slots: Vec<Option<usize>>,
     pub methods: Vec<Method>,
 }
 #[derive(Default)]
@@ -98,6 +99,12 @@ impl Program {
                 prog.parse(b).map_err(|e| format!("{name}: {e}"))?;
             }
         }
+        let slots: BTreeMap<_, _> = prog
+            .declared
+            .keys()
+            .enumerate()
+            .map(|(i, k)| (k.as_str(), i))
+            .collect();
         for d in &mut prog.files {
             for f in &mut d.fields {
                 let (mut c, suffix) = f.split_once('.').ok_or(BAD)?;
@@ -111,6 +118,7 @@ impl Program {
                     };
                     c = parent;
                 }
+                d.slots.push(slots.get(f.as_ref()).copied());
             }
         }
         Ok(prog)
@@ -481,5 +489,34 @@ fn damaged_tables() {
         };
         let _ = p.parse(&bytes);
         bytes[i..i + 4].copy_from_slice(&saved)
+    }
+}
+#[test]
+fn mutations() {
+    let mut state = 1234567u32;
+    for fixture in [
+        include_bytes!("../tests/apps/Target.apk").as_slice(),
+        include_bytes!("../tests/apps/Counter.apk").as_slice(),
+    ] {
+        let dex = zip(fixture).unwrap().remove("classes.dex").unwrap();
+        for i in 0..1500 {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            let mut data = if i % 2 == 0 {
+                fixture.to_vec()
+            } else {
+                dex.clone()
+            };
+            let pos = state as usize % data.len();
+            data[pos] ^= 1 << (state >> 29);
+            if i % 2 == 0 {
+                let _ = Apk::read(data);
+            } else {
+                let mut p = Program {
+                    left: 16 << 20,
+                    ..Program::default()
+                };
+                let _ = p.parse(&data);
+            }
+        }
     }
 }

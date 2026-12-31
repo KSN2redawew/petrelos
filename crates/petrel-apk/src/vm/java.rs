@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 mod date;
+mod json;
 mod pattern;
 use super::{math::*, *};
 
@@ -45,7 +46,7 @@ impl Vm {
             _ => v.to_string(),
         })
     }
-    fn format_args(&mut self, fmt: i64, arr: i64) -> Result<i64> {
+    pub(super) fn format_args(&mut self, fmt: i64, arr: i64) -> Result<i64> {
         let pattern = self.text_of(fmt)?;
         let mut chars = pattern.chars();
         let mut i = 0;
@@ -69,6 +70,11 @@ impl Vm {
                 }
                 c = chars.next().ok_or(BAD)?
             }
+            if c == '$' {
+                i = width.checked_sub(1).ok_or(BAD)?;
+                width = 0;
+                c = chars.next().ok_or(BAD)?;
+            }
             let mut places = 6;
             if c == '.' {
                 places = chars.next().and_then(|v| v.to_digit(10)).ok_or(BAD)? as usize;
@@ -90,12 +96,100 @@ impl Vm {
         }
         self.string(&out)
     }
+    fn array_tree(&mut self, ty: &str, dims: &[i64]) -> Result<i64> {
+        let len = get(dims, 0)? as i32;
+        if len < 0 {
+            return self.raise("NegativeArraySizeException");
+        }
+        self.step(len as usize)?;
+        self.charge(len as usize * 8)?;
+        let out = self.alloc(&format!("{}{ty}", "[".repeat(dims.len())))?;
+        let mut data = vec![0; len as usize];
+        if dims.len() > 1 {
+            for slot in &mut data {
+                *slot = self.array_tree(ty, &dims[1..])?;
+            }
+        }
+        self.edit(out)?.data = data;
+        Ok(out)
+    }
     pub(super) fn java(&mut self, c: &str, n: &str, s: &str, args: &[i64]) -> Result<i64> {
         let arg = |i| get(args, i);
         let id = args.first().copied().unwrap_or(0);
         let a = || arg(1);
         let b = || arg(2);
         match (c, n) {
+            ("Ljava/lang/String;", "toCharArray") => {
+                let text = self.text_of(id)?;
+                self.charge(text.len() * 8)?;
+                let v = self.alloc("[C")?;
+                self.edit(v)?.data = text.encode_utf16().map(i64::from).collect();
+                Ok(v)
+            }
+            ("Ljava/lang/String;", "<init>") if s == "([C)V" => {
+                self.charge(self.obj(a()?)?.data.len() * 3)?;
+                let units: Vec<_> = self.obj(a()?)?.data.iter().map(|&v| v as u16).collect();
+                self.edit(id)?.text = String::from_utf16_lossy(&units);
+                Ok(0)
+            }
+            ("Ljava/lang/Character;", "isLetter") => {
+                Ok(char::from_u32(id as u32).is_some_and(char::is_alphabetic) as i64)
+            }
+            ("Lorg/json/JSONArray;", _) => self.json_array(n, s, args),
+            ("Ljava/util/GregorianCalendar;", _) => self.dates("Ljava/util/Calendar;", n, s, args),
+            (
+                "Ljava/io/BufferedReader;"
+                | "Ljava/io/InputStreamReader;"
+                | "Ljava/io/InputStream;",
+                _,
+            ) => self.reader(c, n, s, args),
+            ("Ljava/lang/System;", "getProperty") if self.text_of(id)? == "line.separator" => {
+                self.string("\n")
+            }
+            ("Ljava/lang/reflect/Array;", "newInstance")
+                if s.ends_with(";[I)Ljava/lang/Object;") =>
+            {
+                let dims = &self.obj(a()?)?.data;
+                if dims.len() > 8 {
+                    return Err("array dimensions limit".into());
+                }
+                self.array_tree(&self.text_of(id)?, &dims.clone())
+            }
+            (_, "clone") if c.starts_with('[') => {
+                self.charge(self.obj(id)?.data.len() * 8)?;
+                let out = self.alloc(c)?;
+                self.edit(out)?.data = self.obj(id)?.data.clone();
+                Ok(out)
+            }
+            ("Ljava/util/Random;", "nextGaussian") => {
+                let u = float(self.java(c, "nextFloat", "()F", args)?) as f64;
+                let v = float(self.java(c, "nextFloat", "()F", args)?) as f64;
+                Ok(wide(
+                    (-2. * (1. - u).ln()).sqrt() * (std::f64::consts::TAU * v).cos(),
+                ))
+            }
+            ("Ljava/util/StringTokenizer;", "<init>") if args.len() == 3 => {
+                let text = self.text_of(a()?)?;
+                let sep = self.text_of(b()?)?;
+                self.step(text.len().saturating_mul(sep.len().max(1)))?;
+                for part in text.split(|c| sep.contains(c)).filter(|x| !x.is_empty()) {
+                    self.charge(16)?;
+                    let v = self.string(part)?;
+                    self.edit(id)?.data.push(v);
+                }
+                Ok(0)
+            }
+            ("Ljava/util/StringTokenizer;", "hasMoreElements" | "nextToken") => {
+                let pos = self.field(id, "pos")? as usize;
+                let data = &self.obj(id)?.data;
+                if n == "hasMoreElements" {
+                    return Ok((pos < data.len()) as i64);
+                }
+                let v = get(data, pos)?;
+                self.set(id, "pos", pos as i64 + 1)?;
+                Ok(v)
+            }
+            ("Ljava/lang/Double;", "isNaN") => Ok(double(id).is_nan() as i64),
             ("Ljava/util/Collections;" | "Ljava/util/Arrays;", "sort")
                 if args.len() == 1 || s.contains("Comparator;") && args.len() == 2 =>
             {
@@ -248,6 +342,9 @@ impl Vm {
                     }
                 };
                 match n {
+                    "compareTo" if c == "Ljava/lang/Integer;" => {
+                        Ok(self.field(id, "value")?.cmp(&self.field(a()?, "value")?) as i64)
+                    }
                     "parseInt" | "parseLong" | "parseDouble" | "parseFloat" | "parseBoolean"
                         if args.len() == 1 =>
                     {
@@ -284,6 +381,7 @@ impl Vm {
                     let out = match n {
                         "abs" => v.abs(),
                         "sqrt" => v.sqrt(),
+                        "hypot" => v.hypot(w()?),
                         "pow" => v.powf(w()?),
                         "sin" => v.sin(),
                         "cos" => v.cos(),
@@ -364,6 +462,12 @@ impl Vm {
             ) => self.dates(c, n, s, args),
             ("Ljava/util/Locale;", "getDefault") => self.alloc(c),
             ("Ljava/util/Locale;", "getLanguage") => self.string("en"),
+            ("Ljava/util/Arrays;", "asList") => {
+                let obj = self.alloc("Ljava/util/ArrayList;")?;
+                self.charge(self.obj(id)?.data.len() * 8)?;
+                self.edit(obj)?.data = self.obj(id)?.data.clone();
+                Ok(obj)
+            }
             ("Ljava/util/Arrays;", "fill") if args.len() == 2 => {
                 self.step(self.obj(id)?.data.len())?;
                 self.edit(id)?.data.fill(a()?);
@@ -375,7 +479,13 @@ impl Vm {
                 Ok(0)
             }
             (
-                "Ljava/util/ArrayList;"
+                "Ljava/util/ArrayDeque;"
+                | "Ljava/util/concurrent/ConcurrentSkipListMap;"
+                | "Ljava/util/concurrent/ConcurrentNavigableMap;"
+                | "Ljava/util/concurrent/LinkedBlockingDeque;"
+                | "Ljava/util/Deque;"
+                | "Ljava/util/NavigableSet;"
+                | "Ljava/util/ArrayList;"
                 | "Ljava/util/LinkedList;"
                 | "Ljava/util/concurrent/CopyOnWriteArrayList;"
                 | "Ljava/util/List;"
@@ -435,7 +545,89 @@ impl Vm {
             }
         }
         match n {
+            "<init>" if s == "(Ljava/util/Collection;)V" => {
+                self.charge(self.obj(a()?)?.data.len() * 8)?;
+                self.edit(id)?.data = self.obj(a()?)?.data.clone();
+                Ok(0)
+            }
             "<init>" if s == "()V" || s == "(I)V" => Ok(0),
+            "addAll" => {
+                let source = a()?;
+                let n = self.obj(source)?.data.len();
+                self.charge(n * 16)?;
+                self.step(n)?;
+                let values = self.obj(source)?.data.clone();
+                self.edit(id)?.data.extend(values);
+                Ok((n != 0) as i64)
+            }
+            "push" | "addFirst" => {
+                self.step(len)?;
+                self.charge(16)?;
+                self.edit(id)?.data.insert(0, a()?);
+                Ok(0)
+            }
+            "peek" if len == 0 => Ok(0),
+            "peek" => get(&self.obj(id)?.data, 0),
+            "pop" | "removeFirst" | "removeLast" | "getLast" | "peekFirst" => {
+                if len == 0 && n == "peekFirst" {
+                    return Ok(0);
+                }
+                let i = if n == "pop" || n.ends_with("First") {
+                    0
+                } else {
+                    len.saturating_sub(1)
+                };
+                let val = get(&self.obj(id)?.data, i)?;
+                if n == "pop" || n.starts_with("remove") {
+                    self.step(len - i)?;
+                    self.edit(id)?.data.remove(i);
+                }
+                Ok(val)
+            }
+            "toArray" if args.len() == 2 => {
+                self.charge(8 * len)?;
+                let ty = self.obj(a()?)?.class.clone();
+                let result = if self.obj(a()?)?.data.len() >= len {
+                    a()?
+                } else {
+                    self.alloc(&ty)?
+                };
+                let data = self.obj(id)?.data.clone();
+                let dst = &mut self.edit(result)?.data;
+                if dst.len() > len {
+                    dst[..len].copy_from_slice(&data);
+                    dst[len] = 0;
+                } else {
+                    *dst = data
+                }
+                Ok(result)
+            }
+            "ceilingKey" | "navigableKeySet" | "descendingKeySet" | "values" if map => {
+                self.step(len.saturating_mul(16))?;
+                self.charge(len * 16)?;
+                let mut entries = vec![];
+                for pair in self.obj(id)?.data.chunks_exact(2) {
+                    entries.push((self.field(pair[0], "value")?, pair[0], pair[1]));
+                }
+                entries.sort_unstable();
+                if n == "ceilingKey" {
+                    let k = self.field(a()?, "value")?;
+                    return Ok(entries.into_iter().find(|p| p.0 >= k).map_or(0, |p| p.1));
+                }
+                if n == "descendingKeySet" {
+                    entries.reverse()
+                }
+                let v = self.alloc(if n == "values" {
+                    "Ljava/util/Collection;"
+                } else {
+                    "Ljava/util/NavigableSet;"
+                })?;
+                self.edit(v)?.data = entries
+                    .into_iter()
+                    .map(|p| if n == "values" { p.2 } else { p.1 })
+                    .collect();
+                Ok(v)
+            }
             "size" => Ok((len / stride) as i64),
             "isEmpty" => Ok((len == 0) as i64),
             "clear" => {

@@ -115,11 +115,23 @@ impl Vm {
     pub(super) fn regex(&mut self, c: &str, n: &str, s: &str, args: &[i64]) -> Result<i64> {
         let id = get(args, 0)?;
         match n {
-            "compile" if args.len() == 1 => {
-                Pattern::parse(&self.text_of(id)?)?;
+            "compile" if matches!(args.len(), 1 | 2) => {
+                // Store the source and build the matcher only on first use.
+                if self.obj(id)?.text.len() > 1024 {
+                    return Err("Pattern size limit".into());
+                }
                 let v = self.alloc(c)?;
                 self.set(v, "pattern", id)?;
+                self.set(v, "flags", args.get(1).copied().unwrap_or(0))?;
                 Ok(v)
+            }
+            "reset" => {
+                self.set(id, "offset", 0)?;
+                self.set(id, "matched", 0)?;
+                if args.len() > 1 {
+                    self.set(id, "input", get(args, 1)?)?;
+                }
+                Ok(id)
             }
             "matcher" => {
                 let v = self.alloc("Ljava/util/regex/Matcher;")?;

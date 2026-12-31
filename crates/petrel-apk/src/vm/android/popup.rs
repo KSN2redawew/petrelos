@@ -23,7 +23,14 @@ impl Vm {
             }
             for i in 0..count {
                 let item = get(&self.obj(id)?.data, i)?;
+                if self.field(item, "hidden")? != 0 {
+                    continue;
+                }
                 let row = self.widget("Landroid/widget/Button;", &self.text_of(item)?)?;
+                if self.obj(item)?.fields.contains_key("checked") {
+                    self.set(row, "toggle", 1)?;
+                    self.set(row, "checked", self.field(item, "checked")?)?;
+                }
                 self.set(row, "menuItem", item)?;
                 self.add(root, row)?;
             }
@@ -48,6 +55,9 @@ impl Vm {
                     },
                     &self.text_of(text)?,
                 )?;
+                if key == "Message" {
+                    self.set(id, "messageView", row)?;
+                }
                 if button {
                     self.set(row, "dialog", id)?;
                     self.set(
@@ -136,6 +146,8 @@ impl Vm {
     ) -> Result<i64> {
         match n {
             "<init>" => Ok(0),
+            "getContext" => Ok(self.ui.activity),
+            "findViewById" if get(args, 1)? == 0x0102000b => self.field(id, "messageView"),
             "setTitle" | "setMessage" | "setPositiveButton" | "setNegativeButton"
             | "setNeutralButton" => {
                 let key = n.strip_prefix("set").ok_or(BAD)?;

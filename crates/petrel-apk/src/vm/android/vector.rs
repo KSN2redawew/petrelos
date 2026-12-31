@@ -196,6 +196,7 @@ impl Vm {
             }
         }
         self.edit(id)?.picture = Some(Picture {
+            identity: picture_id(),
             width: w as u32,
             height: h as u32,
             rgba: rgba.into(),

@@ -12,6 +12,18 @@ struct Utc {
     millis: i64,
 }
 impl Utc {
+    fn midnight(y: i64, m: i64, d: i64) -> Result<i64> {
+        if !(1..=9999).contains(&y) || !(0..12).contains(&m) || !(1..=31).contains(&d) {
+            return Err("GregorianCalendar date range".into());
+        }
+        let leaps = |y: i64| y / 4 - y / 100 + y / 400;
+        let mut days = (y - 1970) * 365 + leaps(y - 1) - leaps(1969);
+        days += [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334][m as usize] + d - 1;
+        if m >= 2 {
+            days += leaps(y) - leaps(y - 1)
+        }
+        Ok(days * 86400000)
+    }
     fn from(ms: i64) -> Result<Self> {
         let days = ms.div_euclid(86400000);
         let first = 1970 + days.div_euclid(146097) * 400;
@@ -84,9 +96,41 @@ impl Vm {
         let id = args.first().copied().unwrap_or(0);
         let a = || get(args, 1);
         match (c, n) {
+            ("Ljava/text/DateFormat;", "getDateTimeInstance") if args.is_empty() => {
+                let v = self.alloc(c)?;
+                let pat = self.string("yyyy-MM-dd HH:mm:ss")?;
+                self.set(v, "pattern", pat)?;
+                Ok(v)
+            }
+            ("Ljava/text/DateFormat;", "getDateInstance" | "getTimeInstance") => {
+                let v = self.alloc(c)?;
+                let pat = self.string(if n == "getDateInstance" {
+                    "yyyy-MM-dd"
+                } else {
+                    "HH:mm:ss"
+                })?;
+                self.set(v, "pattern", pat)?;
+                Ok(v)
+            }
             ("Ljava/util/Date;", "<init>") if s == "()V" || s == "(J)V" => self
                 .set(id, "time", args.get(1).copied().unwrap_or(self.now))
                 .map(|_| 0),
+            ("Ljava/util/Calendar;", "<init>") if s == "(III)V" => self
+                .set(
+                    id,
+                    "time",
+                    Utc::midnight(a()?, get(args, 2)?, get(args, 3)?)?,
+                )
+                .map(|_| 0),
+            ("Ljava/util/Calendar;", "compareTo") => {
+                Ok(self.field(id, "time")?.cmp(&self.field(a()?, "time")?) as i64)
+            }
+            ("Ljava/util/Calendar;", "add") if matches!(a()?, 5 | 6) => {
+                let t = self
+                    .field(id, "time")?
+                    .wrapping_add(get(args, 2)?.wrapping_mul(86400000));
+                self.set(id, "time", t).map(|_| 0)
+            }
             ("Ljava/util/Calendar;", "getInstance") => {
                 let v = self.alloc(c)?;
                 self.set(v, "time", self.now)?;
@@ -136,7 +180,14 @@ impl Vm {
                 if pattern.len() > 512 {
                     return Err("date format limit".into());
                 }
-                let time = Utc::from(self.field(a()?, "time")?)?;
+                let time = Utc::from(self.field(
+                    a()?,
+                    if self.obj(a()?)?.class == "Ljava/lang/Long;" {
+                        "value"
+                    } else {
+                        "time"
+                    },
+                )?)?;
                 self.string(&time.format(&pattern)?)
             }
             _ => missing(c, n, s),

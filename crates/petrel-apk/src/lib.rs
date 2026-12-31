@@ -22,7 +22,8 @@ trait Read {
 }
 impl Read for [u8] {
     fn part(&self, i: usize, n: usize) -> Result<&[u8]> {
-        self.get(i..i.checked_add(n).ok_or(BAD)?).ok_or(BAD.into())
+        self.get(i..i.checked_add(n).ok_or(BAD)?)
+            .ok_or_else(|| BAD.into())
     }
 }
 fn crc32(bytes: &[u8]) -> u32 {
@@ -101,9 +102,15 @@ fn zip(b: &[u8]) -> Result<Map<Vec<u8>>> {
 }
 #[derive(Clone, Debug)]
 pub struct Picture {
+    pub identity: u64,
     pub width: u32,
     pub height: u32,
     pub rgba: Arc<[u8]>,
+}
+fn picture_id() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 fn picture(data: &[u8]) -> Result<Picture> {
     let mut d = png::Decoder::new(std::io::Cursor::new(data));
@@ -127,6 +134,7 @@ fn picture(data: &[u8]) -> Result<Picture> {
         })
     }
     Ok(Picture {
+        identity: picture_id(),
         width: w,
         height: h,
         rgba: rgba.into(),
@@ -397,6 +405,7 @@ pub struct Apk {
     res: Resources,
     application: String,
     theme: usize,
+    activity_themes: Map<usize>,
     problems: Vec<String>,
 }
 impl Apk {
@@ -418,6 +427,7 @@ impl Apk {
             res: Resources::default(),
             application: String::new(),
             theme: 0,
+            activity_themes: Map::new(),
             problems: vec![],
         };
         if let Some(b) = apk.files.get("resources.arsc") {
@@ -492,7 +502,16 @@ impl Apk {
                         _ => (),
                     }
                 }
-                "activity" => activity = class(s("name")?),
+                "activity" => {
+                    activity = class(s("name")?);
+                    if let Some(theme) = t.attrs.get("theme") {
+                        metadata_left = metadata_left
+                            .checked_sub(activity.len() + 128)
+                            .ok_or("activity metadata limit")?;
+                        apk.activity_themes
+                            .insert(format!("L{};", activity.replace('.', "/")), theme.1);
+                    }
+                }
                 "activity-alias" => activity = class(s("targetActivity")?),
                 "intent-filter" => {
                     main = false;

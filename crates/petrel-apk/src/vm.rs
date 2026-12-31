@@ -1,20 +1,30 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::{dex::*, *};
 pub(super) mod android;
+mod cache;
 mod java;
 mod math;
+mod scan;
+mod work;
 #[derive(Default)]
 struct Obj {
     picture: Option<Picture>,
     class: String,
     fields: Map<i64>,
+    slots: BTreeMap<usize, i64>,
     data: Vec<i64>,
     text: String,
 }
 pub struct Vm {
+    cache: cache::Cache,
+    work: work::Workers,
     ui: android::Ui,
     apk: Apk,
     heap: Vec<Obj>,
+    free: Vec<usize>,
+    collect_at: usize,
+    budget: usize,
+    instructions: u64,
     left: usize,
     steps: usize,
     now: i64,
@@ -32,7 +42,7 @@ fn put(v: &mut [i64], i: usize, x: i64) -> Result<()> {
     Ok(())
 }
 fn jump(p: usize, off: i32) -> Result<usize> {
-    p.checked_add_signed(off as isize).ok_or(BAD.into())
+    p.checked_add_signed(off as isize).ok_or_else(|| BAD.into())
 }
 fn pair(w: &[usize], p: usize) -> Result<i32> {
     Ok((*w.at(p)? | (*w.at(p + 1)? << 16)) as i32)
@@ -53,11 +63,17 @@ fn arguments(w: &[usize], p: usize, r: &[i64], range: bool) -> Result<Vec<i64>> 
 impl Vm {
     pub fn new(apk: Apk) -> Result<Self> {
         let mut vm = Self {
+            cache: cache::Cache::default(),
+            work: work::Workers::default(),
             ui: android::Ui::default(),
             apk,
             heap: vec![Obj::default()],
+            free: vec![],
+            collect_at: 60 << 20,
+            budget: 4000000,
+            instructions: 0,
             left: 64 << 20,
-            steps: 500000,
+            steps: 4000000,
             now: 0,
             depth: 0,
             statics: Map::new(),
@@ -82,12 +98,16 @@ impl Vm {
     }
     fn alloc(&mut self, class: &str) -> Result<i64> {
         self.charge(320 + class.len())?;
-        let id = self.heap.len() as i64;
-        self.heap.push(Obj {
+        let object = Obj {
             class: class.into(),
             ..Obj::default()
-        });
-        Ok(id)
+        };
+        if let Some(i) = self.free.pop() {
+            self.heap[i] = object;
+            return Ok(i as i64);
+        }
+        self.heap.push(object);
+        Ok((self.heap.len() - 1) as i64)
     }
     fn obj(&self, id: i64) -> Result<&Obj> {
         if id == 0 {
@@ -99,7 +119,7 @@ impl Vm {
         if id == 0 {
             return Err("null receiver".into());
         }
-        self.heap.get_mut(id as usize).ok_or(BAD.into())
+        self.heap.get_mut(id as usize).ok_or_else(|| BAD.into())
     }
     fn set(&mut self, id: i64, k: &str, v: i64) -> Result<()> {
         if !self.obj(id)?.fields.contains_key(k) {
@@ -145,7 +165,8 @@ impl Vm {
             "Landroid/widget/LinearLayout;"
             | "Landroid/widget/FrameLayout;"
             | "Landroid/widget/RelativeLayout;" => "Landroid/view/ViewGroup;",
-            "Landroid/view/ViewGroup;"
+            "Landroid/view/SurfaceView;"
+            | "Landroid/view/ViewGroup;"
             | "Landroid/widget/TextView;"
             | "Landroid/widget/ImageView;" => "Landroid/view/View;",
             "Landroid/app/Activity;" | "Landroid/app/Application;" => "Landroid/content/Context;",
@@ -204,7 +225,7 @@ impl Vm {
     }
     #[cfg(test)]
     pub fn invoke(&mut self, c: &str, name: &str, sig: &str, args: &[i64]) -> Result<i64> {
-        self.steps = 500000;
+        self.steps = 4000000;
         self.exception = 0;
         self.ensure(c)?;
         self.call(c, name, sig, args, false)
@@ -230,11 +251,26 @@ impl Vm {
         if name == "<clinit>" {
             self.init(c)?;
         }
-        let mut target = if virt {
+        let target = if virt {
             self.obj(get(args, 0)?)?.class.as_str()
         } else {
             c
         };
+        if let Some(code) = self.resolve_method(target, name, sig, virt) {
+            return self.run(&code, args);
+        }
+        self.native(c, name, sig, args, virt)
+    }
+    fn resolve_method<'a>(
+        &'a self,
+        mut target: &'a str,
+        name: &str,
+        sig: &str,
+        virt: bool,
+    ) -> Option<Arc<Code>> {
+        if target == "Landroid/support/v4/widget/DrawerLayout;" {
+            return None;
+        }
         for _ in 0..64 {
             if let Some(code) = self
                 .apk
@@ -243,7 +279,7 @@ impl Vm {
                 .get(&format!("{target}.{name}{sig}"))
                 .cloned()
             {
-                return self.run(&code, args);
+                return Some(code);
             }
             if !virt {
                 break;
@@ -253,8 +289,17 @@ impl Vm {
                 break;
             }
         }
+        None
+    }
+    fn native(&mut self, c: &str, name: &str, sig: &str, args: &[i64], virt: bool) -> Result<i64> {
         if name == "<clinit>" || c == "Ljava/lang/Object;" && name == "<init>" {
             return Ok(0);
+        }
+        if c == "Ljava/lang/Object;" && matches!(name, "wait" | "notify" | "notifyAll") {
+            return self.park(get(args, 0)?, name, args.get(1).copied().unwrap_or(0));
+        }
+        if c == "Landroid/support/v4/widget/DrawerLayout;" {
+            return self.android(c, name, sig, args);
         }
         let mut base = if virt && c == "Ljava/lang/Object;" {
             self.obj(get(args, 0)?)?.class.as_str()
@@ -269,6 +314,8 @@ impl Vm {
         }
         let base = base.to_string();
         if base.starts_with("Landroid/")
+            || base.starts_with("Ljava/util/concurrent/")
+                && (base.contains("Executor") || base.contains("ThreadPool"))
             || matches!(
                 base.as_str(),
                 "Ljava/lang/Thread;"
@@ -282,20 +329,49 @@ impl Vm {
         }
         self.java(&base, name, sig, args)
     }
-    fn run(&mut self, code: &Code, args: &[i64]) -> Result<i64> {
+    fn run(&mut self, code: &Arc<Code>, args: &[i64]) -> Result<i64> {
         if args.len() != code.ins {
             return Err("argument count".into());
         }
         let mut r = vec![0; code.regs];
         r[code.regs - code.ins..].copy_from_slice(args);
-        let mut p = 0;
-        let mut result = 0;
+        self.execute(work::Frame {
+            code: code.clone(),
+            regs: r,
+            pc: 0,
+            result: 0,
+        })
+    }
+    fn execute(&mut self, frame: work::Frame) -> Result<i64> {
+        let work::Frame {
+            code,
+            regs: mut r,
+            pc: mut p,
+            mut result,
+        } = frame;
         loop {
+            if self.work.active() && (self.work.suspended || self.instructions >= self.work.until) {
+                self.work.suspended = true;
+                self.work.save(work::Frame {
+                    code,
+                    regs: r,
+                    pc: p,
+                    result,
+                });
+                return Err("worker suspended".into());
+            }
+            if let Some(n) = self.fast_ops(&code, &mut r, &mut p) {
+                self.steps -= n;
+                self.instructions = self.instructions.saturating_add(n as u64);
+                continue;
+            }
             self.step(1)?;
+            self.instructions = self.instructions.saturating_add(1);
             let here = p;
-            match self.instruction(code, &mut r, &mut p, &mut result) {
+            match self.instruction(&code, &mut r, &mut p, &mut result) {
                 Ok(Some(x)) => return Ok(x),
                 Ok(None) => (),
+                Err(_) if self.work.suspended => continue,
                 Err(e) => {
                     if self.exception == 0 {
                         return Err(e);
@@ -384,21 +460,32 @@ impl Vm {
                 } else {
                     pair(w, p + 1)? as u32 as usize
                 };
-                let s = d.strings.at(i)?.clone();
-                put(r, a, self.literal(&s)?)?;
+                let key = (code.file, i);
+                let value = if let Some(&v) = self.cache.literals.get(&key) {
+                    v
+                } else {
+                    let s = d.strings.at(i)?.clone();
+                    let v = self.literal(&s)?;
+                    self.charge(64)?;
+                    self.cache.literals.insert(key, v);
+                    v
+                };
+                put(r, a, value)?;
                 *pc += op - 25
             }
             28 => {
                 let ty = d.types.at(next()?)?.clone();
-                let id = self.alloc("Ljava/lang/Class;")?;
-                self.charge(ty.len())?;
-                self.edit(id)?.text = ty.to_string();
+                let id = self.class_object(&ty)?;
                 put(r, a, id)?;
                 *pc += 1
             }
             29 | 30 => {
-                if get(r, a)? == 0 {
+                let id = get(r, a)?;
+                if id == 0 {
                     return self.raise("NullPointerException");
+                }
+                if !self.work.monitor(id, op == 29)? {
+                    *pc = p;
                 }
             }
             31 | 32 => {
@@ -573,14 +660,23 @@ impl Vm {
                 *pc += 1
             }
             82..=95 => {
-                let f = d.fields.at(next()?)?.clone();
                 let id = get(r, y)?;
                 if id == 0 {
                     return self.raise("NullPointerException");
                 }
-                if op < 89 {
-                    put(r, x, self.field(id, &f)?)?
+                if let Some(slot) = *d.slots.at(next()?)? {
+                    if op < 89 {
+                        put(r, x, self.obj(id)?.slots.get(&slot).copied().unwrap_or(0))?
+                    } else {
+                        if !self.obj(id)?.slots.contains_key(&slot) {
+                            self.charge(64)?
+                        }
+                        self.edit(id)?.slots.insert(slot, get(r, x)?);
+                    }
+                } else if op < 89 {
+                    put(r, x, self.field(id, d.fields.at(next()?)?)?)?
                 } else {
+                    let f = d.fields.at(next()?)?.clone();
                     self.set(id, &f, get(r, x)?)?
                 }
                 *pc += 1
@@ -608,9 +704,9 @@ impl Vm {
                 } else if get(&args, 0)? == 0 {
                     return self.raise("NullPointerException");
                 }
+                *pc += 2;
                 *result =
-                    self.call(&m.class, &m.name, &m.sig, &args, kind == 110 || kind == 114)?;
-                *pc += 2
+                    self.indexed_call((code.file, next()?), &m, &args, kind == 110 || kind == 114)?;
             }
             123..=143 => put(r, x, math::unary(op, get(r, y)?))?,
             144..=226 => {
@@ -660,9 +756,37 @@ impl Vm {
         }
         Ok(())
     }
-    fn static_get(&self, f: &str) -> Result<i64> {
+    fn static_get(&mut self, f: &str) -> Result<i64> {
         if let Some(&x) = self.statics.get(f) {
             return Ok(x);
+        }
+        if f == "Ljava/lang/Integer;.TYPE:Ljava/lang/Class;" {
+            return self.class_object("I");
+        }
+        if f.starts_with("Landroid/graphics/Paint$Align;.LEFT:")
+            || f.starts_with("Landroid/graphics/Paint$Style;.FILL_AND_STROKE:")
+            || f.starts_with("Landroid/graphics/Shader$TileMode;.CLAMP:")
+            || f.starts_with("Landroid/graphics/Shader$TileMode;.REPEAT:")
+            || f.starts_with("Landroid/graphics/Paint$Align;.RIGHT:")
+            || f.starts_with("Landroid/graphics/Paint$Align;.CENTER:")
+            || f.starts_with("Landroid/graphics/Paint$Style;.FILL:")
+            || f.starts_with("Landroid/graphics/Bitmap$Config;.RGB_565:")
+            || f.starts_with("Landroid/graphics/Bitmap$Config;.ARGB_8888:")
+            || f.starts_with("Landroid/graphics/Paint$Style;.STROKE:")
+        {
+            let (ty, name) = f.split_once('.').ok_or(BAD)?;
+            let id = self.alloc(ty)?;
+            self.edit(id)?.text = name.split_once(':').ok_or(BAD)?.0.into();
+            self.statics.insert(f.into(), id);
+            return Ok(id);
+        }
+        if f == "Landroid/os/Build$VERSION;.SDK_INT:I" {
+            return Ok(21);
+        }
+        if f.starts_with("Ljava/util/concurrent/TimeUnit;.MILLISECONDS:") {
+            let v = self.alloc("Ljava/util/concurrent/TimeUnit;")?;
+            self.statics.insert(f.into(), v);
+            return Ok(v);
         }
         if self
             .apk

@@ -5,6 +5,9 @@ impl Vm {
         let id = get(args, 0)?;
         let arg = |i| get(args, i);
         match (c, n) {
+            ("Landroid/graphics/Bitmap;", "createBitmap") if args.len() == 3 => {
+                self.bitmap(id, arg(1)?, arg(2)?)
+            }
             ("Landroid/graphics/BitmapFactory;", "decodeResource") => {
                 let path = self.resource_text(arg(1)?)?;
                 let v = self.alloc("Landroid/graphics/Bitmap;")?;
@@ -23,12 +26,32 @@ impl Vm {
                 let int = c.ends_with("/Rect;");
                 let key = |k: &str| format!("{c}.{k}:{}", if int { "I" } else { "F" });
                 let coords = ["left", "top", "right", "bottom"];
+                if n == "intersects" && args.len() == 2 {
+                    for (left, right) in [("left", "right"), ("top", "bottom")] {
+                        if float(self.field(id, &key(left))?)
+                            >= float(self.field(arg(1)?, &key(right))?)
+                            || float(self.field(arg(1)?, &key(left))?)
+                                >= float(self.field(id, &key(right))?)
+                        {
+                            return Ok(0);
+                        }
+                    }
+                    return Ok(1);
+                }
                 if n == "<init>" || n == "set" {
                     if args.len() == 1 && n == "<init>" {
                         return Ok(0);
                     }
                     for (i, k) in coords.iter().enumerate() {
-                        self.set(id, &key(k), arg(i + 1)?)?
+                        self.set(
+                            id,
+                            &key(k),
+                            if args.len() == 2 {
+                                self.field(arg(1)?, &key(k))?
+                            } else {
+                                arg(i + 1)?
+                            },
+                        )?
                     }
                     return Ok(0);
                 }

@@ -56,6 +56,28 @@ impl Vm {
         }
         Ok(v.2)
     }
+    pub(super) fn entries(&mut self, rid: usize) -> Result<i64> {
+        let bag = self
+            .apk
+            .res
+            .bags
+            .get(&rid)
+            .ok_or_else(|| format!("missing entries {:#x}", rid))?;
+        let mut items = vec![];
+        for item in bag.2.values() {
+            let text = &self.apk.res.resolve(item)?.2;
+            if items.len() >= 1024 || text.len() > 4096 {
+                return Err("entries limit".into());
+            }
+            items.push(text.clone());
+        }
+        let data = self.alloc("[Ljava/lang/String;")?;
+        for text in items {
+            let v = self.string(&text)?;
+            self.edit(data)?.data.push(v)
+        }
+        Ok(data)
+    }
     pub(super) fn inflate(&mut self, rid: i64) -> Result<i64> {
         let name = self.resource_text(rid)?;
         let tags = xml(self
@@ -64,13 +86,20 @@ impl Vm {
             .get(&name)
             .ok_or_else(|| format!("layout {name} missing"))?)?;
         let mut stack = vec![];
+        let mut overlays = vec![];
         for tag in tags {
+            overlays.truncate(tag.depth);
+            overlays.push(tag.attrs.get("theme").map_or(0, |t| t.1));
             self.step(1)?;
             if tag.depth >= 48 || tag.depth > stack.len() || tag.depth == 0 && !stack.is_empty() {
                 return Err("invalid layout depth".into());
             }
             stack.truncate(tag.depth);
-            let class = if tag.name.contains('.') {
+            let class = if tag.name == "merge" {
+                "Landroid/widget/FrameLayout;".into()
+            } else if tag.name == "SurfaceView" {
+                "Landroid/view/SurfaceView;".into()
+            } else if tag.name.contains('.') {
                 descriptor(&tag.name)
             } else if tag.name == "View" {
                 "Landroid/view/View;".into()
@@ -78,7 +107,9 @@ impl Vm {
                 format!("Landroid/widget/{};", tag.name)
             };
             let id = self.alloc(&class)?;
-            if self.apk.program.supers.contains_key(&class) {
+            if class == surface::DRAWER {
+                self.set(id, "view", 1)?
+            } else if self.apk.program.supers.contains_key(&class) {
                 let attrs = self.alloc("Landroid/util/AttributeSet;")?;
                 for (k, rid) in &tag.ids {
                     let v = tag.attrs.get(k).ok_or(BAD)?;
@@ -103,25 +134,7 @@ impl Vm {
             }
             for (k, value) in tag.attrs {
                 if k == "entries" {
-                    let bag = self
-                        .apk
-                        .res
-                        .bags
-                        .get(&value.1)
-                        .ok_or_else(|| format!("missing entries {:#x}", value.1))?;
-                    let mut items = vec![];
-                    for item in bag.2.values() {
-                        let text = &self.apk.res.resolve(item)?.2;
-                        if items.len() >= 1024 || text.len() > 4096 {
-                            return Err("entries limit".into());
-                        }
-                        items.push(text.clone());
-                    }
-                    let data = self.alloc("[Ljava/lang/String;")?;
-                    for text in items {
-                        let v = self.string(&text)?;
-                        self.edit(data)?.data.push(v)
-                    }
+                    let data = self.entries(value.1)?;
                     self.bind(id, data)?;
                     continue;
                 }
@@ -142,6 +155,7 @@ impl Vm {
                 if !matches!(
                     k.as_str(),
                     "text"
+                        | "layout_weight"
                         | "orientation"
                         | "layout_width"
                         | "layout_height"
@@ -156,7 +170,17 @@ impl Vm {
                 ) {
                     continue;
                 }
-                let v = self.themed(&value)?.clone();
+                let themed = if value.0 == 2 {
+                    overlays
+                        .iter()
+                        .rev()
+                        .filter_map(|key| self.apk.res.bags.get(key))
+                        .find_map(|bag| bag.2.get(&value.1))
+                        .unwrap_or(&value)
+                } else {
+                    &value
+                };
+                let v = self.themed(themed)?.clone();
                 match k.as_str() {
                     "text" | "hint" | "onClick" if v.0 == 3 => {
                         self.charge(v.2.len())?;
@@ -170,7 +194,9 @@ impl Vm {
                     "layout_width" | "layout_height" | "textSize" => {
                         self.set(id, &k, dim(&v, self.ui.screen.density)?)?
                     }
-                    "orientation" | "visibility" | "checked" => self.set(id, &k, v.1 as i64)?,
+                    "layout_weight" | "orientation" | "visibility" | "checked" => {
+                        self.set(id, &k, v.1 as i64)?
+                    }
                     "textColor" | "background" if (28..=31).contains(&v.0) => {
                         self.set(id, &k, v.1 as i64)?
                     }
@@ -211,7 +237,7 @@ impl Vm {
                     }
                     path = v.2.clone();
                 }
-                "shape" => {
+                "inset" | "shape" => {
                     let solid = tags
                         .iter()
                         .find(|t| t.name == "solid")
@@ -251,7 +277,9 @@ impl Vm {
                     self.set(id, "orientation", 1)?
                 }
             }
-            "Landroid/widget/FrameLayout;"
+            "Landroid/widget/ViewSwitcher;"
+            | "Landroid/view/SurfaceView;"
+            | "Landroid/widget/FrameLayout;"
             | "Landroid/widget/RelativeLayout;"
             | "Landroid/widget/ScrollView;"
             | "Landroid/widget/HorizontalScrollView;"
@@ -311,6 +339,19 @@ impl Vm {
         Ok(0)
     }
     pub(super) fn draw(&mut self, d: Draw) -> Result<()> {
+        if self.ui.locked != 0 {
+            self.ui.pending_bytes += 128
+                + if let Draw::Text { text, .. } = &d {
+                    text.len()
+                } else {
+                    0
+                };
+            if self.ui.pending_bytes > 8 << 20 {
+                return Err("surface frame limit".into());
+            }
+            self.ui.pending.push(d);
+            return Ok(());
+        }
         self.ui.frame_bytes += 128
             + if let Draw::Text { text, .. } = &d {
                 text.len()
@@ -325,8 +366,16 @@ impl Vm {
     }
     pub(super) fn render(&mut self) -> Result<()> {
         self.ui.dirty = false;
-        self.ui.frame.clear();
-        self.ui.hits.clear();
+        let frame = std::mem::take(&mut self.ui.frame);
+        let hits = std::mem::take(&mut self.ui.hits);
+        if let Err(e) = self.build_frame() {
+            self.ui.frame = frame;
+            self.ui.hits = hits;
+            return Err(e);
+        }
+        Ok(())
+    }
+    fn build_frame(&mut self) -> Result<()> {
         self.ui.frame_bytes = 0;
         let s = self.ui.screen;
         let area = Area {
@@ -349,7 +398,49 @@ impl Vm {
                 .map_or(if s.dark { 0xff151618 } else { 0xfffafafa }, |x| x as u32),
         })?;
         if self.ui.root != 0 {
-            self.layout(self.ui.root, area, 0)?;
+            let bar = self.field(self.ui.activity, "toolbar")?;
+            let mut content = area;
+            if bar != 0 {
+                self.layout(
+                    bar,
+                    Area {
+                        w: if self.obj(bar)?.class.ends_with("Toolbar;") {
+                            48.
+                        } else {
+                            area.w
+                        },
+                        h: 48.,
+                        ..area
+                    },
+                    0,
+                )?;
+                content.y += 48.;
+                content.h = (content.h - 48.).max(0.);
+            }
+            let custom = self.field(self.ui.activity, "barCustom")?;
+            if custom != 0 {
+                self.layout(
+                    custom,
+                    Area {
+                        x: 48.,
+                        w: (area.w - 48.).max(0.),
+                        h: 48.,
+                        ..area
+                    },
+                    0,
+                )?;
+            }
+            let item = self.field(self.ui.activity, "searchItem")?;
+            if item != 0 {
+                self.layout(
+                    self.field(item, "actionView")?,
+                    Area { h: 48., ..content },
+                    0,
+                )?;
+                content.y += 48.;
+                content.h = (content.h - 48.).max(0.);
+            }
+            self.layout(self.ui.root, content, 0)?;
         }
         let menu = self.field(self.ui.activity, "menuButton")?;
         if menu != 0 {
@@ -388,14 +479,43 @@ impl Vm {
         }
         let Area { w, h, .. } = area;
         let scale = self.ui.screen.density;
+        let old_w = self.field(id, "width")?;
+        let old_h = self.field(id, "height")?;
         self.set(id, "width", (w * scale) as i64)?;
         self.set(id, "height", (h * scale) as i64)?;
+        if self.field(id, "custom")? != 0
+            && (old_w != (w * scale) as i64 || old_h != (h * scale) as i64)
+        {
+            let class = &self.obj(id)?.class;
+            if self
+                .resolve_method(class, "onSizeChanged", "(IIII)V", true)
+                .is_some()
+            {
+                self.callback(
+                    id,
+                    "onSizeChanged",
+                    "(IIII)V",
+                    &[(w * scale) as i64, (h * scale) as i64, old_w, old_h],
+                )?;
+            }
+        }
         self.ui.hits.push((id, area));
         self.paint_view(id, area)?;
+        self.surface(id, area)?;
         if self.field(id, "view")? == 0 || self.obj(id)?.data.len() > 8192 {
             return Err("invalid view tree".into());
         }
-        let children = self.obj(id)?.data.clone();
+        let mut children = self.obj(id)?.data.clone();
+        if self.obj(id)?.class == "Landroid/widget/ViewSwitcher;" {
+            children = children
+                .get(self.field(id, "displayed")? as usize)
+                .copied()
+                .into_iter()
+                .collect();
+        }
+        if self.obj(id)?.class == surface::DRAWER && self.field(id, "open")? == 0 {
+            children.truncate(1)
+        }
         let relative = self.obj(id)?.class == "Landroid/widget/RelativeLayout;";
         let mut bottoms = BTreeMap::new();
         let linear = self.field(id, "linear")? != 0;
@@ -414,15 +534,42 @@ impl Vm {
                 h,
             })?
         }
+        let mut total = 0.;
+        let mut remaining = if vertical { h } else { w };
+        for &child in &children {
+            let weight = float(self.field(child, "layout_weight")?).max(0.);
+            total += weight;
+            let dim = self.field(
+                child,
+                if vertical {
+                    "layout_height"
+                } else {
+                    "layout_width"
+                },
+            )?;
+            if dim > 0 {
+                remaining -= dim as f32 / scale
+            } else if weight == 0. {
+                remaining -= 48.;
+            }
+        }
         let mut offset = 0.;
         for child in children {
             let mut a = area;
             let cw = self.field(child, "layout_width")?;
             let ch = self.field(child, "layout_height")?;
+            let weight = float(self.field(child, "layout_weight")?).max(0.);
+            let extra = if total > 0. {
+                remaining.max(0.) * weight / total
+            } else {
+                0.
+            };
             if linear {
                 if vertical {
                     a.y += offset;
-                    a.h = if ch == -1 {
+                    a.h = if weight > 0. {
+                        extra
+                    } else if ch == -1 {
                         (h - offset).max(0.)
                     } else if ch > 0 {
                         ch as f32 / scale
@@ -432,7 +579,13 @@ impl Vm {
                     offset += a.h
                 } else {
                     a.x += offset;
-                    a.w = if cw > 0 { cw as f32 / scale } else { w / count };
+                    a.w = if weight > 0. {
+                        extra
+                    } else if cw > 0 {
+                        cw as f32 / scale
+                    } else {
+                        w / count
+                    };
                     offset += a.w
                 }
             }
@@ -631,6 +784,7 @@ impl Vm {
             }
         }
         if self.field(id, "custom")? != 0 {
+            self.ui.clips = 0;
             self.ui.origin = area;
             self.draw(Draw::Clip { x, y, w, h })?;
             self.callback(
@@ -639,7 +793,9 @@ impl Vm {
                 "(Landroid/graphics/Canvas;)V",
                 &[self.ui.canvas],
             )?;
-            self.draw(Draw::Pop)?;
+            for _ in 0..=self.ui.clips {
+                self.draw(Draw::Pop)?;
+            }
         }
         Ok(())
     }
