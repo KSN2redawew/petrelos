@@ -380,8 +380,8 @@ impl App for Android {
         self.forget();
     }
 
-    fn after(&mut self, system: &mut System) {
-        let drawn = std::mem::take(&mut self.drawn);
+    fn after(&mut self, system: &mut System, lit: bool) {
+        let drawn = std::mem::take(&mut self.drawn) && lit;
         let slot = self.slot;
         if std::mem::take(&mut self.thrown) {
             system.android.commands.push(AndroidCommand::Stop(slot));

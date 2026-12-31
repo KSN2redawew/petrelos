@@ -5,6 +5,10 @@
 //!   petrel-window shot <dir> [state]..  pictures at the phone's resolution. "opening@0.3" is a
 //!                                       movement on its way, "dark-home" and "plain-home" are
 //!                                       with dark apps and without blur
+//!                                       "apk:FILE:open:200,300" opens an Android app and taps there,
+//!                                       "50,200>300,200" is a swipe
+//!
+//! `PETREL_APPS` may name a folder with .apk files. They are then in Downloads.
 
 mod folder;
 mod shot;
@@ -14,6 +18,7 @@ use std::error::Error;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use petrel_android::Android;
 use petrel_files::Files;
 use petrel_shell::{HEIGHT, Key, Meter, Phase, Request, Shell, WIDTH};
 use winit::application::ApplicationHandler;
@@ -27,6 +32,7 @@ use folder::Folder;
 use vulkan::Surface;
 
 fn main() -> Result<(), Box<dyn Error>> {
+    petrel_android::run_if_asked();
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     if arguments.first().is_some_and(|a| a == "shot") {
         let folder = arguments.get(1).ok_or("shot needs a folder")?;
@@ -35,14 +41,20 @@ fn main() -> Result<(), Box<dyn Error>> {
     let events = EventLoop::new()?;
     // A folder of its own plays the phone's root, so that nothing of the PC can be reached.
     let folder = Folder::new()?;
+    folder.bring_apps()?;
     let bell = events.create_proxy();
+    let other = events.create_proxy();
     let files = Files::start(folder.path().to_owned(), move || {
         let _ = bell.send_event(());
     });
+    let android = folder.android(move || {
+        let _ = other.send_event(());
+    })?;
     events.set_control_flow(ControlFlow::Wait);
     let mut app = App {
         shell: Shell::new(),
         files,
+        android,
         meter: Meter::default(),
         view: None,
         began: Instant::now(),
@@ -78,6 +90,7 @@ fn zone() -> i64 {
 struct App {
     shell: Shell,
     files: Files,
+    android: Android,
     meter: Meter,
     view: Option<(Surface, Arc<Window>)>,
     began: Instant,
@@ -177,10 +190,11 @@ impl App {
         }
         let size = window.inner_size();
         self.files.exchange(&mut self.shell);
+        self.android.exchange(&mut self.shell);
         let moving = surface.draw((size.width, size.height), &mut self.shell, dt.min(0.05))?;
         self.last = moving.then_some(now);
         // What was asked for in this frame goes out at once, also if it was the last one for now.
-        let news = self.files.exchange(&mut self.shell);
+        let news = self.files.exchange(&mut self.shell) | self.android.exchange(&mut self.shell);
         if moving || news || self.power.is_some() {
             window.request_redraw();
         }
@@ -205,7 +219,7 @@ impl ApplicationHandler for App {
         }
     }
 
-    /// There is news about files.
+    /// There is news about files, or from Android apps.
     fn user_event(&mut self, _: &ActiveEventLoop, (): ()) {
         if let Some((_, window)) = &self.view {
             window.request_redraw();

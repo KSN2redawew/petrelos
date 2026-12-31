@@ -179,6 +179,8 @@ fn find_keys() -> Option<Keys> {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
+    // An Android app runs in this program too, in a process of its own.
+    petrel_android::run_if_asked();
     let arguments = Arguments::parse(std::env::args().skip(1))?;
     if arguments.sysmem {
         // SAFETY: there is only this thread so far, and the driver reads it later.

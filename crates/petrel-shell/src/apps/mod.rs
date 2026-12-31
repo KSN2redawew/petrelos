@@ -36,8 +36,8 @@ pub(crate) trait App {
     /// It comes to the front.
     fn opened(&mut self) {}
 
-    /// The frame is done. Called also if the app was not in it.
-    fn after(&mut self, _system: &mut System) {}
+    /// The frame is done. Called also if the app was not in it. `lit` is whether the screen is on.
+    fn after(&mut self, _system: &mut System, _lit: bool) {}
 
     /// Its card was thrown away. It begins at its first page the next time, but forgets nothing that
     /// somebody made in it.

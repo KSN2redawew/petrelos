@@ -10,6 +10,7 @@ repository.workspace = true
 
 [dependencies]
 ash = { version = "0.38", default-features = false, features = ["std"] }
+petrel-android = { path = "../petrel-android" }
 petrel-display = { path = "../petrel-display" }
 petrel-files = { path = "../petrel-files" }
 petrel-gpu = { path = "../petrel-gpu" }

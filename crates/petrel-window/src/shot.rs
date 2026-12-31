@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Pictures without a window.
 
+use std::collections::HashMap;
 use std::error::Error;
-use std::fs::{File, create_dir_all, write};
+use std::fs::{File, copy, create_dir_all, remove_file, write};
 use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -271,17 +272,35 @@ pub fn save(folder: &Path, states: &[String]) -> Result<(), Box<dyn Error>> {
         for state in states {
             let mut shell = Shell::new();
             let named = state.strip_prefix("dark-").unwrap_or(state);
+            let package = named.strip_prefix("apk:").map(|words| words.split(':'));
             let files = if named.starts_with("files")
                 || named.starts_with("writing")
                 || named.starts_with("draw")
+                || package.is_some()
             {
                 let folder = Folder::new()?;
                 fill(folder.path())?;
+                if let Some(file) = package.clone().and_then(|mut words| words.next()) {
+                    let downloads = folder.path().join("home/Downloads");
+                    remove_file(downloads.join("Example.apk"))?;
+                    copy(file, downloads.join("App.apk"))?;
+                }
                 Some((Files::start(folder.path().to_owned(), || {}), folder))
             } else {
                 None
             };
+            let mut android = match &files {
+                Some((_, folder)) if package.is_some() => Some(folder.android(|| {})?),
+                _ => None,
+            };
             let pose = match named.split_once('-') {
+                _ if package.is_some() => state.split_once("apk:").map_or("files", |(dark, _)| {
+                    if dark.is_empty() {
+                        "files"
+                    } else {
+                        "dark-files"
+                    }
+                }),
                 Some((app @ ("files" | "writing" | "draw"), _)) => {
                     state.trim_end_matches(&named[app.len()..])
                 }
@@ -327,16 +346,56 @@ pub fn save(folder: &Path, states: &[String]) -> Result<(), Box<dyn Error>> {
                             };
                             shell.set_files(Vec::new(), Some(work));
                         }
-                        std::thread::sleep(Duration::from_millis(1));
+                        // An app needs as long as it needs.
+                        let time = if android.is_some() { 8 } else { 1 };
+                        std::thread::sleep(Duration::from_millis(time));
+                    }
+                    if let Some(android) = &mut android {
+                        android.exchange(shell);
                     }
                     shell.frame(1.0 / 120.0, scene, &mut text, SIZE);
                 }
                 now
             };
             let mut time = frames(&mut shell, &mut scene, 90);
-            for (x, y, count) in way(named) {
+            let mut way = way(named);
+            let mut swipes = HashMap::new();
+            if let Some(mut words) = package {
+                words.next();
+                way.extend([row(HOME, 1), row(208.0, 0)]);
+                for word in words {
+                    way.push(match word {
+                        "open" => (200.0, 287.0, 3),
+                        "back" => (34.0, 70.0, 3),
+                        "home" => (200.0, HEIGHT - 1.0, 3),
+                        _ => {
+                            let place = |word: &str| -> Result<(f32, f32), Box<dyn Error>> {
+                                let (x, y) = word.split_once(',').ok_or("a tap is x,y")?;
+                                Ok((x.parse()?, y.parse()?))
+                            };
+                            let (from, to) = word.split_once('>').unwrap_or((word, ""));
+                            let (x, y) = place(from)?;
+                            if !to.is_empty() {
+                                swipes.insert((x as i32, y as i32), place(to)?);
+                            }
+                            (x, y, 3)
+                        }
+                    });
+                }
+            }
+            for (x, y, count) in way {
                 shell.touch(0, Phase::Down, x, y, time);
                 time = frames(&mut shell, &mut scene, count);
+                let (mut x, mut y) = (x, y);
+                if let Some((to_x, to_y)) = swipes.remove(&(x as i32, y as i32)) {
+                    for step in 1..=8 {
+                        let t = step as f32 / 8.0;
+                        let at = (x + (to_x - x) * t, y + (to_y - y) * t);
+                        shell.touch(0, Phase::Move, at.0, at.1, time);
+                        time = frames(&mut shell, &mut scene, 1);
+                    }
+                    (x, y) = (to_x, to_y);
+                }
                 shell.touch(0, Phase::Up, x, y, time);
                 time = frames(&mut shell, &mut scene, 120);
             }
@@ -386,7 +445,9 @@ pub fn save(folder: &Path, states: &[String]) -> Result<(), Box<dyn Error>> {
             device.queue_submit(context.queue, &[info], vk::Fence::null())?;
             device.queue_wait_idle(context.queue)?;
             let pixels = std::slice::from_raw_parts(map, bytes);
-            let path = folder.join(format!("{state}.png"));
+            let name = state.rsplit('/').next().unwrap_or(state);
+            let name = name.replace([':', '>'], "_");
+            let path = folder.join(format!("{name}.png"));
             let mut encoder = png::Encoder::new(File::create(&path)?, SIZE.0, SIZE.1);
             encoder.set_color(png::ColorType::Rgba);
             encoder.set_compression(png::Compression::Fast);

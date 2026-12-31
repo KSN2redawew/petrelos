@@ -470,13 +470,16 @@ impl Stage {
     /// The screen goes off, and with it all apps out of sight.
     pub fn rest(&mut self, system: &mut System) {
         for app in &mut self.apps {
-            app.after(system);
+            app.after(system, false);
         }
     }
 
     /// What apps asked for while they were drawn.
     pub fn after(&mut self, memory: &mut Memory, system: &mut System) {
-        self.rest(system);
+        let lit = self.wake.value() > 0.002;
+        for app in &mut self.apps {
+            app.after(system, lit);
+        }
         let over = std::mem::take(&mut system.android.over);
         if over && self.opened() && apps::slot(self.front).is_some() {
             self.go_home(memory, 0.0);

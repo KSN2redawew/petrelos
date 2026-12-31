@@ -189,6 +189,12 @@ fn an_app_opens_counts_and_rests_out_of_sight() {
     phone.rest();
     assert_eq!(log(&mut phone), [show(true)], "it still runs");
     assert_eq!(phone.shell.stage.text(FIRST), "1 ");
+    phone.shell.fall_asleep();
+    phone.rest();
+    assert_eq!(log(&mut phone), [show(false)], "the screen goes dark");
+    phone.shell.rise();
+    phone.rest();
+    assert_eq!(log(&mut phone), [show(true)]);
     phone.shell.lock();
     assert_eq!(phone.shell.android_commands(), [show(false)]);
 }

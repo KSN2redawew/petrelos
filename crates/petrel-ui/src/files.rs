@@ -1,17 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The phone's files. They are in memory, like everything PetrelOS runs from: `/home` is a folder of
-//! the root file system. Nothing here opens a block device or mounts anything.
+//! The phone's files, and the Android apps among them. They are in memory, like everything PetrelOS
+//! runs from: `/home` is a folder of the root file system. Nothing here opens a block device or mounts
+//! anything.
 
 use std::os::fd::{AsFd, BorrowedFd};
-use std::path::PathBuf;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use petrel_shell::Shell;
+use petrel_android::Android;
+use petrel_shell::{DOWNLOADS, Shell};
 use rustix::event::{EventfdFlags, eventfd};
 use rustix::io::{read, write};
 
 pub struct Files {
     files: petrel_files::Files,
+    /// `None` if apps cannot be locked in here. Then none is offered.
+    android: Option<Android>,
     /// Readable when a thread has something to tell.
     news: Arc<rustix::fd::OwnedFd>,
 }
@@ -21,18 +26,63 @@ impl Files {
     pub fn new(root: PathBuf) -> rustix::io::Result<Self> {
         let news = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?;
         let news = Arc::new(news);
-        let bell = Arc::clone(&news);
-        let files = petrel_files::Files::start(root, move || {
-            // It fails only if it rings already.
-            let _ = write(&*bell, &1_u64.to_ne_bytes());
-        });
-        Ok(Self { files, news })
+        let ring = || {
+            let bell = Arc::clone(&news);
+            move || {
+                // It fails only if it rings already.
+                let _ = write(&*bell, &1_u64.to_ne_bytes());
+            }
+        };
+        let files = petrel_files::Files::start(root.clone(), ring());
+        let android = match nothing().and_then(|empty| Ok((empty, std::env::current_exe()?))) {
+            Ok((empty, program)) => {
+                bring_apps(&program, &root);
+                Some(Android::new(root, empty, program, ring()))
+            }
+            Err(error) => {
+                println!("no Android apps: {error}");
+                None
+            }
+        };
+        Ok(Self {
+            files,
+            android,
+            news,
+        })
     }
 
     /// Hands over what is new on both sides. True if the picture changes with it.
-    pub fn exchange(&self, shell: &mut Shell) -> bool {
+    pub fn exchange(&mut self, shell: &mut Shell) -> bool {
         let _ = read(&*self.news, &mut [0_u8; 8]);
-        self.files.exchange(shell)
+        let files = self.files.exchange(shell);
+        let android = self.android.as_mut();
+        files | android.is_some_and(|android| android.exchange(shell))
+    }
+}
+
+/// An empty folder, which is all that an Android app's process has of the files.
+fn nothing() -> std::io::Result<PathBuf> {
+    let empty = std::env::temp_dir().join("petrel-nothing");
+    match std::fs::DirBuilder::new().mode(0o555).create(&empty) {
+        Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => Err(error),
+        _ => Ok(empty),
+    }
+}
+
+/// Apps that came with the image lie beside this program. In Downloads somebody finds them.
+fn bring_apps(program: &Path, root: &Path) {
+    let downloads = root.join(DOWNLOADS.trim_start_matches('/'));
+    let beside = program.parent().and_then(|folder| folder.read_dir().ok());
+    for entry in beside.into_iter().flatten().flatten() {
+        let from = entry.path();
+        if from.extension().is_none_or(|end| end != "apk") {
+            continue;
+        }
+        let copied = std::fs::create_dir_all(&downloads)
+            .and_then(|()| std::fs::copy(&from, downloads.join(entry.file_name())));
+        if let Err(error) = copied {
+            println!("{} is not in Downloads: {error}", from.display());
+        }
     }
 }
 
@@ -64,7 +114,7 @@ mod tests {
         let name = format!("petrel-ui-files-{}", std::process::id());
         let root = std::env::temp_dir().join(name);
         std::fs::create_dir(&root).unwrap();
-        let files = Files::new(root.clone()).unwrap();
+        let mut files = Files::new(root.clone()).unwrap();
         let mut shell = Shell::new();
         files.exchange(&mut shell);
         assert!(!wakes(&files, 0));
