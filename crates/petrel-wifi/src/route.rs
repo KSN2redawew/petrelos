@@ -142,6 +142,7 @@ fn read_address(reply: &Reply, interface: u32) -> Option<(Ipv4Addr, u8)> {
     Some((address.into(), header[1]))
 }
 
+const ETC: &str = "/etc"; // PetrelOS does not have it from the start
 const RESOLV: &str = "/etc/resolv.conf";
 const OURS: &str = "# written by petrel-wifi\n";
 
@@ -163,6 +164,7 @@ impl Resolver {
         let lines = servers
             .iter()
             .map(|server| format!("nameserver {server}\n"));
+        fs::create_dir_all(ETC)?;
         fs::write(RESOLV, OURS.to_owned() + &lines.collect::<String>())
     }
 
