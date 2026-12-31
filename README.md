@@ -19,6 +19,7 @@ Named after the petrel, a seabird that glides just above the waves.
 | Starting the interface without a PC | Works in QEMU |
 | Vibration, torch, battery level | Work on the phone |
 | Volume keys | Written, not tested on the phone |
+| Simple Android apps (`.apk`), run by our own code | Some work on a PC ([which](crates/petrel-apk/README.md)) |
 | Wi-Fi with WPA2 | Works on the phone, but a PC still has to start it |
 | Sound, Bluetooth, calls, storage | Not there yet |
 

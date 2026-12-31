@@ -4,6 +4,8 @@ mod bitmap;
 mod framework;
 mod graphics;
 mod heap;
+mod layout;
+mod paint;
 mod popup;
 mod services;
 mod store;
@@ -116,8 +118,12 @@ pub(super) struct Ui {
     application: i64,
     root: i64,
     stack: Vec<(i64, i64, String)>,
-    hits: Vec<(i64, Area)>,
+    /// Each view with its place, and the part of that which can be touched.
+    hits: Vec<(i64, Area, Area)>,
+    sizes: layout::Sizes,
     pressed: Option<(i64, Area)>,
+    /// The view right under the finger, for scrolling.
+    touched: i64,
     press_time: i64,
     fling: Option<(i64, f32, i64)>,
     drag: Option<(i64, bool, f32, f32, bool)>,
@@ -522,13 +528,28 @@ impl Vm {
         if t == Touch::Down {
             self.ui.fling = None;
             self.ui.press_time = self.now;
-            self.ui.pressed = self
-                .ui
-                .hits
-                .iter()
-                .rev()
-                .find(|h| h.1.contains(x, y))
-                .copied()
+            let mut found = None;
+            let mut top = 0;
+            for &(id, area, visible) in self.ui.hits.iter().rev() {
+                if !visible.contains(x, y) {
+                    continue;
+                }
+                if top == 0 {
+                    top = id;
+                    found = Some((id, area));
+                }
+                // Text in a row that can be pressed belongs to the row.
+                if self.presses(id)? {
+                    found = Some((id, area));
+                    break;
+                }
+            }
+            if found.is_none() && self.ui.popup != 0 {
+                self.dismiss();
+                return Ok(());
+            }
+            self.ui.pressed = found;
+            self.ui.touched = top;
         }
         let Some((id, area)) = self.ui.pressed else {
             return Ok(());
@@ -536,9 +557,12 @@ impl Vm {
         if self.field(id, "disabled")? != 0 {
             return Ok(());
         }
+        if t != Touch::Move {
+            self.ui.dirty = true;
+        }
         if t == Touch::Down {
             self.ui.drag = None;
-            let mut ancestor = id;
+            let mut ancestor = self.ui.touched;
             for _ in 0..48 {
                 if ancestor == 0 {
                     break;
@@ -583,7 +607,8 @@ impl Vm {
         }
         if self.obj(id)?.class == "Landroid/widget/SeekBar;" && t != Touch::Cancel {
             let max = self.field(id, "max")?.max(0);
-            let value = (((x - area.x) / area.w).clamp(0., 1.) * max as f32).round() as i64;
+            let along = (x - area.x - paint::SEEK) / (area.w - 2. * paint::SEEK).max(1.);
+            let value = (along.clamp(0., 1.) * max as f32).round() as i64;
             self.set(id, "progress", value)?;
             self.ui.dirty = true;
             let l = self.field(id, "seekListener")?;
@@ -656,15 +681,8 @@ impl Vm {
                 return Ok(());
             }
             self.popup_click(id)?;
-            let items = self.field(id, "items")?;
-            if items != 0 && self.obj(id)?.class.ends_with("Spinner;") {
-                let len = self.obj(items)?.data.len();
-                if len != 0 {
-                    self.select(
-                        id,
-                        (self.field(id, "selected")? as usize).wrapping_add(1) % len,
-                    )?
-                }
+            if self.field(id, "items")? != 0 && self.obj(id)?.class.ends_with("Spinner;") {
+                self.choices(id)?;
             }
             let row = self.field(id, "row")?;
             if row > 0 {
@@ -715,6 +733,35 @@ impl Vm {
             }
         }
         Ok(())
+    }
+    /// Whether a view does something when it is pressed.
+    fn presses(&self, id: i64) -> Result<bool> {
+        const KEYS: [&str; 16] = [
+            "click",
+            "longClick",
+            "touch",
+            "onClick",
+            "custom",
+            "button",
+            "edit",
+            "toggle",
+            "items",
+            "row",
+            "menuItem",
+            "menu",
+            "dialog",
+            "choice",
+            "disabled",
+            "progressBar",
+        ];
+        let class = self.obj(id)?.class.as_str();
+        if class.ends_with("ListView;") {
+            return Ok(false);
+        }
+        let fields = &self.obj(id)?.fields;
+        Ok(KEYS
+            .iter()
+            .any(|key| fields.get(*key).is_some_and(|v| *v != 0)))
     }
     fn checked(&mut self, id: i64, v: i64) -> Result<()> {
         if self.field(id, "checked")? != v {

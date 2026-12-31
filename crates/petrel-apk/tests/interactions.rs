@@ -37,13 +37,33 @@ fn tap(app: &mut App, x: f32, y: f32) {
     app.touch(Touch::Up, x, y);
     assert!(app.problems().is_empty(), "{:?}", app.problems());
 }
+/// Where the text with this label is, or else the first one that starts with it.
+fn place(app: &App, label: &str) -> (f32, f32) {
+    let texts = || {
+        app.frame().iter().filter_map(|d| match d {
+            Draw::Text {
+                x, baseline, text, ..
+            } => Some((x + 2., baseline - 4., text)),
+            _ => None,
+        })
+    };
+    let found = texts()
+        .find(|t| t.2 == label)
+        .or_else(|| texts().find(|t| t.2.starts_with(label)));
+    let (x, y, _) = found.unwrap_or_else(|| panic!("missing {label}: {:?}", app.frame()));
+    (x, y)
+}
+fn press(app: &mut App, label: &str) {
+    let (x, y) = place(app, label);
+    tap(app, x, y);
+}
 #[test]
 fn counter() {
     let data = include_bytes!("apps/Counter.apk");
     let mut app = start(data, Store::default());
     has(&app, "Count 0");
-    tap(&mut app, 120., 72.);
-    tap(&mut app, 120., 72.);
+    press(&mut app, "Increment");
+    press(&mut app, "Increment");
     has(&app, "Count 2");
     app.pause();
     app.resume();
@@ -55,28 +75,30 @@ fn counter() {
 #[test]
 fn calculator() {
     let mut app = start(include_bytes!("apps/Calculator.apk"), Store::default());
-    for (x, y) in [
-        (45., 168.),
-        (135., 168.),
-        (315., 72.),
-        (225., 168.),
-        (225., 216.),
-    ] {
-        tap(&mut app, x, y)
+    for key in ["7", "8", "C", "7", "+", "8", "="] {
+        // The result is above the keys, and may read the same.
+        let rows = app.frame().iter().filter_map(|d| match d {
+            Draw::Text {
+                x, baseline, text, ..
+            } if text == key => Some((*x, *baseline)),
+            _ => None,
+        });
+        let (x, y) = rows.max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+        tap(&mut app, x + 2., y - 4.);
     }
     has(&app, "15");
 }
 #[test]
 fn todo() {
     let mut app = start(include_bytes!("apps/Todo.apk"), Store::default());
-    tap(&mut app, 40., 72.);
+    tap(&mut app, 40., 44.);
     assert!(app.wants_keyboard());
     app.text("Buy teax");
     app.backspace();
-    tap(&mut app, 40., 120.);
+    press(&mut app, "Add");
     has(&app, "Buy tea");
     has(&app, "Tasks 1");
-    tap(&mut app, 40., 168.);
+    press(&mut app, "Buy tea");
     has(&app, "Done Buy tea");
     has(&app, "Tasks 0");
     assert!(app.back());
@@ -86,12 +108,12 @@ fn todo() {
 fn stopwatch() {
     let mut app = start(include_bytes!("apps/Stopwatch.apk"), Store::default());
     app.tick(500);
-    tap(&mut app, 90., 72.);
+    press(&mut app, "Start");
     assert_eq!(app.next_wake(), Some(1500));
     assert!(!app.tick(1499));
     assert!(app.tick(1500));
     has(&app, "Seconds 1");
-    tap(&mut app, 90., 120.);
+    press(&mut app, "Stop");
     assert_eq!(app.next_wake(), None);
     assert!(!app.tick(5000));
     has(&app, "Seconds 1");
@@ -112,7 +134,7 @@ fn files() {
     let data = include_bytes!("apps/Files.apk");
     let mut app = start(data, Store::default());
     has(&app, "Empty");
-    tap(&mut app, 45., 72.);
+    press(&mut app, "Write");
     has(&start(data, app.store()), "Read 42");
     has(&start(data, Store::default()), "Empty");
 }
@@ -131,13 +153,15 @@ fn countdown() {
 #[test]
 fn unsupported() {
     let mut app = start(include_bytes!("apps/Unsupported.apk"), Store::default());
-    app.touch(Touch::Down, 50., 72.);
-    app.touch(Touch::Up, 50., 72.);
+    let (x, y) = place(&app, "Camera");
+    app.touch(Touch::Down, x, y);
+    app.touch(Touch::Up, x, y);
     assert!(!app.finished());
     assert!(app.toast().unwrap().contains("Camera.open"));
     has(&app, "Camera");
-    app.touch(Touch::Down, 50., 120.);
-    app.touch(Touch::Up, 50., 120.);
+    let (x, y) = place(&app, "Continue");
+    app.touch(Touch::Down, x, y);
+    app.touch(Touch::Up, x, y);
     has(&app, "Still here");
     assert!(
         app.problems()
@@ -160,7 +184,7 @@ fn scrolling_adapter() {
 fn pressure() {
     let mut app = start(include_bytes!("apps/Pressure.apk"), Store::default());
     for _ in 0..100 {
-        tap(&mut app, 45., 72.);
+        press(&mut app, "Allocate");
     }
     has(&app, "Round 100");
 }

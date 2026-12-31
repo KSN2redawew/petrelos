@@ -2,6 +2,16 @@
 
 Newest first. Each entry says what was decided, why, and what it rests on.
 
+## 2027-01-01: Android apps run on our own code, in locked processes
+
+The wish was native `.apk` support. Android's own runtime needs its services, SELinux policy, binder and hundreds of megabytes of libraries, which would be Android inside PetrelOS. So `petrel-apk` reads the app's code and does the work of the parts of Android that it calls. Only simple apps work, and each one says what it lacks. Google's libraries and native code are far away.
+
+An app is somebody else's code, so it does not run where the interface runs. Each one has a process of its own, which locks itself before it reads the app: no user, no capabilities, an empty folder as its whole file system, no network, and only the system calls that computing and answering need. It talks through two pipes. The interface checks all it gets, takes one frame at a time, and stops an app that does not answer for 10 seconds.
+
+What an app saves is kept in memory and is gone after a restart, like all files so far.
+
+Tested on the PC, with tests that try to break out, and with real apps. Not tested on the phone.
+
 ## 2027-01-01: The same kernel, built with more room
 
 Drivers, battery firmware and Wi-Fi firmware need about 36 MB, and test-102's `Image` has room for 26.7 MB. `.github/workflows/kernel.yml` builds the same commit with the same sources again and puts 40 MiB of noise into its initramfs, which `petrel-image` takes out later. See `kernel/README.md`. Reading the firmware from the phone instead would have needed storage drivers, and the maintainer decided against that.

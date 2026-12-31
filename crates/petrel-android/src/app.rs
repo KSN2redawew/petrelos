@@ -56,9 +56,8 @@ pub fn run(locked: Result<(), String>) -> i32 {
 }
 
 fn over(line: &mut Stdout, why: Option<&str>) -> io::Result<()> {
-    Message::new(from::OVER)
-        .bytes(why.unwrap_or_default().as_bytes())
-        .send(line)
+    let why = why.map(plain).unwrap_or_default();
+    Message::new(from::OVER).bytes(why.as_bytes()).send(line)
 }
 
 fn talk(input: &mut Input, line: &mut Stdout) -> io::Result<()> {
@@ -149,9 +148,37 @@ fn talk(input: &mut Input, line: &mut Stdout) -> io::Result<()> {
     }
 }
 
-/// The part of a problem that says something to people.
+/// What a message or a problem of an app says to people.
 fn plain(text: &str) -> String {
-    text.chars().take(LONGEST).collect()
+    let lacks = text.contains("not supported") || text.contains("unsupported");
+    let limit = |name: &str| text.contains(name) && text.contains("limit");
+    let words = if limit("heap") {
+        "It needs more memory than an app may have.".to_owned()
+    } else if limit("step") {
+        "It did not answer for too long.".to_owned()
+    } else if lacks && !text.starts_with("This needs another app") {
+        let part = part(text);
+        if part.is_empty() {
+            "It needs a part of Android that PetrelOS does not have yet.".to_owned()
+        } else {
+            format!("It needs a part of Android that PetrelOS does not have yet: {part}.")
+        }
+    } else {
+        text.to_owned()
+    };
+    words.chars().take(LONGEST).collect()
+}
+
+/// The name of what is missing: `Window.getDecorView` out of
+/// `android/view/Window.getDecorView()Landroid/view/View; is not supported`.
+fn part(text: &str) -> String {
+    let long = text
+        .split(' ')
+        .find(|word| word.contains('/'))
+        .unwrap_or_default();
+    let name = long.split(['(', ';']).next().unwrap_or_default();
+    let name = name.rsplit('/').next().unwrap_or_default();
+    name.replace('$', ".").replace(".<init>", "")
 }
 
 struct Running {

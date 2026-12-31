@@ -143,7 +143,7 @@ fn an_app_runs_saves_and_goes_on() {
 
 /// The button of the counter: where the README of `petrel-apk` says it is.
 fn text_of_button(_: &mut Android, _: &Place) -> (f32, f32) {
-    (118.0, 76.0)
+    (118.0, 48.0)
 }
 
 #[test]

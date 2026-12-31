@@ -90,7 +90,8 @@ fn app(ui: &mut Ui, path: &Path, info: &AndroidInfo) {
         let wants = wants.take(8).collect::<Vec<_>>().join(", ");
         ui.space(4.0);
         ui.note(&format!(
-            "It asks for: {wants}. It gets none of that yet, and no access to your files."
+            "It asks for: {wants}. Apps can only vibrate so far. They get nothing else, and no \
+             access to your files."
         ));
     }
     ui.space(12.0);

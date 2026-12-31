@@ -15,7 +15,10 @@ impl Vm {
         match (c, n) {
             (_, "setOnFocusChangeListener") => self.set(id, "focusChange", a()?).map(|_| 0),
             (_, "setInputType") => self.set(id, "inputType", a()?).map(|_| 0),
-            (_, "setGravity") => self.set(id, "gravity", a()?).map(|_| 0),
+            (_, "setGravity") => {
+                self.ui.dirty = true;
+                self.set(id, "gravity", a()?).map(|_| 0)
+            }
             (_, "setPadding" | "setMargins") => {
                 let prefix = if n == "setPadding" {
                     "padding"
@@ -101,7 +104,7 @@ impl Vm {
             (_, "getCurrentFocus") => Ok(self.ui.focus),
             (_, "focusSearch") => {
                 let mut next = false;
-                for &(view, _) in &self.ui.hits {
+                for &(view, ..) in &self.ui.hits {
                     if next && self.field(view, "edit")? != 0 {
                         return Ok(view);
                     }
@@ -516,7 +519,21 @@ impl Vm {
                     p.height
                 } as i64)
             }
-            (_, "setImageDrawable" | "setBackgroundDrawable") => {
+            (_, "setBackgroundDrawable" | "setBackground") => {
+                let back = a()?;
+                self.edit(id)?.fields.remove("background");
+                self.set(id, "backgroundPicture", 0)?;
+                if back != 0 {
+                    if self.obj(back)?.picture.is_some() {
+                        self.set(id, "backgroundPicture", back)?;
+                    } else if self.has(back, "background")? {
+                        self.set(id, "background", self.field(back, "background")?)?;
+                    }
+                }
+                self.ui.dirty = true;
+                Ok(0)
+            }
+            (_, "setImageDrawable") => {
                 let pic = if a()? == 0 {
                     None
                 } else {
@@ -579,6 +596,36 @@ impl Vm {
                 "<init>" | "onDown" | "onSingleTapUp",
             ) => Ok(0),
 
+            ("Landroid/widget/PopupMenu;", _) => match n {
+                "<init>" => {
+                    let menu = self.alloc("Landroid/view/Menu;")?;
+                    self.set(menu, "owner", id)?;
+                    self.set(id, "menu", menu).map(|_| 0)
+                }
+                "getMenu" => self.field(id, "menu"),
+                "getMenuInflater" => self.alloc("Landroid/view/MenuInflater;"),
+                "inflate" => {
+                    let inflater = self.alloc("Landroid/view/MenuInflater;")?;
+                    let menu = self.field(id, "menu")?;
+                    self.android(
+                        "Landroid/view/MenuInflater;",
+                        "inflate",
+                        "(ILandroid/view/Menu;)V",
+                        &[inflater, a()?, menu],
+                    )
+                }
+                "setOnMenuItemClickListener" => self.set(id, "chosen", a()?).map(|_| 0),
+                "setOnDismissListener" => Ok(0),
+                "show" => {
+                    self.popup(self.field(id, "menu")?)?;
+                    Ok(0)
+                }
+                "dismiss" => {
+                    self.dismiss();
+                    Ok(0)
+                }
+                _ => missing(c, n, s),
+            },
             ("Landroid/app/Activity;", "getMenuInflater") => {
                 self.alloc("Landroid/view/MenuInflater;")
             }
@@ -1153,8 +1200,134 @@ impl Vm {
                 )
             }
             (_, "<init>") if c.ends_with("LayoutParams;") => {
-                self.set(id, "layout_width", a()?)?;
-                self.set(id, "layout_height", b()?)?;
+                if s.starts_with("(II") {
+                    self.set(id, "layout_width", a()?)?;
+                    self.set(id, "layout_height", b()?)?;
+                    match s {
+                        "(IIF)V" => self.set(id, "layout_weight", get(args, 3)?)?,
+                        "(III)V" => self.set(id, "layout_gravity", get(args, 3)?)?,
+                        _ => (),
+                    }
+                } else if s == "(II)V" || args.len() == 1 {
+                    // A row of a table, which chooses by itself.
+                } else {
+                    // A copy of others.
+                    self.params(id, a()?)?;
+                }
+                Ok(0)
+            }
+            (_, "addRule") if c.ends_with("RelativeLayout$LayoutParams;") => {
+                const RULES: [&str; 22] = [
+                    "layout_toLeftOf",
+                    "layout_toRightOf",
+                    "layout_above",
+                    "layout_below",
+                    "layout_alignBaseline",
+                    "layout_alignLeft",
+                    "layout_alignTop",
+                    "layout_alignRight",
+                    "layout_alignBottom",
+                    "layout_alignParentLeft",
+                    "layout_alignParentTop",
+                    "layout_alignParentRight",
+                    "layout_alignParentBottom",
+                    "layout_centerInParent",
+                    "layout_centerHorizontal",
+                    "layout_centerVertical",
+                    "layout_toStartOf",
+                    "layout_toEndOf",
+                    "layout_alignStart",
+                    "layout_alignEnd",
+                    "layout_alignParentStart",
+                    "layout_alignParentEnd",
+                ];
+                let rule = RULES.get(a()? as usize).ok_or("unknown layout rule")?;
+                let anchor = if s == "(I)V" { -1 } else { b()? };
+                self.set(id, rule, anchor).map(|_| 0)
+            }
+            (_, "setMeasuredDimension") => {
+                self.set(id, "measuredWidth", a()?)?;
+                self.set(id, "measuredHeight", b()?)?;
+                Ok(0)
+            }
+            (_, "onMeasure") => {
+                // A view that says nothing takes all it can get.
+                for (key, spec) in [("measuredWidth", a()?), ("measuredHeight", b()?)] {
+                    let spec = spec as i32 as u32;
+                    let size = if spec >> 30 == 0 {
+                        0
+                    } else {
+                        spec & 0x3fff_ffff
+                    };
+                    self.set(id, key, size as i64)?;
+                }
+                Ok(0)
+            }
+            (_, "getMeasuredWidth" | "getMeasuredHeight") => {
+                let (own, laid) = if n.ends_with("Width") {
+                    ("measuredWidth", "width")
+                } else {
+                    ("measuredHeight", "height")
+                };
+                self.field(id, if self.has(id, own)? { own } else { laid })
+            }
+            ("Landroid/view/View$MeasureSpec;", "getSize") => {
+                Ok((args[0] as i32 as u32 & 0x3fff_ffff) as i64)
+            }
+            ("Landroid/view/View$MeasureSpec;", "getMode") => {
+                Ok((args[0] as i32 as u32 & 0xc000_0000) as i32 as i64)
+            }
+            ("Landroid/view/View$MeasureSpec;", "makeMeasureSpec") => {
+                Ok((args[0] as i32 as u32 & 0x3fff_ffff | a()? as i32 as u32) as i32 as i64)
+            }
+            (_, "setMinimumWidth" | "setMinimumHeight" | "setMinWidth" | "setMinHeight") => {
+                let key = if n.ends_with("Width") {
+                    "minWidth"
+                } else {
+                    "minHeight"
+                };
+                self.ui.dirty = true;
+                self.set(id, key, a()?).map(|_| 0)
+            }
+            (_, "setSingleLine") => {
+                let one = if s == "()V" { 1 } else { a()? };
+                self.ui.dirty = true;
+                self.set(id, "singleLine", one).map(|_| 0)
+            }
+            (_, "setMaxLines" | "setLines") => {
+                self.ui.dirty = true;
+                self.set(id, "maxLines", a()?).map(|_| 0)
+            }
+            (_, "setAdjustViewBounds") => self.set(id, "adjustViewBounds", a()?).map(|_| 0),
+            (_, "setScaleType") => {
+                let name = self.text_of(a()?)?;
+                let types = [
+                    "MATRIX",
+                    "FIT_XY",
+                    "FIT_START",
+                    "FIT_CENTER",
+                    "FIT_END",
+                    "CENTER",
+                    "CENTER_CROP",
+                    "CENTER_INSIDE",
+                ];
+                let number = types.iter().position(|t| *t == name).unwrap_or(3);
+                self.ui.dirty = true;
+                self.set(id, "scaleType", number as i64).map(|_| 0)
+            }
+            (_, "setBackgroundResource") => {
+                self.edit(id)?.fields.remove("background");
+                if a()? == 0 {
+                    self.set(id, "backgroundPicture", 0)?;
+                } else {
+                    let v = self.resource(a()?)?;
+                    if v.0 == 3 {
+                        self.backdrop(id, &v.2)?;
+                    } else {
+                        self.set(id, "background", v.1 as i32 as i64)?;
+                    }
+                }
+                self.ui.dirty = true;
                 Ok(0)
             }
             (_, "<init>")
@@ -1291,10 +1464,43 @@ impl Vm {
             _ => missing(c, n, s),
         }
     }
+    /// Takes over the layout parameters that a program has set up.
     fn params(&mut self, id: i64, p: i64) -> Result<()> {
-        for key in ["layout_width", "layout_height"] {
-            self.set(id, key, self.field(p, key)?)?
+        let own: Vec<_> = self
+            .obj(p)?
+            .fields
+            .iter()
+            .filter(|(key, _)| key.starts_with("layout_"))
+            .map(|(key, v)| (key.clone(), *v))
+            .collect();
+        for (key, v) in own {
+            self.set(id, &key, v)?;
         }
+        // Programs also write to its fields, under the name of any class that has them.
+        const FIELDS: [(&str, &str); 8] = [
+            ("width:I", "layout_width"),
+            ("height:I", "layout_height"),
+            ("weight:F", "layout_weight"),
+            ("gravity:I", "layout_gravity"),
+            ("leftMargin:I", "layout_marginLeft"),
+            ("topMargin:I", "layout_marginTop"),
+            ("rightMargin:I", "layout_marginRight"),
+            ("bottomMargin:I", "layout_marginBottom"),
+        ];
+        let class = self.obj(p)?.class.clone();
+        for class in [
+            "Landroid/view/ViewGroup$LayoutParams;",
+            "Landroid/view/ViewGroup$MarginLayoutParams;",
+            &class,
+        ] {
+            for (name, key) in FIELDS {
+                let v = self.field(p, &format!("{class}.{name}"))?;
+                if v != 0 {
+                    self.set(id, key, v)?;
+                }
+            }
+        }
+        self.ui.dirty = true;
         Ok(())
     }
     fn preference(&mut self, id: i64, c: &str, n: &str, s: &str, args: &[i64]) -> Result<i64> {

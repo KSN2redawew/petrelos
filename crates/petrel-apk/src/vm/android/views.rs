@@ -15,8 +15,17 @@ pub(super) fn dim(v: &Value, density: f32) -> Result<i64> {
     };
     Ok(((v.1 as i32 >> 8) as f32 * scale * unit).round() as i64)
 }
+/// A number that may be written with or without a point.
+fn real(v: &Value) -> i64 {
+    if v.0 == 4 {
+        v.1 as i64
+    } else {
+        bits(v.1 as i32 as f32)
+    }
+}
+
 impl Vm {
-    fn themed<'a>(&'a self, value: &'a Value) -> Result<&'a Value> {
+    pub(super) fn themed<'a>(&'a self, value: &'a Value) -> Result<&'a Value> {
         let mut v = self.apk.res.resolve(value)?;
         for _ in 0..16 {
             if v.0 != 2 {
@@ -132,20 +141,15 @@ impl Vm {
             } else {
                 self.view_init(id, &class)?
             }
-            for (k, value) in tag.attrs {
+            let mut attrs = tag.attrs;
+            self.styled(&mut attrs);
+            for (k, value) in attrs {
                 if k == "entries" {
                     let data = self.entries(value.1)?;
                     self.bind(id, data)?;
                     continue;
                 }
-                if matches!(
-                    k.as_str(),
-                    "layout_below"
-                        | "layout_alignParentBottom"
-                        | "layout_centerHorizontal"
-                        | "textStyle"
-                ) {
-                    self.set(id, &k, value.1 as i64)?;
+                if self.place_attribute(id, &k, &value)? {
                     continue;
                 }
                 if k == "id" {
@@ -194,13 +198,22 @@ impl Vm {
                     "layout_width" | "layout_height" | "textSize" => {
                         self.set(id, &k, dim(&v, self.ui.screen.density)?)?
                     }
-                    "layout_weight" | "orientation" | "visibility" | "checked" => {
-                        self.set(id, &k, v.1 as i64)?
-                    }
+                    // Shown, unseen and gone have other numbers in a layout than in a program.
+                    "visibility" => self.set(id, &k, (v.1 as i64 & 3) * 4)?,
+                    "layout_weight" => self.set(id, &k, real(&v))?,
+                    "orientation" | "checked" => self.set(id, &k, v.1 as i64)?,
                     "textColor" | "background" if (28..=31).contains(&v.0) => {
                         self.set(id, &k, v.1 as i64)?
                     }
-                    "src" | "background" if v.0 == 3 => self.image(id, &v.2)?,
+                    "textColor" if v.0 == 3 => {
+                        if let Some(color) = self.usual_color(&v.2) {
+                            self.set(id, &k, color)?
+                        }
+                    }
+                    "src" if v.0 == 3 => self.image(id, &v.2)?,
+                    "background" if v.0 == 3 => self.backdrop(id, &v.2)?,
+                    // Nothing at all.
+                    "background" if v.0 <= 1 => self.set(id, &k, 0)?,
                     _ => {
                         return Err(format!(
                             "layout {name} {k} resource type {} unsupported",
@@ -216,6 +229,206 @@ impl Vm {
         }
         get(&stack, 0)
     }
+    /// Attributes that only say where a view goes and how its content is set.
+    fn place_attribute(&mut self, id: i64, k: &str, value: &Value) -> Result<bool> {
+        if let Some(keys) = layout::spread(k) {
+            if let Ok(size) = self
+                .themed(value)
+                .and_then(|v| dim(v, self.ui.screen.density))
+            {
+                for key in keys {
+                    self.set(id, &key, size)?;
+                }
+            }
+            return Ok(true);
+        }
+        match k {
+            "minWidth" | "minHeight" => {
+                let size = self
+                    .themed(value)
+                    .and_then(|v| dim(v, self.ui.screen.density));
+                // A list's height comes from Android itself.
+                self.set(id, k, size.unwrap_or(0))?;
+            }
+            "gravity" | "layout_gravity" | "scaleType" | "adjustViewBounds" | "singleLine"
+            | "maxLines" | "layout_span" | "fillViewport" | "textStyle" => {
+                if let Ok(v) = self.themed(value) {
+                    let v = v.1 as i32 as i64;
+                    self.set(id, k, v)?;
+                }
+            }
+            "weightSum" => {
+                let sum = real(self.themed(value)?);
+                self.set(id, k, sum)?;
+            }
+            "stretchColumns" => {
+                let text = if value.0 == 3 {
+                    value.2.clone()
+                } else {
+                    value.1.to_string()
+                };
+                let text = self.string(&text)?;
+                self.set(id, k, text)?;
+            }
+            "textAppearance" => self.appearance(id, value)?,
+            "layout_below" | "layout_above" | "layout_centerInParent" => {
+                self.set(id, k, value.1 as i32 as i64)?;
+            }
+            _ if k.starts_with("layout_align")
+                || k.starts_with("layout_to")
+                || k.starts_with("layout_center") =>
+            {
+                self.set(id, k, value.1 as i32 as i64)?;
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    /// Adds what a view's style says and the view itself does not.
+    fn styled(&self, attrs: &mut BTreeMap<String, Value>) {
+        const NAMES: [(usize, &str); 20] = [
+            (0x0101_0095, "textSize"),
+            (0x0101_0097, "textStyle"),
+            (0x0101_0098, "textColor"),
+            (0x0101_00af, "gravity"),
+            (0x0101_00b3, "layout_gravity"),
+            (0x0101_00d4, "background"),
+            (0x0101_00d5, "padding"),
+            (0x0101_00d6, "paddingLeft"),
+            (0x0101_00d7, "paddingTop"),
+            (0x0101_00d8, "paddingRight"),
+            (0x0101_00d9, "paddingBottom"),
+            (0x0101_00f4, "layout_width"),
+            (0x0101_00f5, "layout_height"),
+            (0x0101_00f6, "layout_margin"),
+            (0x0101_00f7, "layout_marginLeft"),
+            (0x0101_00f8, "layout_marginTop"),
+            (0x0101_00f9, "layout_marginRight"),
+            (0x0101_00fa, "layout_marginBottom"),
+            (0x0101_0181, "layout_weight"),
+            (0x0101_0034, "textAppearance"),
+        ];
+        let Some(style) = attrs.get("style").filter(|v| v.0 == 1) else {
+            return;
+        };
+        let mut style = style.1;
+        for _ in 0..16 {
+            let Some((_, parent, bag)) = self.apk.res.bags.get(&style) else {
+                break;
+            };
+            for (key, name) in NAMES {
+                if let Some(v) = bag.get(&key)
+                    && !attrs.contains_key(name)
+                {
+                    attrs.insert(name.into(), v.clone());
+                }
+            }
+            style = *parent;
+        }
+    }
+
+    /// The size, weight and colour that a named look gives to text.
+    fn appearance(&mut self, id: i64, value: &Value) -> Result<()> {
+        let mut style = value.1;
+        let mut own = None;
+        if value.0 == 2 {
+            // Large, medium and small are Android's own.
+            own = match value.1 {
+                0x0101_0040 => Some(22.),
+                0x0101_0041 => Some(18.),
+                0x0101_0042 => Some(14.),
+                _ => None,
+            };
+            let mut theme = self.field(self.ui.activity, "theme")? as usize;
+            style = 0;
+            for _ in 0..16 {
+                let Some((_, parent, bag)) = self.apk.res.bags.get(&theme) else {
+                    break;
+                };
+                if let Some(v) = bag.get(&value.1) {
+                    style = v.1;
+                    break;
+                }
+                theme = *parent;
+            }
+        }
+        let density = self.ui.screen.density;
+        for _ in 0..16 {
+            own = own.or(match style {
+                0x0103_0042 | 0x0103_0043 => Some(22.),
+                0x0103_0044 | 0x0103_0045 => Some(18.),
+                0x0103_0046 | 0x0103_0047 => Some(14.),
+                _ => None,
+            });
+            let Some((_, parent, bag)) = self.apk.res.bags.get(&style) else {
+                break;
+            };
+            let parent = *parent;
+            let size = bag
+                .get(&0x0101_0095)
+                .and_then(|v| dim(self.themed(v).ok()?, density).ok());
+            let weight = bag.get(&0x0101_0097).map(|v| v.1 as i64);
+            let color = bag
+                .get(&0x0101_0098)
+                .and_then(|v| self.themed(v).ok())
+                .filter(|v| (28..=31).contains(&v.0))
+                .map(|v| v.1 as i64);
+            for (key, v) in [
+                ("textSize", size),
+                ("textStyle", weight),
+                ("textColor", color),
+            ] {
+                if let Some(v) = v
+                    && !self.has(id, key)?
+                {
+                    self.set(id, key, v)?;
+                }
+            }
+            style = parent;
+        }
+        if let Some(size) = own
+            && !self.has(id, "textSize")?
+        {
+            self.set(id, "textSize", (size * density) as i64)?;
+        }
+        Ok(())
+    }
+
+    /// The colour that a list of colours has when nothing special is the case.
+    fn usual_color(&self, name: &str) -> Option<i64> {
+        let tags = xml(self.apk.files.get(name)?).ok()?;
+        let item = tags
+            .iter()
+            .rfind(|t| t.name == "item" && t.attrs.contains_key("color"))?;
+        let v = self.themed(item.attrs.get("color")?).ok()?;
+        (28..=31).contains(&v.0).then_some(v.1 as i64)
+    }
+
+    /// A picture or a shape behind a view.
+    pub(super) fn backdrop(&mut self, id: i64, name: &str) -> Result<()> {
+        let back = self.alloc("Landroid/graphics/drawable/Drawable;")?;
+        self.image(back, name)?;
+        self.set(id, "backgroundPicture", 0)?;
+        if self.obj(back)?.picture.is_some() {
+            self.set(id, "backgroundPicture", back)?;
+            return Ok(());
+        }
+        let shape: Vec<_> = self
+            .obj(back)?
+            .fields
+            .iter()
+            .map(|(k, v)| (k.clone(), *v))
+            .collect();
+        for (key, v) in shape {
+            // A shape brings room for the content, unless the view has its own.
+            if !key.starts_with("padding") || !self.has(id, &key)? {
+                self.set(id, &key, v)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn image(&mut self, id: i64, name: &str) -> Result<()> {
         let mut path = name.to_string();
         for _ in 0..8 {
@@ -249,7 +462,27 @@ impl Vm {
                             v.0, v.1
                         ));
                     }
-                    return self.set(id, "background", v.1 as i64);
+                    let color = v.1 as i64;
+                    let density = self.ui.screen.density;
+                    let mut more = vec![];
+                    for tag in &tags {
+                        for (key, v) in &tag.attrs {
+                            let size = || dim(self.themed(v).ok()?, density).ok();
+                            let key = match (tag.name.as_str(), key.as_str()) {
+                                ("corners", "radius") => "corner",
+                                ("padding", "left") => "paddingLeft",
+                                ("padding", "top") => "paddingTop",
+                                ("padding", "right") => "paddingRight",
+                                ("padding", "bottom") => "paddingBottom",
+                                _ => continue,
+                            };
+                            more.extend(size().map(|size| (key, size)));
+                        }
+                    }
+                    for (key, size) in more {
+                        self.set(id, key, size)?;
+                    }
+                    return self.set(id, "background", color);
                 }
                 t => return Err(format!("drawable {path} {t} unsupported")),
             }
@@ -273,7 +506,7 @@ impl Vm {
             | "Landroid/widget/TableRow;"
             | "Landroid/widget/TableLayout;" => {
                 self.set(id, "linear", 1)?;
-                if c.ends_with("TableLayout;") {
+                if c.ends_with("TableLayout;") || c.ends_with("RadioGroup;") {
                     self.set(id, "orientation", 1)?
                 }
             }
@@ -286,10 +519,7 @@ impl Vm {
             | "Landroid/widget/ImageView;"
             | "Landroid/widget/TextView;"
             | "Landroid/view/ViewGroup;" => (),
-            "Landroid/widget/ListView;" | "Landroid/widget/Spinner;" => {
-                self.set(id, "linear", 1)?;
-                self.set(id, "orientation", 1)?
-            }
+            "Landroid/widget/ListView;" | "Landroid/widget/Spinner;" => (),
             "Landroid/widget/Button;" | "Landroid/widget/ImageButton;" => {
                 self.set(id, "button", 1)?
             }
@@ -362,441 +592,6 @@ impl Vm {
             return Err("frame limit".into());
         }
         self.ui.frame.push(d);
-        Ok(())
-    }
-    pub(super) fn render(&mut self) -> Result<()> {
-        self.ui.dirty = false;
-        let frame = std::mem::take(&mut self.ui.frame);
-        let hits = std::mem::take(&mut self.ui.hits);
-        if let Err(e) = self.build_frame() {
-            self.ui.frame = frame;
-            self.ui.hits = hits;
-            return Err(e);
-        }
-        Ok(())
-    }
-    fn build_frame(&mut self) -> Result<()> {
-        self.ui.frame_bytes = 0;
-        let s = self.ui.screen;
-        let area = Area {
-            x: 0.,
-            y: 0.,
-            w: s.width,
-            h: s.height,
-        };
-        self.draw(Draw::Rect {
-            x: 0.,
-            y: 0.,
-            w: s.width,
-            h: s.height,
-            radius: 0.,
-            color: self
-                .obj(self.ui.activity)?
-                .fields
-                .get("background")
-                .copied()
-                .map_or(if s.dark { 0xff151618 } else { 0xfffafafa }, |x| x as u32),
-        })?;
-        if self.ui.root != 0 {
-            let bar = self.field(self.ui.activity, "toolbar")?;
-            let mut content = area;
-            if bar != 0 {
-                self.layout(
-                    bar,
-                    Area {
-                        w: if self.obj(bar)?.class.ends_with("Toolbar;") {
-                            48.
-                        } else {
-                            area.w
-                        },
-                        h: 48.,
-                        ..area
-                    },
-                    0,
-                )?;
-                content.y += 48.;
-                content.h = (content.h - 48.).max(0.);
-            }
-            let custom = self.field(self.ui.activity, "barCustom")?;
-            if custom != 0 {
-                self.layout(
-                    custom,
-                    Area {
-                        x: 48.,
-                        w: (area.w - 48.).max(0.),
-                        h: 48.,
-                        ..area
-                    },
-                    0,
-                )?;
-            }
-            let item = self.field(self.ui.activity, "searchItem")?;
-            if item != 0 {
-                self.layout(
-                    self.field(item, "actionView")?,
-                    Area { h: 48., ..content },
-                    0,
-                )?;
-                content.y += 48.;
-                content.h = (content.h - 48.).max(0.);
-            }
-            self.layout(self.ui.root, content, 0)?;
-        }
-        let menu = self.field(self.ui.activity, "menuButton")?;
-        if menu != 0 {
-            self.layout(
-                menu,
-                Area {
-                    x: s.width - 88.,
-                    y: s.height - 48.,
-                    w: 88.,
-                    h: 48.,
-                },
-                0,
-            )?
-        }
-        if self.ui.popup != 0 {
-            self.ui.hits.clear();
-            self.draw(Draw::Rect {
-                x: 0.,
-                y: 0.,
-                w: s.width,
-                h: s.height,
-                radius: 0.,
-                color: if s.dark { 0xff181818 } else { 0xffffffff },
-            })?;
-            self.layout(self.ui.popup, area, 0)?
-        }
-        Ok(())
-    }
-    fn layout(&mut self, id: i64, area: Area, depth: usize) -> Result<()> {
-        self.step(1)?;
-        if depth > 48 || self.ui.hits.len() >= 8192 {
-            return Err("view limit".into());
-        }
-        if self.field(id, "visibility")? != 0 {
-            return Ok(());
-        }
-        let Area { w, h, .. } = area;
-        let scale = self.ui.screen.density;
-        let old_w = self.field(id, "width")?;
-        let old_h = self.field(id, "height")?;
-        self.set(id, "width", (w * scale) as i64)?;
-        self.set(id, "height", (h * scale) as i64)?;
-        if self.field(id, "custom")? != 0
-            && (old_w != (w * scale) as i64 || old_h != (h * scale) as i64)
-        {
-            let class = &self.obj(id)?.class;
-            if self
-                .resolve_method(class, "onSizeChanged", "(IIII)V", true)
-                .is_some()
-            {
-                self.callback(
-                    id,
-                    "onSizeChanged",
-                    "(IIII)V",
-                    &[(w * scale) as i64, (h * scale) as i64, old_w, old_h],
-                )?;
-            }
-        }
-        self.ui.hits.push((id, area));
-        self.paint_view(id, area)?;
-        self.surface(id, area)?;
-        if self.field(id, "view")? == 0 || self.obj(id)?.data.len() > 8192 {
-            return Err("invalid view tree".into());
-        }
-        let mut children = self.obj(id)?.data.clone();
-        if self.obj(id)?.class == "Landroid/widget/ViewSwitcher;" {
-            children = children
-                .get(self.field(id, "displayed")? as usize)
-                .copied()
-                .into_iter()
-                .collect();
-        }
-        if self.obj(id)?.class == surface::DRAWER && self.field(id, "open")? == 0 {
-            children.truncate(1)
-        }
-        let relative = self.obj(id)?.class == "Landroid/widget/RelativeLayout;";
-        let mut bottoms = BTreeMap::new();
-        let linear = self.field(id, "linear")? != 0;
-        let vertical = self.field(id, "orientation")? != 0;
-        let count = children.len().max(1) as f32;
-        let class = self.obj(id)?.class.as_str();
-        let scrollable = class.ends_with("ScrollView;") || class == "Landroid/widget/ListView;";
-        let horizontal = class.ends_with("HorizontalScrollView;");
-        let scroll = float(self.field(id, "scroll")?);
-        let hit_start = self.ui.hits.len();
-        if scrollable {
-            self.draw(Draw::Clip {
-                x: area.x,
-                y: area.y,
-                w,
-                h,
-            })?
-        }
-        let mut total = 0.;
-        let mut remaining = if vertical { h } else { w };
-        for &child in &children {
-            let weight = float(self.field(child, "layout_weight")?).max(0.);
-            total += weight;
-            let dim = self.field(
-                child,
-                if vertical {
-                    "layout_height"
-                } else {
-                    "layout_width"
-                },
-            )?;
-            if dim > 0 {
-                remaining -= dim as f32 / scale
-            } else if weight == 0. {
-                remaining -= 48.;
-            }
-        }
-        let mut offset = 0.;
-        for child in children {
-            let mut a = area;
-            let cw = self.field(child, "layout_width")?;
-            let ch = self.field(child, "layout_height")?;
-            let weight = float(self.field(child, "layout_weight")?).max(0.);
-            let extra = if total > 0. {
-                remaining.max(0.) * weight / total
-            } else {
-                0.
-            };
-            if linear {
-                if vertical {
-                    a.y += offset;
-                    a.h = if weight > 0. {
-                        extra
-                    } else if ch == -1 {
-                        (h - offset).max(0.)
-                    } else if ch > 0 {
-                        ch as f32 / scale
-                    } else {
-                        48.
-                    };
-                    offset += a.h
-                } else {
-                    a.x += offset;
-                    a.w = if weight > 0. {
-                        extra
-                    } else if cw > 0 {
-                        cw as f32 / scale
-                    } else {
-                        w / count
-                    };
-                    offset += a.w
-                }
-            }
-            if cw > 0 {
-                a.w = cw as f32 / scale
-            }
-            if ch > 0 {
-                a.h = ch as f32 / scale
-            }
-            if relative {
-                let below = self.field(child, "layout_below")?;
-                if below != 0 {
-                    a.y = *bottoms
-                        .get(&below)
-                        .ok_or_else(|| format!("missing relative anchor {below:#x}"))?
-                }
-                if ch == -2 {
-                    a.h = 48.;
-                    if let Some(pic) = &self.obj(child)?.picture {
-                        a.h = (pic.height as f32 / scale).min(h * 0.25);
-                        a.w = (a.h * pic.width as f32 / pic.height as f32).min(w);
-                        a.x += (w - a.w) / 2.;
-                    }
-                }
-                if self.field(child, "layout_alignParentBottom")? != 0 {
-                    a.y = area.y + h - a.h;
-                }
-                bottoms.insert(self.field(child, "id")?, a.y + a.h);
-            }
-            if scrollable {
-                if horizontal {
-                    a.x -= scroll
-                } else {
-                    a.y -= scroll
-                }
-            }
-            self.layout(child, a, depth + 1)?;
-        }
-        if scrollable {
-            let mut extent = 0f32;
-            for (_, hit) in self.ui.hits.get_mut(hit_start..).ok_or(BAD)? {
-                extent = extent.max(
-                    scroll
-                        + if horizontal {
-                            hit.x + hit.w - area.x - w
-                        } else {
-                            hit.y + hit.h - area.y - h
-                        },
-                );
-                let right = (hit.x + hit.w).min(area.x + w);
-                let bottom = (hit.y + hit.h).min(area.y + h);
-                hit.x = hit.x.max(area.x);
-                hit.y = hit.y.max(area.y);
-                hit.w = (right - hit.x).max(0.);
-                hit.h = (bottom - hit.y).max(0.);
-            }
-            self.set(id, "extent", bits(extent))?;
-            self.draw(Draw::Pop)?;
-        }
-        Ok(())
-    }
-    fn paint_view(&mut self, id: i64, area: Area) -> Result<()> {
-        let Area { x, y, w, h } = area;
-        let mut dark = self.ui.screen.dark;
-        let mut ancestor = id;
-        for _ in 0..48 {
-            if ancestor == 0 {
-                break;
-            }
-            if let Some(&v) = self.obj(ancestor)?.fields.get("background")
-                && v as u32 >> 24 > 127
-            {
-                let c = v as u32;
-                dark = ((c >> 16 & 255) * 3 + (c >> 8 & 255) * 6 + (c & 255)) < 1280;
-                break;
-            }
-            ancestor = self.field(ancestor, "parent")?;
-        }
-        let button = self.field(id, "button")? != 0;
-        let edit = self.field(id, "edit")? != 0;
-        let bg = self.obj(id)?.fields.get("background").copied();
-        if button || edit || bg.is_some() {
-            let inset = if button || edit { 3. } else { 0. };
-            self.draw(Draw::Rect {
-                x: x + inset,
-                y: y + inset,
-                w: w - 2. * inset,
-                h: h - 2. * inset,
-                radius: 2. * inset,
-                color: bg.map_or(if dark { 0xff343842 } else { 0xffe1e7f0 }, |v| v as u32),
-            })?
-        }
-        if self.field(id, "progressBar")? != 0 {
-            let ratio = self.field(id, "progress")? as f32 / self.field(id, "max")?.max(1) as f32;
-            self.draw(Draw::Rect {
-                x,
-                y: y + h / 2.,
-                w: w * ratio,
-                h: 4.,
-                radius: 2.,
-                color: 0xff3388cc,
-            })?
-        }
-        if let Some(picture) = self.obj(id)?.picture.clone() {
-            self.draw(Draw::Picture {
-                x,
-                y,
-                w,
-                h,
-                picture,
-            })?
-        }
-        let mut text = self.obj(id)?.text.clone();
-        if text.is_empty() && self.field(id, "hint")? != 0 {
-            text = self.text_of(self.field(id, "hint")?)?
-        }
-        if self.field(id, "toggle")? != 0 {
-            text.insert_str(
-                0,
-                if self.field(id, "checked")? != 0 {
-                    "[x] "
-                } else {
-                    "[ ] "
-                },
-            )
-        }
-        if !text.is_empty() {
-            let size = match self.field(id, "textSize")? {
-                0 => 16.,
-                v => v as f32 / self.ui.screen.density,
-            };
-            let centered = button || self.field(id, "layout_centerHorizontal")? != 0;
-            let bold = button || self.field(id, "textStyle")? & 1 != 0;
-            let color = self
-                .obj(id)?
-                .fields
-                .get("textColor")
-                .copied()
-                .map_or(if dark { 0xfffafafa } else { 0xff151618 }, |v| v as u32);
-            let available = (w - 12.).max(1.);
-            let font = self.ui.measure.as_ref().ok_or(BAD)?;
-            let width = font.width(&text, size, bold);
-            let mut lines = vec![];
-            if width > available && text.len() < 4096 && !centered && self.field(id, "toggle")? == 0
-            {
-                let mut line = String::new();
-                for word in text.split_whitespace() {
-                    let next = if line.is_empty() {
-                        word.into()
-                    } else {
-                        format!("{line} {word}")
-                    };
-                    if !line.is_empty() && font.width(&next, size, bold) > available {
-                        lines.push(line);
-                        line = word.into()
-                    } else {
-                        line = next
-                    }
-                    if lines.len() >= 64 {
-                        break;
-                    }
-                }
-                lines.push(line)
-            } else {
-                lines.push(text)
-            }
-            let line_height = (h / lines.len() as f32).min(size * 1.25);
-            let mut baseline = y + (h - line_height * lines.len() as f32) / 2. + line_height * 0.8;
-            for text in lines {
-                let width = self
-                    .ui
-                    .measure
-                    .as_ref()
-                    .ok_or(BAD)?
-                    .width(&text, size, bold);
-                let size = (size
-                    * if width > available {
-                        available / width
-                    } else {
-                        1.
-                    })
-                .min(line_height);
-                self.draw(Draw::Text {
-                    x: x + if centered {
-                        ((w - width.min(available)) / 2.).max(0.)
-                    } else {
-                        6.
-                    },
-                    baseline,
-                    size,
-                    bold,
-                    color,
-                    text,
-                })?;
-                baseline += line_height
-            }
-        }
-        if self.field(id, "custom")? != 0 {
-            self.ui.clips = 0;
-            self.ui.origin = area;
-            self.draw(Draw::Clip { x, y, w, h })?;
-            self.callback(
-                id,
-                "onDraw",
-                "(Landroid/graphics/Canvas;)V",
-                &[self.ui.canvas],
-            )?;
-            for _ in 0..=self.ui.clips {
-                self.draw(Draw::Pop)?;
-            }
-        }
         Ok(())
     }
 }

@@ -13,8 +13,7 @@ impl Vm {
         self.ui.dirty = true
     }
     pub(super) fn popup(&mut self, id: i64) -> Result<i64> {
-        let root = self.widget("Landroid/widget/LinearLayout;", "")?;
-        self.set(root, "orientation", 1)?;
+        let root = self.card()?;
         let menu = self.obj(id)?.class == "Landroid/view/Menu;";
         if menu {
             let count = self.obj(id)?.data.len();
@@ -26,12 +25,13 @@ impl Vm {
                 if self.field(item, "hidden")? != 0 {
                     continue;
                 }
-                let row = self.widget("Landroid/widget/Button;", &self.text_of(item)?)?;
+                let row = self.widget("Landroid/widget/TextView;", &self.text_of(item)?)?;
                 if self.obj(item)?.fields.contains_key("checked") {
                     self.set(row, "toggle", 1)?;
                     self.set(row, "checked", self.field(item, "checked")?)?;
                 }
                 self.set(row, "menuItem", item)?;
+                self.set(row, "owner", self.field(id, "owner")?)?;
                 self.add(root, row)?;
             }
         } else {
@@ -55,6 +55,18 @@ impl Vm {
                     },
                     &self.text_of(text)?,
                 )?;
+                if !button {
+                    let title = key == "Title";
+                    let density = self.ui.screen.density;
+                    for (side, room) in
+                        [("Left", 20.), ("Right", 20.), ("Top", 12.), ("Bottom", 8.)]
+                    {
+                        self.set(row, &format!("padding{side}"), (room * density) as i64)?;
+                    }
+                    self.set(row, "textStyle", title as i64)?;
+                    let size = if title { 20. } else { 16. };
+                    self.set(row, "textSize", (size * density) as i64)?;
+                }
                 if key == "Message" {
                     self.set(id, "messageView", row)?;
                 }
@@ -78,10 +90,54 @@ impl Vm {
                 self.add(root, row)?;
             }
         }
-        self.ui.focus = 0;
-        self.ui.popup = root;
-        self.ui.dirty = true;
+        self.present(root)?;
         Ok(id)
+    }
+
+    /// An empty column for a menu, a list or a question.
+    fn card(&mut self) -> Result<i64> {
+        let root = self.widget("Landroid/widget/LinearLayout;", "")?;
+        self.set(root, "orientation", 1)?;
+        self.set(root, "layout_width", -1)?;
+        self.set(root, "layout_height", -2)?;
+        for side in ["Top", "Bottom"] {
+            let room = (8. * self.ui.screen.density) as i64;
+            self.set(root, &format!("padding{side}"), room)?;
+        }
+        Ok(root)
+    }
+
+    /// Shows a card over the app. What does not fit can be scrolled to.
+    fn present(&mut self, card: i64) -> Result<()> {
+        let scroll = self.widget("Landroid/widget/ScrollView;", "")?;
+        self.add(scroll, card)?;
+        self.ui.focus = 0;
+        self.ui.popup = scroll;
+        self.ui.dirty = true;
+        Ok(())
+    }
+
+    /// The list of a spinner.
+    pub(super) fn choices(&mut self, id: i64) -> Result<()> {
+        let items = self.field(id, "items")?;
+        let count = self.obj(items)?.data.len();
+        if count == 0 {
+            return Ok(());
+        }
+        if count > 1024 {
+            return Err("spinner limit".into());
+        }
+        let root = self.card()?;
+        let chosen = self.field(id, "selected")?;
+        for i in 0..count {
+            let item = get(&self.obj(items)?.data, i)?;
+            let row = self.widget("Landroid/widget/TextView;", &self.text_of(item)?)?;
+            self.set(row, "choice", i as i64 + 1)?;
+            self.set(row, "spinner", id)?;
+            self.set(row, "textStyle", (chosen == i as i64) as i64)?;
+            self.add(root, row)?;
+        }
+        self.present(root)
     }
     pub(super) fn popup_click(&mut self, id: i64) -> Result<()> {
         let dialog = self.field(id, "dialog")?;
@@ -99,6 +155,23 @@ impl Vm {
             }
         } else if item != 0 {
             self.dismiss();
+            let owner = self.field(id, "owner")?;
+            let listener = if owner == 0 {
+                0
+            } else {
+                self.field(owner, "chosen")?
+            };
+            if listener != 0 {
+                self.callback(
+                    listener,
+                    "onMenuItemClick",
+                    "(Landroid/view/MenuItem;)Z",
+                    &[item],
+                )?;
+            }
+            if owner != 0 {
+                return Ok(());
+            }
             self.callback(
                 self.ui.activity,
                 "onOptionsItemSelected",
@@ -107,6 +180,10 @@ impl Vm {
             )?;
         } else if self.field(id, "menu")? != 0 {
             self.popup(self.field(id, "menu")?)?;
+        } else if self.field(id, "choice")? != 0 {
+            let choice = self.field(id, "choice")? - 1;
+            self.dismiss();
+            self.select(self.field(id, "spinner")?, choice as usize)?;
         }
         Ok(())
     }
