@@ -17,6 +17,29 @@ pub fn lines(text: &str) -> impl Iterator<Item = &str> {
         .filter(|line| !line.is_empty())
 }
 
+/// Splits a list at its `[group]` lines. The modules before the first one are the group "".
+pub fn groups(text: &str) -> Result<Vec<(String, String)>> {
+    let mut groups = vec![(String::new(), String::new())];
+    for line in lines(text) {
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
+            ensure!(
+                !name.is_empty() && name.chars().all(plain),
+                "bad group name {line}"
+            );
+            ensure!(
+                groups.iter().all(|(other, _)| other != name),
+                "{line} is there twice"
+            );
+            groups.push((name.to_owned(), String::new()));
+        } else if let Some((_, list)) = groups.last_mut() {
+            list.push_str(line);
+            list.push('\n');
+        }
+    }
+    Ok(groups)
+}
+
 pub struct DenyList(Vec<String>);
 
 impl DenyList {
@@ -190,6 +213,18 @@ mod tests {
             .select("@first-stage\nusb # comment", &deny)
             .unwrap();
         assert_eq!(order, ["clk", "phy_a", "usb"]);
+    }
+
+    #[test]
+    fn splits_groups() {
+        let found = groups("a # x\n\n[display]\nb\nc\n[touch]\n").unwrap();
+        let expected = [("", "a\n"), ("display", "b\nc\n"), ("touch", "")];
+        assert_eq!(
+            found,
+            expected.map(|(name, list)| (name.to_owned(), list.to_owned()))
+        );
+        assert!(groups("[a]\n[a]\n").is_err());
+        assert!(groups("[../a]\n").is_err());
     }
 
     #[test]

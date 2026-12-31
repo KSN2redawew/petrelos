@@ -2,6 +2,20 @@
 
 Newest first. Each entry says what was decided, why, and what it rests on.
 
+## 2026-12-31: The display driver brings secure-world modules along
+
+`msm_drm` does not load without `hdcp_qseecom_dlkm`, `smcinvoke_dlkm` and `qseecom_proxy`. The maintainer approved them after this check of the driver's source and of test-102's binaries:
+
+- HDCP is copy protection for external displays. For the built-in panel the driver only allocates its data structures; the calls into the secure world start when a DisplayPort screen is connected.
+- The driver's one direct call (`qcom_scm_mem_protect_sd_ctrl`) switches to protected content, which PetrelOS never asks for.
+- The driver also reads a fuse, for an optional feature. PetrelOS leaves the fuse driver out, and the display driver then turns that feature off. The kernel waits about 10 seconds for the missing driver before it starts the display.
+
+`oplus_bsp_fw_update`, which the touch driver needs, only loads a firmware file for it. No image has one, so the driver has nothing to write to the touch controller.
+
+## 2026-12-31: Display and touch drivers load on request
+
+They are the drivers most likely to hang, so they are groups of their own in `boot/modules-phone.txt`. The phone first starts with USB, and the log can be read while they load.
+
 ## 2026-12-31: Images leave out the storage drivers
 
 `BLKROSET` does not stop writes that come from kernel drivers (Linux 6.18, `bio_check_ro()`), and the vendor kernel has many OnePlus drivers. The UFS drivers are separate modules that USB, display, touch and GPU do not depend on, so bring-up images do without them.

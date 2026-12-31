@@ -9,8 +9,12 @@ use std::fs::{self, File};
 use std::io;
 use std::os::fd::AsRawFd;
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 
 use rustix::fs::{CWD, FileType, Mode, makedev, mknodat};
+use rustix::io::Errno;
+use rustix::net::netlink::{KOBJECT_UEVENT, SocketAddrNetlink};
+use rustix::net::{AddressFamily, RecvFlags, SocketFlags, SocketType, bind, recv, socket_with};
 
 use crate::log::log;
 
@@ -79,10 +83,57 @@ pub fn update() {
 
 pub fn update_characters() {
     for (device, _) in list("char") {
-        let path = Path::new("/dev").join(&device.name);
-        if let Err(error) = device.make_node(&path, FileType::CharacterDevice, device.mode) {
-            log!("{}: {error}", path.display());
+        add_character(&device);
+    }
+}
+
+fn add_character(device: &Device) {
+    let path = Path::new("/dev").join(&device.name);
+    if let Err(error) = device.make_node(&path, FileType::CharacterDevice, device.mode) {
+        log!("{}: {error}", path.display());
+    }
+}
+
+/// Handles devices that appear later, for as long as the system runs.
+pub fn follow() -> io::Result<()> {
+    let socket = socket_with(
+        AddressFamily::NETLINK,
+        SocketType::DGRAM,
+        SocketFlags::CLOEXEC,
+        Some(KOBJECT_UEVENT),
+    )?;
+    bind(&socket, &SocketAddrNetlink::new(0, 1))?;
+    update(); // what appeared before the socket was there
+    let mut message = vec![0; 16 << 10];
+    loop {
+        match recv(&socket, &mut message[..], RecvFlags::empty()) {
+            Ok((size, _)) => added(&String::from_utf8_lossy(&message[..size])),
+            Err(Errno::INTR) => {}
+            // Some messages were lost.
+            Err(Errno::NOBUFS) => update(),
+            Err(error) => return Err(error.into()),
         }
+    }
+}
+
+/// One kernel message: "add@/devices/...", then KEY=VALUE fields, each ending in a zero byte.
+fn added(message: &str) {
+    let fields = message.replace('\0', "\n");
+    let has = |field: &str| fields.lines().any(|line| line == field);
+    let Some(sysfs) = message
+        .split('\0')
+        .next()
+        .and_then(|m| m.strip_prefix("add@"))
+    else {
+        return;
+    };
+    let Some(device) = Device::parse(&fields) else {
+        return;
+    };
+    if !has("SUBSYSTEM=block") {
+        add_character(&device);
+    } else if !sysfs.contains("/devices/virtual/") {
+        lock_and_log(&device);
     }
 }
 
@@ -93,17 +144,24 @@ fn lock_storage() {
             continue; // loop, ram and the like
         }
         physical += 1;
-        match lock(&device) {
-            Ok(()) => log!("storage: {} is read-only", device.name),
-            Err(error) => log!("storage: {} IS NOT LOCKED: {error}", device.name),
-        }
+        lock_and_log(&device);
     }
     if physical == 0 {
         log!("storage: no physical block devices");
     }
 }
 
+fn lock_and_log(device: &Device) {
+    match lock(device) {
+        Ok(()) => log!("storage: {} is read-only", device.name),
+        Err(error) => log!("storage: {} IS NOT LOCKED: {error}", device.name),
+    }
+}
+
 fn lock(device: &Device) -> io::Result<()> {
+    // One at a time: they share the temporary node.
+    static NODE: Mutex<()> = Mutex::new(());
+    let _node = NODE.lock().unwrap_or_else(PoisonError::into_inner);
     let path = Path::new("/dev/.lock");
     device.make_node(path, FileType::BlockDevice, 0o400)?;
     let result = File::open(path).and_then(|file| set_read_only(&file));

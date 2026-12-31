@@ -1,0 +1,28 @@
+# Kernel modules for the phone. One name per line; dependencies are added by petrel-image.
+# Those before the first [group] load at start. A group loads when asked for (dev channel: "modules display").
+# "@first-stage" is the kernel layer's own first-stage list (clocks, pins, power, IOMMU, watchdog).
+@first-stage
+
+# Power key, restart and power-off
+pm8941-pwrkey
+reboot-mode
+qcom-pon
+
+# USB in device mode
+eud
+phy-generic
+phy-msm-ssusb-qmp
+phy-msm-m31-eusb2
+repeater-qti-pmic-eusb2
+i2c-msm-geni
+pinctrl-spmi-gpio
+dwc3-msm
+
+[display]
+msm_drm
+
+# After the display: the touch driver follows the panel's power events.
+[touch]
+spi-msm-geni
+oplus_bsp_tp_custom
+oplus_bsp_synaptics_tcm2

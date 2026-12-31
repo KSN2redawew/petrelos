@@ -43,6 +43,14 @@ fn main() {
     let params = Params::read();
     // Before any driver is loaded, and again after every step that can add devices.
     devices::update();
+    let follower = thread::Builder::new().name("devices".into()).spawn(|| {
+        if let Err(error) = devices::follow() {
+            log!("devices: {error}");
+        }
+    });
+    if let Err(error) = follower {
+        log!("cannot start the devices thread: {error}");
+    }
 
     let started = thread::Builder::new()
         .name("bring-up".into())

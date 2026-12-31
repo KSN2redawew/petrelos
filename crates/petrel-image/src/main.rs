@@ -5,7 +5,7 @@ mod cpio;
 mod kernel;
 mod modules;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
 
@@ -105,7 +105,7 @@ fn build(options: &BTreeMap<String, String>) -> Result<()> {
         &text("k618_batch.load")?,
     );
     let module_options = text("modules.options")?;
-    let order = available.select(&wanted, &deny)?;
+    let groups = modules::groups(&wanted)?;
 
     let mut entries = vec![
         Entry::dir("dev"),
@@ -116,19 +116,27 @@ fn build(options: &BTreeMap<String, String>) -> Result<()> {
         Entry::dir("petrel"),
         Entry::dir(MODULES.trim_end_matches('/')),
     ];
-    let mut load = String::new();
-    for module in &order {
-        let file = &available.files[module];
-        let data = old.remove(file).context("module listed twice")?;
-        entries.push(Entry::file(&format!("{MODULES}{file}"), 0o644, data));
-        load += file;
-        load.push('\n');
+    let mut done = BTreeSet::new();
+    for (group, wanted) in &groups {
+        let mut load = String::new();
+        for module in available.select(wanted, &deny)? {
+            if done.contains(&module) {
+                continue; // an earlier group has it
+            }
+            let file = &available.files[&module];
+            let data = old.remove(file).context("module listed twice")?;
+            entries.push(Entry::file(&format!("{MODULES}{file}"), 0o644, data));
+            load += file;
+            load.push('\n');
+            done.insert(module);
+        }
+        let name = if group.is_empty() {
+            format!("{MODULES}load")
+        } else {
+            format!("{MODULES}load.{group}")
+        };
+        entries.push(Entry::file(&name, 0o644, load.into_bytes()));
     }
-    entries.push(Entry::file(
-        &format!("{MODULES}load"),
-        0o644,
-        load.into_bytes(),
-    ));
     entries.push(Entry::file(
         &format!("{MODULES}options"),
         0o644,
@@ -154,7 +162,7 @@ fn build(options: &BTreeMap<String, String>) -> Result<()> {
     println!(
         "{}: {} modules, initramfs {} bytes compressed (room for {})",
         out.display(),
-        order.len(),
+        done.len(),
         packed,
         layer.room()
     );

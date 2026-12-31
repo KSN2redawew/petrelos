@@ -9,14 +9,11 @@ phy-qcom-ufs*
 sdhci-msm
 cqhci
 
-# Fuses, and the secure world (QSEECOM, SMCInvoke)
+# Fuses, and the secure world. smcinvoke_dlkm is allowed: the display driver needs it to load, and
+# uses it only for external displays (docs/decisions.md).
 nvmem_qfprom
 qfprom-sys
 qseecom_dlkm
-smcinvoke_dlkm
-
-# Firmware updaters
-oplus_bsp_fw_update
 
 # Would run Android's boot sequence, or reset the phone when Android does not appear
 k618_load

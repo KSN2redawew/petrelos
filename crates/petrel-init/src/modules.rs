@@ -12,11 +12,24 @@ use crate::log::log;
 
 const DIR: &str = "/petrel/modules";
 
+/// The modules every start needs.
 pub fn load_all() {
-    let list = match fs::read_to_string(format!("{DIR}/load")) {
-        Ok(list) => list,
-        Err(error) => return log!("modules: {error}"),
-    };
+    if let Err(error) = load_list("load") {
+        log!("modules: {error}");
+    }
+}
+
+/// A `[group]` of the image's module list.
+#[cfg(feature = "dev")]
+pub fn load_group(name: &str) -> io::Result<String> {
+    if !name.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    load_list(&format!("load.{name}"))
+}
+
+fn load_list(list: &str) -> io::Result<String> {
+    let list = fs::read_to_string(format!("{DIR}/{list}"))?;
     let options = fs::read_to_string(format!("{DIR}/options")).unwrap_or_default();
     let cmdline = fs::read_to_string("/proc/cmdline").unwrap_or_default();
     let start = Instant::now();
@@ -37,7 +50,9 @@ pub fn load_all() {
         }
     }
     let time = start.elapsed().as_millis();
-    log!("modules: {loaded} loaded, {failed} failed, {time} ms");
+    let summary = format!("modules: {loaded} loaded, {failed} failed, {time} ms");
+    log!("{summary}");
+    Ok(summary)
 }
 
 fn load(file: &str, parameters: &str) -> io::Result<()> {

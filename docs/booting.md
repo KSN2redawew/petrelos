@@ -11,7 +11,7 @@ Read [safety.md](safety.md) first. The bootloader must already be unlocked. Unlo
 cargo run --release -p petrel-image -- build \
     --kernel Image \
     --init target/aarch64-unknown-linux-musl/release/petrel-init \
-    --modules boot/modules-bringup.txt --deny boot/modules-deny.txt \
+    --modules boot/modules-phone.txt --deny boot/modules-deny.txt \
     --cmdline "petrel.failsafe=60" \
     --out out/petrel-boot.img
 ```
