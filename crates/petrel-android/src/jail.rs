@@ -44,9 +44,16 @@ pub fn lock(empty: &Path) -> Step {
     } else {
         UnshareFlags::NEWUSER
     };
-    let flags = own | UnshareFlags::NEWNET | UnshareFlags::NEWIPC | UnshareFlags::NEWNS;
+    let flags = own | UnshareFlags::NEWNET | UnshareFlags::NEWNS;
     // SAFETY: none of these unshares the table of open files, which is what can go wrong.
     unsafe { unshare_unsafe(flags) }.map_err(step("a world of its own"))?;
+    // SAFETY: as above.
+    match unsafe { unshare_unsafe(UnshareFlags::NEWIPC) } {
+        // The phone's kernel is built without what this would separate: System V's shared memory and
+        // POSIX message queues. The filter below forbids them everywhere.
+        Ok(()) | Err(io::Errno::INVAL) => {}
+        Err(error) => return Err(step("messages of its own")(error)),
+    }
     let inside = fs::Dir::read_from(
         fs::open(empty, fs::OFlags::DIRECTORY, fs::Mode::empty()).map_err(step("empty folder"))?,
     )
@@ -226,6 +233,10 @@ pub fn escapes() -> Vec<&'static str> {
                 libc::ptrace(libc::PTRACE_ATTACH, 1, 0, 0) != -1,
             ),
             ("becomes root", libc::setuid(0) == 0),
+            (
+                "shares memory with others",
+                libc::syscall(libc::SYS_shmget, 1, 4096, libc::IPC_CREAT | 0o600) != -1,
+            ),
         ];
         tries
             .into_iter()

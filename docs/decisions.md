@@ -10,7 +10,7 @@ An app is somebody else's code, so it does not run where the interface runs. Eac
 
 What an app saves is kept in memory and is gone after a restart, like all files so far.
 
-Tested on the PC, with tests that try to break out, and with real apps. Not tested on the phone.
+Tested on the PC, with tests that try to break out, and with real apps. `petrel-android-check` also passes in QEMU with the phone's kernel, which is built without namespaces for users, processes and messages. Not tested on the phone.
 
 ## 2027-01-01: Bluetooth on the kernel's stack, with a chip start of our own
 
@@ -31,7 +31,7 @@ Seen working in a virtual machine (Linux 7.1, not the phone's 6.18) with `tools/
 
 Drivers, battery firmware and Wi-Fi firmware need about 36 MB, and test-102's `Image` has room for 26.7 MB. `.github/workflows/kernel.yml` builds the same commit with the same sources again and puts 40 MiB of noise into its initramfs, which `petrel-image` takes out later. See `kernel/README.md`. Reading the firmware from the phone instead would have needed storage drivers, and the maintainer decided against that.
 
-Not tested on the phone.
+Its configuration is the same but for the path of the initramfs, and all 685 modules are the same but for their signatures and build marks. An image with everything takes 46 of 69 MB. `tools/qemu-test.sh` passes with it. Not tested on the phone.
 
 ## 2027-01-01: Wi-Fi starts by itself, under a made-up address
 
