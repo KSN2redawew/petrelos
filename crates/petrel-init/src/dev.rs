@@ -25,7 +25,7 @@ cat PATH          print a file
 put NAME SIZE     store the next SIZE bytes as /run/dev/NAME, executable
 run NAME [ARGS]   run /run/dev/NAME and print its output
 write PATH TEXT   write to a file in /sys or /proc
-modules GROUP     load a group of drivers: display, touch
+modules GROUP     load a group of drivers: display, touch, gpu (after display)
 restart           restart into Android
 off               power off
 ";
