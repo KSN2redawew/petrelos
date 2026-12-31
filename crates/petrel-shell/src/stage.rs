@@ -273,24 +273,28 @@ impl Stage {
     /// Lets go of whatever a finger held, as if it had not been there.
     fn cancel(&mut self, memory: &mut Memory) {
         memory.let_go(memory.now);
-        if let Some(touch) = self.touch.take() {
+        if self.touch.take().is_some() {
             for spring in [&mut self.lock, &mut self.pad, &mut self.pull] {
                 spring.release(0.0);
             }
             self.release(0.0, 0.0, 0.0);
             self.controls.let_go();
-            if let Grip::Pull {
-                part: Some(Part::Toggle(i)),
-                ..
-            } = touch.grip
-            {
-                self.controls.press(i, false);
+            // The app may have been caught while it opened, and others have come in beside it.
+            let front = &mut self.windows[self.front];
+            front.open.release(0.0);
+            let lift = front.lift.target();
+            for &i in &self.row {
+                if self.windows[i].stays() {
+                    self.windows[i].lift.set_target(lift);
+                }
             }
+            self.arrange();
         }
     }
 
     pub fn lock(&mut self) {
         self.touch = None;
+        self.controls.let_go();
         self.lock.jump(0.0);
         self.pad.jump(0.0);
         self.pull.jump(0.0);
@@ -801,7 +805,8 @@ impl Stage {
                     self.pull.release(0.0);
                     let stay = part.is_some() && from > 0.5;
                     self.pull.set_target(f64::from(u8::from(stay)));
-                    let on_pill = self.pill.target() == 1.0 && pill().contains(touch.x0, touch.y0);
+                    let on_pill =
+                        self.pill.target() == 1.0 && pill().grow(9.0).contains(touch.x0, touch.y0);
                     if from < 0.5 && on_pill {
                         self.open(CLOCK);
                     }
@@ -1372,7 +1377,14 @@ impl Stage {
             right -= 20.0 + 10.0;
         }
         if !self.frames.is_empty() {
-            ui.p.text(right, 34.0, &self.frames, 14.0, BOLD, color, Align::Right);
+            // The sign of a timer needs the place in the middle.
+            let y = lerp(34.0, 54.0, (self.pill.value() as f32).clamp(0.0, 1.0));
+            let right = lerp(
+                right,
+                WIDTH - 28.0,
+                (self.pill.value() as f32).clamp(0.0, 1.0),
+            );
+            ui.p.text(right, y, &self.frames, 14.0, BOLD, color, Align::Right);
         }
         self.sign(ui, q, color, in_app);
         let bar = Rect::new(WIDTH / 2.0 - 68.0, HEIGHT - 15.0, 136.0, 5.0);
@@ -1394,7 +1406,7 @@ impl Stage {
                 (icons::CLOCK, time_left(elapsed))
             }
         };
-        let r = pill();
+        let r = pill_for(ui.p, &text);
         let fill = mix(rgb(0x04161E, 0.42), faded(color, 0.10), in_app);
         ui.group(
             (0.0, (come - 1.0) * 30.0),
@@ -1506,6 +1518,13 @@ impl Stage {
 
 fn pill() -> Rect {
     Rect::new(WIDTH / 2.0 - 42.0, 15.0, 84.0, 27.0)
+}
+
+/// Hours need more room.
+pub(crate) fn pill_for(p: &mut Painter, text: &str) -> Rect {
+    let r = pill();
+    let more = (p.width(text, 14.5, HEAVY) + 42.0 - r.w).max(0.0);
+    Rect::new(r.x - more / 2.0, r.y, r.w + more, r.h)
 }
 
 fn day(system: &System) -> String {

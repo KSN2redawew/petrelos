@@ -199,7 +199,7 @@ impl App for Draw {
                     let key = nth(id("wide"), i);
                     let (x, y) = (bar.x + 38.0 + i as f32 * 48.0, bar.y + 82.0);
                     let area = Rect::new(x - 22.0, y - 20.0, 44.0, 40.0);
-                    if ui.tap(key, area) {
+                    if ui.tap(key, area.grow(2.0)) {
                         self.wide = i;
                         ui.feel(Feel::Tick);
                     }

@@ -402,9 +402,11 @@ fn face(ui: &mut Ui, wall: i64) {
     }
     let day = wall.rem_euclid(86_400);
     let minutes = day as f32 / 60.0;
-    // The seconds count on, so that the hand never turns back.
+    // The seconds count on for an hour, so that the hand never turns back. Each hour has a spring of
+    // its own, which begins where the last one ended.
     let second = wall.rem_euclid(3600) as f32;
-    let hand = ui.to(id("second"), second, 0.26, 0.55);
+    let key = nth(id("second"), wall.div_euclid(3600).rem_euclid(24) as usize);
+    let hand = ui.from(key, second - 1.0, second, 0.26, 0.55);
     for (turn, long, wide) in [
         ((minutes / 720.0).fract(), 66.0, 9.0),
         ((minutes / 60.0).fract(), 98.0, 6.0),

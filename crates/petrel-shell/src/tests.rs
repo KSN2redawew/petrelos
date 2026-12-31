@@ -4,17 +4,17 @@
 use super::*;
 
 const FRAME: f64 = 1.0 / 120.0;
-const BOTTOM: f32 = HEIGHT - 8.0;
+pub(crate) const BOTTOM: f32 = HEIGHT - 8.0;
 
-struct Phone {
-    shell: Shell,
+pub(crate) struct Phone {
+    pub shell: Shell,
     scene: Scene,
     text: Text,
-    now: f64,
+    pub now: f64,
 }
 
 impl Phone {
-    fn new(pose: &str) -> Self {
+    pub fn new(pose: &str) -> Self {
         let mut phone = Self {
             shell: Shell::new(),
             scene: Scene::default(),
@@ -27,7 +27,7 @@ impl Phone {
         phone
     }
 
-    fn frame(&mut self) -> bool {
+    pub fn frame(&mut self) -> bool {
         self.now += FRAME;
         self.shell
             .set_time(self.now, Some(1_798_744_500 + self.now as i64));
@@ -35,13 +35,13 @@ impl Phone {
             .frame(FRAME, &mut self.scene, &mut self.text, (1440, 3168))
     }
 
-    fn frames(&mut self, count: usize) {
+    pub fn frames(&mut self, count: usize) {
         for _ in 0..count {
             self.frame();
         }
     }
 
-    fn rest(&mut self) {
+    pub fn rest(&mut self) {
         let end = (0..1500).position(|_| !self.frame());
         assert!(
             end.is_some(),
@@ -50,7 +50,16 @@ impl Phone {
         );
     }
 
-    fn tap(&mut self, (x, y): (f32, f32)) {
+    /// The same, unless the game goes on by itself.
+    pub fn rest_or_fly(&mut self) {
+        if self.showing() == "Glide" {
+            self.frames(200);
+        } else {
+            self.rest();
+        }
+    }
+
+    pub fn tap(&mut self, (x, y): (f32, f32)) {
         self.shell.touch(0, Phase::Down, x, y, self.now);
         self.frames(3);
         self.shell.touch(0, Phase::Up, x, y, self.now);
@@ -58,7 +67,7 @@ impl Phone {
     }
 
     /// Moves a finger in a straight line at an even speed.
-    fn swipe(&mut self, from: (f32, f32), to: (f32, f32), seconds: f64) {
+    pub fn swipe(&mut self, from: (f32, f32), to: (f32, f32), seconds: f64) {
         self.drag(from, to, seconds, 0.0);
     }
 
@@ -77,19 +86,19 @@ impl Phone {
         self.frame();
     }
 
-    fn open(&mut self, i: usize) {
+    pub fn open(&mut self, i: usize) {
         self.tap(self.shell.stage.icon(i));
     }
 
-    fn close(&mut self) {
+    pub fn close(&mut self) {
         self.swipe((200.0, BOTTOM), (200.0, BOTTOM - 220.0), 0.1);
     }
 
-    fn showing(&self) -> &'static str {
+    pub fn showing(&self) -> &'static str {
         self.shell.showing()
     }
 
-    fn window(&self, i: usize) -> (f64, f64, f64) {
+    pub fn window(&self, i: usize) -> (f64, f64, f64) {
         self.shell.stage.is_open(i)
     }
 }
@@ -1073,4 +1082,183 @@ fn the_wifi_tile_switches_and_leads_to_its_page() {
     assert_eq!(phone.showing(), "Settings");
     assert!(phone.shell.system.watches_wifi);
     assert_eq!(phone.shell.wifi_commands(), [], "it is still off");
+}
+
+/// Puts a finger down, moves it there in some steps and leaves it on the glass.
+fn hold(phone: &mut Phone, from: (f32, f32), to: (f32, f32)) {
+    phone.shell.touch(0, Phase::Down, from.0, from.1, phone.now);
+    for i in 1..=20 {
+        phone.frame();
+        let t = i as f32 / 20.0;
+        let (x, y) = (lerp(from.0, to.0, t), lerp(from.1, to.1, t));
+        phone.shell.touch(0, Phase::Move, x, y, phone.now);
+    }
+    phone.frame();
+}
+
+fn lock_and_unlock(phone: &mut Phone) {
+    phone.shell.lock();
+    phone.rest();
+    phone.swipe((200.0, 700.0), (200.0, 400.0), 0.1);
+    phone.rest();
+}
+
+#[test]
+fn a_page_half_way_back_is_let_go_when_it_locks() {
+    let mut phone = Phone::new("display");
+    let whole = phone.scene.len();
+    hold(&mut phone, (6.0, 400.0), (150.0, 400.0));
+    lock_and_unlock(&mut phone);
+    assert_eq!(phone.showing(), "Settings");
+    assert_eq!(phone.scene.len(), whole, "one page, and not two halves");
+    // The same for a month in the calendar: it would never come to rest.
+    let mut phone = Phone::new("calendar");
+    hold(&mut phone, (300.0, 400.0), (150.0, 400.0));
+    lock_and_unlock(&mut phone);
+}
+
+#[test]
+fn an_icon_in_the_hand_is_let_go_when_an_app_opens() {
+    let mut phone = Phone::new("home");
+    let (from, other) = (phone.shell.stage.icon(4), phone.shell.stage.icon(0));
+    phone.shell.touch(0, Phase::Down, from.0, from.1, phone.now);
+    phone.frames(60);
+    let (x, y) = (from.0 + 30.0, from.1 - 160.0);
+    phone.shell.touch(0, Phase::Move, x, y, phone.now);
+    phone.frame();
+    phone
+        .shell
+        .touch(1, Phase::Down, other.0, other.1, phone.now);
+    phone.frame();
+    phone.shell.touch(1, Phase::Up, other.0, other.1, phone.now);
+    phone.frames(200);
+    assert_eq!(phone.showing(), "Clock");
+    phone.shell.touch(0, Phase::Up, x, y, phone.now);
+    phone.rest();
+    phone.close();
+    phone.rest();
+    assert_eq!(phone.shell.stage.icon(4), from);
+}
+
+#[test]
+fn the_brightness_is_let_go_when_it_locks() {
+    let mut phone = Phone::new("controls");
+    let (x, y) = controls::TRACK.center();
+    hold(&mut phone, (x, y), (x + 60.0, y));
+    lock_and_unlock(&mut phone);
+    // The slider follows what is set elsewhere again.
+    phone.shell.system.brightness = 0.2;
+    phone.rest();
+    assert_eq!(phone.shell.stage.controls.brightness(), 0.2);
+}
+
+#[test]
+fn an_app_caught_while_it_opens_goes_on_under_the_power_menu() {
+    for up in [0.0, 120.0] {
+        let mut phone = Phone::new("home");
+        for i in [0, 5] {
+            phone.open(i);
+            phone.rest();
+            phone.close();
+            phone.rest();
+        }
+        phone.open(5);
+        phone.frames(6);
+        assert!(phone.window(5).0 < 0.95);
+        hold(&mut phone, (200.0, BOTTOM), (200.0, BOTTOM - up));
+        phone.shell.show_power_menu();
+        phone.rest();
+        phone.tap((60.0, 700.0));
+        phone.rest();
+        assert_eq!(phone.window(5), (1.0, 0.0, 0.0), "after {up} points");
+        assert!(phone.window(0).2 == 0.0, "after {up} points");
+    }
+}
+
+#[test]
+fn the_bar_at_the_top_covers_what_is_behind_it() {
+    let mut phone = Phone::new("home");
+    phone.open(1);
+    phone.rest();
+    for _ in 0..12 {
+        phone.tap((WIDTH - 62.0, HEIGHT - 86.0));
+        phone.rest();
+        phone.tap((200.0, HEIGHT - keyboard::TALL + 40.0));
+        phone.rest();
+        phone.swipe((6.0, 300.0), (260.0, 300.0), 0.12);
+        phone.rest();
+    }
+    phone.drag((200.0, 700.0), (200.0, 300.0), 0.3, 0.2);
+    phone.rest();
+    let list = phone.scene.len();
+    phone.tap((200.0, 70.0));
+    phone.rest();
+    assert_eq!(phone.scene.len(), list, "no note opens");
+    phone.tap((200.0, 140.0));
+    phone.rest();
+    assert_ne!(phone.scene.len(), list, "but one that is seen does");
+}
+
+#[test]
+fn an_empty_note_goes_away_with_its_card() {
+    let mut phone = Phone::new("home");
+    phone.open(1);
+    phone.rest();
+    let empty = phone.scene.len();
+    phone.tap((WIDTH - 62.0, HEIGHT - 86.0));
+    phone.rest();
+    phone.close();
+    phone.swipe((206.0, BOTTOM), (206.0, 700.0), 0.3);
+    phone.rest();
+    let (x, y) = phone.shell.stage.card(1).center();
+    phone.swipe((x, y), (x, y - 300.0), 0.1);
+    phone.rest();
+    phone.open(1);
+    phone.rest();
+    assert_eq!(phone.scene.len(), empty);
+}
+
+#[test]
+fn a_long_timer_stays_in_its_sign() {
+    let (mut scene, mut text) = (Scene::default(), Text::new());
+    let mut p = Painter::world(&mut scene, &mut text, (1440, 3168), 1440.0 / WIDTH);
+    let short = stage::pill_for(&mut p, "59:59");
+    let long = stage::pill_for(&mut p, "11:59:59");
+    assert_eq!((short.w, long.center().0), (84.0, WIDTH / 2.0));
+    let room = long.w - 31.0;
+    assert!(room > p.width("11:59:59", 14.5, HEAVY) + 10.0);
+}
+
+#[test]
+fn small_things_are_easy_to_hit() {
+    // The sign of the stopwatch, just above it.
+    let mut phone = Phone::new("home");
+    phone.shell.system.stopwatch.toggle(0.0);
+    phone.frames(120);
+    phone.tap((WIDTH / 2.0, 9.0));
+    phone.frames(200);
+    assert_eq!(phone.showing(), "Clock");
+    // How wide a stroke is.
+    let mut phone = Phone::new("draw");
+    phone.rest();
+    phone.shell.feels();
+    phone.tap((52.0, HEIGHT - 95.5));
+    assert_eq!(phone.shell.feels(), [Feel::Tick]);
+    // The way back.
+    let mut phone = Phone::new("display");
+    let page = phone.scene.len();
+    phone.tap((30.0, 140.0));
+    phone.rest();
+    assert_ne!(phone.scene.len(), page);
+}
+
+#[test]
+fn a_swipe_that_locks_at_once_does_not_move_the_calendar() {
+    let mut phone = Phone::new("calendar");
+    phone.rest();
+    let month = phone.scene.len();
+    phone.shell.touch(0, Phase::Down, 300.0, 400.0, phone.now);
+    phone.shell.touch(0, Phase::Move, 280.0, 400.0, phone.now);
+    lock_and_unlock(&mut phone);
+    assert_eq!(phone.scene.len(), month);
 }

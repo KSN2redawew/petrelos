@@ -40,9 +40,10 @@ impl Calculator {
     pub fn press(&mut self, key: char) {
         match key {
             'C' => self.typed.clear(),
-            '<' => {
-                self.typed.pop();
-            }
+            '<' => match self.power() {
+                Some(start) => self.typed.truncate(start),
+                None => drop(self.typed.pop()),
+            },
             '=' => {
                 if let Some(value) = evaluate(&self.typed).filter(|value| value.is_finite()) {
                     self.typed = written(value);
@@ -59,9 +60,24 @@ impl Calculator {
         self.done = false;
     }
 
+    /// Where the last number begins, if it is a result like 1e13. Such a number is not changed by
+    /// single digits, because half of one means something else.
+    fn power(&self) -> Option<usize> {
+        let (digits, power) = self.typed.rsplit_once('e')?;
+        let power = power.strip_prefix('−').unwrap_or(power);
+        if !power.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        let number = digits.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+        Some(number.len())
+    }
+
     /// Adds only what can stand there, so that wrong input cannot be typed.
     fn add(&mut self, key: char) {
         if self.typed.chars().count() >= LONGEST {
+            return;
+        }
+        if self.power().is_some() && (key.is_ascii_digit() || key == '.') {
             return;
         }
         let last = self.typed.chars().last();
@@ -311,5 +327,18 @@ mod tests {
         assert_eq!(after("−+").typed(), "−");
         assert_eq!(after("12<<<").typed(), "");
         assert_eq!(after(&"1".repeat(60)).typed().len(), LONGEST);
+    }
+
+    #[test]
+    fn a_power_of_ten_is_deleted_as_a_whole() {
+        for (keys, left) in [
+            ("999999999999×10=<", ""),
+            ("999999999999×10=+<<", ""),
+            ("999999999999×10=+<5", "1e13"),
+            ("999999999999×10=+<.", "1e13"),
+            ("1÷99999999=−2<<<", ""),
+        ] {
+            assert_eq!(after(keys).typed(), left, "{keys}");
+        }
     }
 }

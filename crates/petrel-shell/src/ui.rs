@@ -234,6 +234,8 @@ pub(crate) struct Memory {
     taps: Vec<(Id, f32, f32)>,
     longs: Vec<Id>,
     samples: Vec<(Id, Sample)>,
+    /// Whose samples were asked for since the last frame.
+    asked: Vec<Id>,
     /// Small things that widgets remember.
     numbers: HashMap<Id, f32>,
     pub feels: Vec<Feel>,
@@ -263,6 +265,7 @@ impl Memory {
             taps: Vec::new(),
             longs: Vec::new(),
             samples: Vec::new(),
+            asked: Vec::new(),
             numbers: HashMap::new(),
             feels: Vec::new(),
             focus: None,
@@ -338,11 +341,19 @@ impl Memory {
         // Whatever a touch changed may be drawn already, so it all is drawn once more.
         let again = !self.taps.is_empty()
             || !self.longs.is_empty()
-            || !self.samples.is_empty()
+            || self.samples.iter().any(|s| self.asked.contains(&s.0))
             || !self.typed.is_empty();
         self.taps.clear();
         self.longs.clear();
-        self.samples.clear();
+        // Whoever is not drawn now has to hear later that the finger is gone, or it holds on forever.
+        self.samples.retain_mut(|(id, sample)| {
+            if sample.phase == Phase::Up {
+                sample.phase = Phase::Cancel; // too late for a flick
+                (sample.vx, sample.vy) = (0.0, 0.0);
+            }
+            sample.phase != Phase::Move && !self.asked.contains(id)
+        });
+        self.asked.clear();
         // The keyboard is drawn after the app, which reads this in the next frame.
         if self.focus.is_none() {
             self.typed.clear();
@@ -533,6 +544,17 @@ impl Memory {
             self.up(slot, time, true);
         }
         self.hits.clear();
+    }
+}
+
+#[cfg(test)]
+impl Memory {
+    /// Whether all numbers are numbers: what moves, what scrolls and what can be touched.
+    pub fn is_sound(&self) -> bool {
+        let springs = self.springs.values().map(|moving| moving.spring.value());
+        let scrolls = self.scrolls.values().map(|scroll| scroll.offset);
+        let hits = self.hits.iter().flat_map(|hit| hit.area).map(f64::from);
+        springs.chain(scrolls).chain(hits).all(f64::is_finite)
     }
 }
 
@@ -787,6 +809,7 @@ impl<'a, 'p> Ui<'a, 'p> {
     /// What fingers did since the last frame with something that can be dragged.
     pub fn samples(&mut self, id: Id) -> Vec<Sample> {
         let id = self.own(id);
+        self.memory.asked.push(id);
         let p = &*self.p;
         let (zero, one) = (p.local((0.0, 0.0)), p.local((1.0, 0.0)));
         let scale = one.0 - zero.0;
@@ -972,6 +995,9 @@ impl<'a, 'p> Ui<'a, 'p> {
             let line = Rect::new(0.0, 91.5, WIDTH, 0.7);
             let color = faded(self.theme.ink, 0.10 * bar);
             self.p.shape(line, Look::paint(color, 0.0));
+            if bar > 0.5 {
+                self.hot(nth(id, 7013), head, Kind::Tap); // what is behind it cannot be tapped
+            }
         }
         let size = lerp(38.0, 21.0, small) + (-offset).max(0.0) * 0.035;
         let x = if back {
@@ -986,7 +1012,7 @@ impl<'a, 'p> Ui<'a, 'p> {
             return false;
         }
         let key = nth(id, 7003);
-        let hit = Rect::new(4.0, y - 42.0, 54.0, 56.0);
+        let hit = Rect::new(4.0, y - 42.0, 54.0, 63.0);
         let went = self.tap(key, hit);
         let down = self.pressed(key);
         let middle = y - size * 0.34;
