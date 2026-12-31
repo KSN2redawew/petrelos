@@ -2,11 +2,31 @@
 
 Newest first. Each entry says what was decided, why, and what it rests on.
 
+## 2027-01-01: The same kernel, built with more room
+
+Drivers, battery firmware and Wi-Fi firmware need about 36 MB, and test-102's `Image` has room for 26.7 MB. `.github/workflows/kernel.yml` builds the same commit with the same sources again and puts 40 MiB of noise into its initramfs, which `petrel-image` takes out later. See `kernel/README.md`. Reading the firmware from the phone instead would have needed storage drivers, and the maintainer decided against that.
+
+Not tested on the phone.
+
+## 2027-01-01: Wi-Fi starts by itself, under a made-up address
+
+Tested in a virtual machine, except for what only the phone's driver does.
+
+- `extra wifi` in the start file loads the drivers and tells them that the firmware is there. Before that, PID 1 switches the driver's own recovery on. Without it the driver restarts the whole phone when the chip does not answer in time (test 9), so if that cannot be done, the chip stays off.
+- The driver asks the modem for the phone's address for 11 seconds, and the modem does not run. `@rename` hides the setting that makes it ask.
+- `petrel-wifi` makes up a random address at every start of the phone. Nothing can be stored, so it cannot be kept for a network. Places that only let known devices in will ask again.
+
+## 2027-01-01: Full GPU speed for heavy pictures
+
+On the phone, 0.3% to 6% of the frames came late, with about the same median times. The display wants a picture some time before it shows it, and one in a hundred took 7.7 of the 8.3 ms. So when a picture takes more than 60% of the time there is, the GPU gets the highest speed that PID 1 allows, until nothing moves any more.
+
+This is a guess at the cause, not tested on the phone. `petrel-ui` now also prints the GPU's times for late frames alone. If they are no longer than the others, the cause is something else.
+
 ## 2027-01-01: The boot image's own ramdisk is no way out
 
-PetrelOS replaces the initramfs inside a finished kernel, so it has only the room that was there: 26.7 MB. Battery firmware and Wi-Fi drivers together need 32 MB. The image's own ramdisk has no such limit, and `petrel-image --ramdisk` can fill it.
+PetrelOS replaces the initramfs inside a finished kernel, so it has only the room that was there: 26.7 MB. Battery firmware and Wi-Fi drivers together need 32 MB. The image's own ramdisk has no such limit, and `petrel-image --ramdisk` could fill it.
 
-The kernel unpacked it in an emulator. On the phone, the bootloader took the phone's own ramdisks and left ours out (test 10). What does not fit needs a kernel with more room, or has to be read from the phone's firmware partition. Not decided yet.
+The kernel unpacked it in an emulator. On the phone, the bootloader took the phone's own ramdisks and left ours out (test 10). What does not fit needs a kernel with more room, or has to be read from the phone's firmware partition. `--ramdisk` is gone again.
 
 Taking the debugging data out of the drivers would break their signatures.
 
