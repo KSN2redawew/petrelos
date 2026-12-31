@@ -1,19 +1,40 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A virtual touch panel (uinput) with one finger drawing circles, for tests without a phone.
 //!
-//!   finger [seconds]
+//!   finger [seconds] [power]
+//!
+//! With `power` it is a power key instead, pressed after 3 and after 5 seconds.
 
 use std::f32::consts::TAU;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use evdev::uinput::VirtualDevice;
-use evdev::{AbsInfo, AbsoluteAxisCode, AbsoluteAxisEvent, UinputAbsSetup};
+use evdev::{
+    AbsInfo, AbsoluteAxisCode, AbsoluteAxisEvent, AttributeSet, KeyCode, KeyEvent, UinputAbsSetup,
+};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let seconds = std::env::args()
+    let seconds: u64 = std::env::args()
         .nth(1)
         .map_or(Ok(10), |text| text.parse())?;
+    if std::env::args().nth(2).is_some_and(|word| word == "power") {
+        let mut keys = AttributeSet::new();
+        keys.insert(KeyCode::KEY_POWER);
+        let mut key = VirtualDevice::builder()?
+            .name("petrel test key")
+            .with_keys(&keys)?
+            .build()?;
+        for wait in [3, 2] {
+            sleep(Duration::from_secs(wait));
+            for value in [1, 0] {
+                key.emit(&[*KeyEvent::new(KeyCode::KEY_POWER, value)])?;
+            }
+            println!("power key pressed");
+        }
+        sleep(Duration::from_secs(seconds.saturating_sub(5)));
+        return Ok(());
+    }
     // The ranges of the OnePlus 13's panel.
     let axis = |code, last| UinputAbsSetup::new(code, AbsInfo::new(0, 0, last, 0, 0, 0));
     let mut panel = VirtualDevice::builder()?

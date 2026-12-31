@@ -2,6 +2,28 @@
 
 Newest first. Each entry says what was decided, why, and what it rests on.
 
+## 2026-12-31: Only what works is shown
+
+The first shell had placeholders: chats, a song, Wi-Fi. The maintainer tried it on the phone and did not want any of that. So nothing is shown that is not real. There is no battery level yet, because the phone's charging firmware is not running in PetrelOS.
+
+Settings last until PetrelOS restarts, as nothing is written to the phone's storage. The time comes from the PC that starts PetrelOS: the phone's own clock only counts from an unknown start.
+
+## 2026-12-31: The GPU keeps at least 650 MHz while something moves
+
+First run on the phone (OnePlus 13, 1440x3168 at 120 Hz, `petrel-ui play`). The driver's own governor stayed at 222 MHz, although the GPU was busy for three quarters of the time:
+
+| Slowest step allowed | Missed frames | GPU time, median and 99% |
+|:--|--:|:--|
+| 160 MHz (the driver's choice) | 44.60% | 9.4 ms, 18.7 ms |
+| 389 MHz | 31.81% | 5.4 ms, 11.0 ms |
+| 525 MHz | 29.07% | 4.0 ms, 8.1 ms |
+| 660 MHz | 0.28% | 5.9 ms, 6.5 ms |
+| 832 MHz | 0.28% | 4.7 ms, 5.2 ms |
+
+These were runs of 9 seconds, the first one 17. `petrel-ui` sets the lower limit when a finger comes down or something moves, and lets go half a second after both ended.
+
+The fences between GPU and display work with Qualcomm's `input_fence`. The driver offered 1100 MHz at most, the same as in Android.
+
 ## 2026-12-31: Our own renderer, shared by the phone and a PC window
 
 `petrel-render` draws everything with Vulkan: rounded shapes, text, icons, and glass that blurs what is behind it. Shapes are computed for each pixel, so they stay sharp at any size and can flow into each other. It is given a device and a target image, and knows nothing about windows or screens. `petrel-shell` holds the interface and `petrel-window` shows it on a PC.
@@ -16,7 +38,7 @@ The look is still a proposal.
 
 `petrel-gpu` draws into three dma-bufs, and `petrel-display` shows them. The GPU's driver allocates them, because Turnip can export its memory but the display's cannot be drawn to by every GPU. The display waits for the GPU by itself, with a fence, so the CPU can sleep.
 
-**On the phone the fence needs Qualcomm's property.** Atomic KMS has `IN_FENCE_FD` for this. `msm_drm` of test-102 has that property too, but its function for reading fences (`msm_dma_resv_get_excl`) always returns nothing, so it would show unfinished pictures without any error. Its own property, `input_fence`, works according to the source. `petrel-display` prefers it where it exists. Not tested on the phone yet; the demo's `wait` option lets the CPU wait instead.
+**On the phone the fence needs Qualcomm's property.** Atomic KMS has `IN_FENCE_FD` for this. `msm_drm` of test-102 has that property too, but its function for reading fences (`msm_dma_resv_get_excl`) always returns nothing, so it would show unfinished pictures without any error. Its own property, `input_fence`, works according to the source. `petrel-display` prefers it where it exists. Tested on the phone; the demo's `wait` option lets the CPU wait instead.
 
 **Compressed pictures (UBWC)** are used only if both drivers list the same layout. The phone's display takes them with red as the first byte (`XB24`, `AB24`), not in the order that the screen's plain pictures have (`XR24`).
 
@@ -30,7 +52,7 @@ Shaders are checked in as SPIR-V next to their sources, with checksums, so build
 
 ## 2026-12-31: The GPU driver, and what it asks of the secure world and the fuses
 
-**Proposed. The maintainer has to agree before the first test.** Checked in the driver's source (OnePlus's for this phone) and in test-102's binary. Nothing here ran on a phone.
+Agreed by the maintainer, and tested on the phone. Checked in the driver's source (OnePlus's for this phone) and in test-102's binary.
 
 The `[gpu]` group adds three modules: `msm_kgsl`, and `msm_performance` and `msm_sysstats`, which it needs. None is on the deny list.
 

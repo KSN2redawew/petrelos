@@ -9,9 +9,9 @@ mod vulkan;
 
 use std::error::Error;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use petrel_shell::{HEIGHT, Phase, Shell, WIDTH};
+use petrel_shell::{HEIGHT, Phase, Request, Shell, WIDTH};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, TouchPhase, WindowEvent};
@@ -33,12 +33,29 @@ fn main() -> Result<(), Box<dyn Error>> {
         view: None,
         began: Instant::now(),
         last: None,
+        tick: None,
         cursor: (0.0, 0.0),
         down: false,
         error: None,
     };
+    app.shell.set_zone(zone());
     events.run_app(&mut app)?;
     app.error.map_or(Ok(()), Err)
+}
+
+fn utc() -> i64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.map_or(0, |time| time.as_secs() as i64)
+}
+
+/// Local time, in minutes from UTC. Asks the system for it: "+0530".
+fn zone() -> i64 {
+    let answer = std::process::Command::new("date").arg("+%z").output();
+    let text = answer.map_or(String::new(), |answer| {
+        String::from_utf8_lossy(&answer.stdout).into_owned()
+    });
+    let number: i64 = text.trim().parse().unwrap_or(0);
+    number / 100 * 60 + number % 100
 }
 
 struct App {
@@ -47,6 +64,7 @@ struct App {
     began: Instant,
     /// When the last frame was drawn, while things are moving.
     last: Option<Instant>,
+    tick: Option<Instant>,
     cursor: (f32, f32),
     down: bool,
     error: Option<Box<dyn Error>>,
@@ -72,7 +90,15 @@ impl App {
         };
         let now = Instant::now();
         let dt = self.last.map_or(1.0 / 120.0, |t| (now - t).as_secs_f64());
+        self.shell
+            .set_time(self.began.elapsed().as_secs_f64(), Some(utc()));
         let moving = self.shell.advance(dt.min(0.05));
+        for request in self.shell.requests() {
+            // A window has no phone to switch off.
+            if request == Request::ScreenOff || request == Request::Lock {
+                self.shell.lock();
+            }
+        }
         let size = window.inner_size();
         surface.draw((size.width, size.height), &self.shell)?;
         self.last = moving.then_some(now);
@@ -84,6 +110,19 @@ impl App {
 }
 
 impl ApplicationHandler for App {
+    /// Draws again for the clock's next second.
+    fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        let now = Instant::now();
+        if self.tick.is_none_or(|tick| now >= tick) {
+            let tick = now + Duration::from_secs(1);
+            self.tick = Some(tick);
+            events.set_control_flow(ControlFlow::WaitUntil(tick));
+            if let Some((_, window)) = &self.view {
+                window.request_redraw();
+            }
+        }
+    }
+
     fn resumed(&mut self, events: &ActiveEventLoop) {
         if self.view.is_some() {
             return;

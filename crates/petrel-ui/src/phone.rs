@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The phone's own files: brightness, temperatures, memory and the GPU's speed. A driver can take its
+//! time to answer, so all of this runs on a thread of its own and never holds up a frame.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::thread;
+
+const GPU: &str = "/sys/class/kgsl/kgsl-3d0";
+/// The slowest GPU speed at which every frame is ready in time, measured on a OnePlus 13. The driver's
+/// own governor stays at 222 MHz and misses almost every second frame.
+const SMOOTH: u64 = 650_000_000;
+
+pub type Readings = Vec<(String, String)>;
+
+enum Task {
+    Brightness(f64),
+    /// Keep the GPU fast, or let it rest.
+    Fast(bool),
+    Read,
+}
+
+pub struct Phone {
+    tasks: Sender<Task>,
+    readings: Receiver<Readings>,
+}
+
+impl Phone {
+    pub fn new(screen: String) -> Self {
+        let (tasks, todo) = channel();
+        let (answers, readings) = channel();
+        thread::spawn(move || work(&todo, &answers, &screen));
+        Self { tasks, readings }
+    }
+
+    // If the thread is gone, the interface goes on without it.
+
+    pub fn set_brightness(&self, level: f64) {
+        let _ = self.tasks.send(Task::Brightness(level));
+    }
+
+    pub fn set_fast(&self, fast: bool) {
+        let _ = self.tasks.send(Task::Fast(fast));
+    }
+
+    pub fn ask_readings(&self) {
+        let _ = self.tasks.send(Task::Read);
+    }
+
+    pub fn readings(&self) -> Option<Readings> {
+        self.readings.try_iter().last()
+    }
+}
+
+fn work(todo: &Receiver<Task>, answers: &Sender<Readings>, screen: &str) {
+    let backlight = Backlight::find();
+    let gpu = Path::new(GPU);
+    while let Ok(first) = todo.recv() {
+        // Only the newest of each kind counts.
+        let (mut level, mut fast, mut read) = (None, None, false);
+        let mut next = Ok(first);
+        loop {
+            match next {
+                Ok(Task::Brightness(new)) => level = Some(new),
+                Ok(Task::Fast(new)) => fast = Some(new),
+                Ok(Task::Read) => read = true,
+                Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
+            }
+            next = todo.try_recv();
+        }
+        if let Some(fast) = fast {
+            set_fast(gpu, fast);
+        }
+        if let (Some(level), Some(backlight)) = (level, &backlight) {
+            backlight.set(level);
+        }
+        if read && answers.send(measure(screen)).is_err() {
+            return;
+        }
+    }
+}
+
+/// Sets the slowest step the governor may choose. The fastest one is limited by PID 1.
+fn set_fast(gpu: &Path, fast: bool) {
+    let steps = text(gpu.join("gpu_available_frequencies")).unwrap_or_default();
+    let count = |lowest: u64| {
+        let fits = |step: &&str| step.parse().is_ok_and(|step: u64| step >= lowest);
+        steps.split_whitespace().filter(fits).count()
+    };
+    if let Some(step) = count(if fast { SMOOTH } else { 1 }).checked_sub(1) {
+        let _ = fs::write(gpu.join("min_pwrlevel"), step.to_string());
+    }
+}
+
+pub struct Backlight {
+    file: PathBuf,
+    most: f64,
+}
+
+/// Steps look even when the light grows like this power of the slider.
+const CURVE: f64 = 2.2;
+
+impl Backlight {
+    pub fn find() -> Option<Self> {
+        let folder = fs::read_dir("/sys/class/backlight")
+            .ok()?
+            .flatten()
+            .next()?;
+        let most = text(folder.path().join("max_brightness"))?.parse().ok()?;
+        let file = folder.path().join("brightness");
+        Some(Self { file, most })
+    }
+
+    pub fn get(&self) -> Option<f64> {
+        let now: f64 = text(&self.file)?.parse().ok()?;
+        Some((now / self.most).clamp(0.0, 1.0).powf(1.0 / CURVE))
+    }
+
+    fn set(&self, level: f64) {
+        let _ = fs::write(&self.file, steps(level, self.most).to_string());
+    }
+}
+
+/// Never so dark that the slider cannot be found again.
+fn steps(level: f64, most: f64) -> u32 {
+    (level.clamp(0.0, 1.0).powf(CURVE) * most).max(most * 0.004) as u32
+}
+
+fn text(path: impl AsRef<Path>) -> Option<String> {
+    Some(fs::read_to_string(path).ok()?.trim().to_owned())
+}
+
+fn measure(screen: &str) -> Readings {
+    let gpu = Path::new(GPU);
+    let number = |file: PathBuf| text(file)?.parse::<f64>().ok();
+    let mut found = Readings::new();
+    let mut add = |name: &str, value: Option<String>| {
+        found.extend(value.map(|value| (name.to_owned(), value)));
+    };
+    let hottest = fs::read_dir("/sys/class/thermal")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|zone| text(zone.path().join("type")).is_some_and(|kind| kind.starts_with("cpu")))
+        .filter_map(|zone| number(zone.path().join("temp")))
+        .fold(None, |most: Option<f64>, now| {
+            Some(most.map_or(now, |most| most.max(now)))
+        });
+    let degrees = |value: f64| format!("{:.0} °C", value / 1000.0);
+    add("Processor", hottest.map(degrees));
+    add("Graphics", number(gpu.join("temp")).map(degrees));
+    let speed = number(gpu.join("gpuclk")).filter(|speed| *speed > 0.0);
+    add(
+        "Graphics speed",
+        speed.map(|speed| format!("{:.0} MHz", speed / 1e6)),
+    );
+    add("Graphics chip", text(gpu.join("gpu_model")));
+    let memory = text("/proc/meminfo").unwrap_or_default();
+    let line = |name: &str| -> Option<f64> {
+        let line = memory.lines().find_map(|line| line.strip_prefix(name))?;
+        line.split_whitespace().next()?.parse().ok()
+    };
+    let used = line("MemTotal:").zip(line("MemAvailable:"));
+    add(
+        "Memory used",
+        used.map(|(all, free)| {
+            let gigabytes = |kilobytes: f64| kilobytes / 1024.0 / 1024.0;
+            format!("{:.1} of {:.1} GB", gigabytes(all - free), gigabytes(all))
+        }),
+    );
+    let load = text("/proc/loadavg").and_then(|text| text.split(' ').next().map(str::to_owned));
+    add("Processor load", load);
+    add("Screen", Some(screen.to_owned()));
+    let up = text("/proc/uptime").and_then(|text| text.split('.').next()?.parse::<u64>().ok());
+    add("Running for", up.map(duration));
+    add("Kernel", text("/proc/sys/kernel/osrelease").map(short));
+    add("PetrelOS", Some(env!("CARGO_PKG_VERSION").to_owned()));
+    found
+}
+
+fn short(version: String) -> String {
+    let end = version.find(|c: char| !c.is_ascii_digit() && c != '.');
+    format!("Linux {}", &version[..end.unwrap_or(version.len())])
+}
+
+fn duration(seconds: u64) -> String {
+    match (seconds / 3600, seconds / 60 % 60) {
+        (0, minutes) => format!("{minutes} min {} s", seconds % 60),
+        (hours, minutes) => format!("{hours} h {minutes} min"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn texts() {
+        assert_eq!(duration(75), "1 min 15 s");
+        assert_eq!(duration(7300), "2 h 1 min");
+        assert_eq!(short("6.18.70-palaziks".to_owned()), "Linux 6.18.70");
+    }
+
+    #[test]
+    fn brightness_stays_visible() {
+        assert_eq!(steps(1.0, 4094.0), 4094);
+        assert_eq!(steps(0.0, 4094.0), 16);
+    }
+
+    #[test]
+    fn speeds() {
+        let dir = std::env::temp_dir().join(format!("petrel-ui-gpu-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let steps = "1100000000 734000000 660000000 607000000 160000000 \n";
+        fs::write(dir.join("gpu_available_frequencies"), steps).unwrap();
+        set_fast(&dir, true);
+        assert_eq!(text(dir.join("min_pwrlevel")).unwrap(), "2");
+        set_fast(&dir, false);
+        assert_eq!(text(dir.join("min_pwrlevel")).unwrap(), "4");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

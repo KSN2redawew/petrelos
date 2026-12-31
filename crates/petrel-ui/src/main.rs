@@ -1,37 +1,48 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The PetrelOS interface on the phone's screen, drawn by the GPU.
 //!
-//!   petrel-ui [seconds=60] [hertz=120] [driver=FILE] [sysmem] [wait] [virtual] [play]
+//!   petrel-ui [seconds=N] [hertz=120] [driver=FILE] [clock=N] [zone=MINUTES] [sysmem] [wait]
+//!             [virtual] [play]
 //!
-//! `play` moves a finger by itself, to measure. `sysmem` turns off tiled drawing in Turnip. `wait` lets
-//! the CPU wait for the GPU instead of the display. `virtual` takes a virtual screen instead. It
-//! ends with the frame times it measured.
+//! It runs until it is replaced by a new version of itself, or for `seconds`. `clock` sets the time,
+//! in seconds since 1970, because the phone's own clock only counts from an unknown start. `zone` is
+//! the local time's distance from UTC. `play` moves a finger by itself, to measure. `sysmem` turns off
+//! tiled drawing in Turnip. `wait` lets the CPU wait for the GPU instead of the display. `virtual`
+//! takes a virtual screen instead of the built-in one. It ends with the frame times it measured.
 
 mod frame;
 mod hand;
+mod phone;
 mod times;
 
 use std::error::Error;
 use std::os::fd::AsFd;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use petrel_display::{Fences, Image, Screen, Which};
-use petrel_gpu::{Format, Gpu, LINEAR, Options};
-use petrel_input::Touch;
-use petrel_shell::Shell;
+use petrel_gpu::{Format, Gpu, LINEAR, Options, SharedImage};
+use petrel_input::{PowerKey, Touch};
+use petrel_shell::{Request, Shell};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::system::{RebootCommand, reboot};
+use rustix::time::{ClockId, clock_settime};
 
 use frame::Painter;
 use hand::Hand;
+use phone::{Backlight, Phone};
 use times::Times;
 
 const PICTURES: usize = 3;
+/// Clocks before this were never set.
+const EARLIEST: i64 = 1_750_000_000;
 
 struct Arguments {
-    seconds: u64,
+    seconds: Option<u64>,
     hertz: u32,
     driver: Option<PathBuf>,
+    clock: Option<i64>,
+    zone: i64,
     which: Which,
     sysmem: bool,
     wait: bool,
@@ -41,9 +52,11 @@ struct Arguments {
 impl Arguments {
     fn parse(words: impl Iterator<Item = String>) -> Result<Self, Box<dyn Error>> {
         let mut found = Self {
-            seconds: 60,
+            seconds: None,
             hertz: 120,
             driver: None,
+            clock: None,
+            zone: 0,
             which: Which::BuiltIn,
             sysmem: false,
             wait: false,
@@ -51,9 +64,11 @@ impl Arguments {
         };
         for word in words {
             match word.split_once('=') {
-                Some(("seconds", value)) => found.seconds = value.parse()?,
+                Some(("seconds", value)) => found.seconds = Some(value.parse()?),
                 Some(("hertz", value)) => found.hertz = value.parse()?,
                 Some(("driver", value)) => found.driver = Some(value.into()),
+                Some(("clock", value)) => found.clock = Some(value.parse()?),
+                Some(("zone", value)) => found.zone = value.parse()?,
                 _ => match word.as_str() {
                     "sysmem" => found.sysmem = true,
                     "wait" => found.wait = true,
@@ -67,11 +82,42 @@ impl Arguments {
     }
 }
 
+/// Why the screen went off.
+enum End {
+    /// It comes back at another refresh rate.
+    Rate,
+    Asleep,
+    Finished,
+    Restart,
+    PowerOff,
+}
+
+struct Ui<'a> {
+    arguments: Arguments,
+    gpu: &'a Gpu,
+    pictures: Vec<SharedImage>,
+    painter: Painter<'a>,
+    shell: Shell,
+    hand: Hand,
+    touch: Option<Touch>,
+    power: Option<PowerKey>,
+    phone: Phone,
+    times: Times,
+    began: Instant,
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let arguments = Arguments::parse(std::env::args().skip(1))?;
     if arguments.sysmem {
         // SAFETY: there is only this thread so far, and the driver reads it later.
         unsafe { std::env::set_var("TU_DEBUG", "sysmem") };
+    }
+    if let Some(seconds) = arguments.clock {
+        let time = Timespec {
+            tv_sec: seconds,
+            tv_nsec: 0,
+        };
+        clock_settime(ClockId::Realtime, time)?;
     }
     let gpu = Gpu::open(Options {
         driver: arguments.driver.clone(),
@@ -80,130 +126,312 @@ fn main() -> Result<(), Box<dyn Error>> {
     })?;
     println!("drawing with {}", gpu.driver().0);
 
-    let mut screen = Screen::open_for_images(arguments.which, arguments.hertz)?;
+    let screen = Screen::open_for_images(arguments.which, arguments.hertz)?;
     let (width, height) = screen.size();
     let size = (u32::try_from(width)?, u32::try_from(height)?);
     let hertz = screen.refresh_rate();
     println!("screen: {width}x{height} at {hertz} Hz");
-    let mut pictures = Vec::with_capacity(PICTURES);
-    for _ in 0..PICTURES {
-        let usage = ash::vk::ImageUsageFlags::COLOR_ATTACHMENT;
-        let picture = gpu.shared_image(Format::Xrgb8888, size, usage, &[LINEAR])?;
-        screen.import(&Image {
-            memory: picture.as_fd(),
-            fourcc: picture.format().fourcc(),
-            modifier: picture.modifier(),
-            stride: picture.stride(),
-            offset: picture.offset(),
-        })?;
-        pictures.push(picture);
-    }
-    let fences = !arguments.wait && screen.fences() != Fences::None && gpu.exports_sync_files();
-    println!(
-        "the {} waits for the GPU",
-        if fences { "display" } else { "CPU" }
-    );
+    let usage = ash::vk::ImageUsageFlags::COLOR_ATTACHMENT;
+    let pictures = (0..PICTURES)
+        .map(|_| gpu.shared_image(Format::Xrgb8888, size, usage, &[LINEAR]))
+        .collect::<Result<Vec<_>, _>>()?;
 
-    let mut painter = Painter::new(&gpu, size)?;
     let mut shell = Shell::new();
-    let mut hand = Hand::new(arguments.play);
-    // The phone's touch driver starts only after the screen is on, so this is tried again below.
-    let mut touch = Touch::open().ok();
-    let mut last_try = Instant::now();
-    let mut times = Times::new(hertz);
-    let mut free: Vec<usize> = (0..PICTURES).rev().collect();
-    let period = 1.0 / f64::from(hertz);
-
-    let began = Instant::now();
-    let limit = Duration::from_secs(arguments.seconds);
-    // A picture is queued for the next refresh, something has to be drawn, and the time since the
-    // last picture.
-    let (mut queued, mut stale, mut dt) = (false, true, period);
-    let mut last_turn: Option<Duration> = None;
-    let mut started = false;
-    while began.elapsed() < limit {
-        if let Some(panel) = &mut touch {
-            panel.update()?;
-        } else if !arguments.play && last_try.elapsed() > Duration::from_millis(250) {
-            touch = Touch::open().ok();
-            last_try = Instant::now();
-        }
-
-        if !queued && let Some(&next) = free.last() {
-            let start = Instant::now();
-            let now = began.elapsed().as_secs_f64();
-            let finger = touch.as_ref().and_then(|t| hand.choose(t.fingers()));
-            stale |= hand.guide(&mut shell, finger, now);
-            if stale {
-                free.pop();
-                stale = shell.advance(dt);
-                let fence = painter.draw(&pictures[next], &shell, fences)?;
-                let mut waited = Duration::ZERO;
-                if !fences {
-                    let start = Instant::now();
-                    painter.finish()?;
-                    waited = start.elapsed();
-                }
-                let fence = fence.as_ref().map(|fence| fence.as_fd());
-                if started {
-                    screen.show_image(next, fence)?;
-                } else {
-                    screen.start_image(next, fence)?;
-                    started = true;
-                }
-                queued = true;
-                times.drawn(start.elapsed().saturating_sub(waited), painter.gpu_time());
-            } else {
-                // At rest. The next picture starts a new movement.
-                last_turn = None;
-                dt = period;
-            }
-        }
-
-        let rest = limit.saturating_sub(began.elapsed());
-        let most = Duration::from_millis(if queued {
-            2000
-        } else if touch.is_none() && !arguments.play {
-            100
-        } else if arguments.play {
-            4
-        } else {
-            1000
-        });
-        let time = if queued { most } else { most.min(rest) };
-        let time = Timespec {
-            tv_sec: time.as_secs() as i64,
-            tv_nsec: time.subsec_nanos().into(),
+    shell.set_zone(arguments.zone);
+    shell.set_refresh_rate(hertz);
+    if let Some(level) = Backlight::find().and_then(|light| light.get()) {
+        shell.set_brightness(level);
+    }
+    let mut ui = Ui {
+        gpu: &gpu,
+        pictures,
+        painter: Painter::new(&gpu, size)?,
+        shell,
+        hand: Hand::new(arguments.play),
+        // The phone's touch driver starts only after the screen is on, so this is tried again.
+        touch: Touch::open().ok(),
+        power: PowerKey::open().ok(),
+        phone: Phone::new(format!("{width} x {height}")),
+        times: Times::new(hertz),
+        began: Instant::now(),
+        arguments,
+    };
+    let mut screen = Some(screen);
+    let end = loop {
+        let now = match screen.take() {
+            Some(screen) => screen,
+            None => Screen::open_for_images(ui.arguments.which, ui.shell.refresh_rate())?,
         };
-        let mut sources = Vec::with_capacity(2);
-        // The screen only answers to a queued picture, and a finger can wait until it is shown.
-        if queued {
-            sources.push(PollFd::new(&screen, PollFlags::IN));
-        } else if let Some(touch) = &touch {
-            sources.push(PollFd::new(touch, PollFlags::IN));
-        }
-        let ready = rustix::io::retry_on_intr(|| poll(&mut sources, Some(&time)))?;
-        if queued {
-            if ready == 0 {
-                return Err("no answer from the display for 2 s".into());
-            }
-            if let Some(turn) = screen.turned()? {
-                queued = false;
-                free.extend(turn.free);
-                if let Some(last) = last_turn {
-                    let passed = (turn.at.saturating_sub(last)).as_secs_f64();
-                    times.shown(passed);
-                    // Movement goes by whole refreshes, so that a late wake-up does not show.
-                    dt = (passed / period).round().clamp(1.0, 6.0) * period;
+        println!("screen on");
+        let end = ui.awake(now)?;
+        // The screen is off now.
+        ui.phone.set_fast(false);
+        match end {
+            End::Asleep => {
+                println!("screen off");
+                ui.shell.lock();
+                if !ui.asleep()? {
+                    break End::Finished;
                 }
-                last_turn = Some(turn.at);
+            }
+            End::Rate => {}
+            end => break end,
+        }
+    };
+    println!("{}", ui.times.summary());
+    // First the painter goes, which waits for the GPU, then the pictures.
+    drop(ui.painter);
+    drop(ui.pictures);
+    match end {
+        // Nothing is mounted from storage, so there is nothing to write first.
+        End::Restart => reboot(RebootCommand::Restart)?,
+        End::PowerOff => reboot(RebootCommand::PowerOff)?,
+        _ => {}
+    }
+    Ok(())
+}
+
+impl Ui<'_> {
+    /// Whether to stop: the time is up, or a new version took this program's place.
+    fn over(&self) -> bool {
+        let limit = self.arguments.seconds.map(Duration::from_secs);
+        let replaced = std::fs::read_link("/proc/self/exe")
+            .is_ok_and(|path| path.to_string_lossy().ends_with(" (deleted)"));
+        replaced || limit.is_some_and(|limit| self.began.elapsed() >= limit)
+    }
+
+    /// Waits for the power key while the screen is off. False if the program shall end.
+    fn asleep(&mut self) -> Result<bool, Box<dyn Error>> {
+        loop {
+            if self.over() {
+                return Ok(false);
+            }
+            let Some(power) = &mut self.power else {
+                return Ok(true); // nothing could switch it on again
+            };
+            let second = Timespec {
+                tv_sec: 1,
+                tv_nsec: 0,
+            };
+            let mut sources = [PollFd::new(power, PollFlags::IN)];
+            rustix::io::retry_on_intr(|| poll(&mut sources, Some(&second)))?;
+            let Ok(presses) = power.presses() else {
+                self.power = None; // it is gone
+                continue;
+            };
+            if presses % 2 == 1 {
+                self.fingers_changed(); // whatever happened in the dark
+                return Ok(true);
             }
         }
     }
-    println!("{}", times.summary());
-    // First the painter, which waits for the GPU, then the screen, then the pictures.
-    drop(painter);
-    drop(screen);
-    drop(pictures);
-    Ok(())
+
+    /// Takes in what the fingers did. A panel that is gone is looked for again.
+    fn fingers_changed(&mut self) -> bool {
+        let Some(panel) = &mut self.touch else {
+            self.touch = Touch::open().ok();
+            return false;
+        };
+        panel.update().unwrap_or_else(|_| {
+            self.touch = None;
+            true
+        })
+    }
+
+    fn power_pressed(&mut self) -> bool {
+        let Some(power) = &mut self.power else {
+            return false;
+        };
+        let presses = power.presses().unwrap_or_else(|_| {
+            self.power = None;
+            0
+        });
+        presses % 2 == 1
+    }
+
+    fn tell_time(&mut self) -> bool {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |time| time.as_secs() as i64);
+        let wall = (now > EARLIEST).then_some(now);
+        self.shell
+            .set_time(self.began.elapsed().as_secs_f64(), wall)
+    }
+
+    /// Draws and answers until the screen shall go off.
+    fn awake(&mut self, mut screen: Screen) -> Result<End, Box<dyn Error>> {
+        for picture in &self.pictures {
+            screen.import(&Image {
+                memory: picture.as_fd(),
+                fourcc: picture.format().fourcc(),
+                modifier: picture.modifier(),
+                stride: picture.stride(),
+                offset: picture.offset(),
+            })?;
+        }
+        let fences = !self.arguments.wait
+            && screen.fences() != Fences::None
+            && self.gpu.exports_sync_files();
+        let mut free: Vec<usize> = (0..PICTURES).rev().collect();
+        // What was asked for: a screen may only come close to it.
+        let rate = self.shell.refresh_rate();
+        let period = 1.0 / f64::from(screen.refresh_rate());
+        self.times.set_rate(screen.refresh_rate());
+        // A picture is queued for the next refresh, something has to be drawn, and the time since
+        // the last picture.
+        let (mut queued, mut stale, mut dt) = (false, true, period);
+        let (mut started, mut fast) = (false, false);
+        let mut last_turn: Option<Duration> = None;
+        let mut touched = Instant::now();
+        let mut second = Instant::now();
+        let mut asked: Option<Instant> = None;
+        let mut brightness = self.shell.brightness();
+        self.phone.set_fast(true);
+        loop {
+            let now = Instant::now();
+            // Once a second: what needs no hurry.
+            if now >= second {
+                second = now + Duration::from_secs(1);
+                if self.over() {
+                    return Ok(End::Finished);
+                }
+                if self.power.is_none() {
+                    self.power = PowerKey::open().ok();
+                }
+                let limit = self.shell.timeout().map(Duration::from_secs);
+                if !self.arguments.play && limit.is_some_and(|limit| touched.elapsed() > limit) {
+                    return Ok(End::Asleep);
+                }
+                if let Some(text) = self.times.second() {
+                    stale |= self.shell.set_frames(&text);
+                }
+            }
+            if self.shell.wants_readings()
+                && asked.is_none_or(|at| at.elapsed() > Duration::from_secs(1))
+            {
+                asked = Some(now);
+                self.phone.ask_readings();
+            }
+            if let Some(readings) = self.phone.readings() {
+                stale |= self.shell.set_readings(readings);
+            }
+            if self.power_pressed() {
+                return Ok(End::Asleep);
+            }
+            if self.fingers_changed() {
+                touched = now;
+                if !fast {
+                    fast = true;
+                    self.phone.set_fast(true);
+                }
+            }
+
+            if !queued && let Some(&next) = free.last() {
+                let time = self.began.elapsed().as_secs_f64();
+                let fingers = self.touch.as_ref();
+                let finger = fingers.and_then(|touch| self.hand.choose(touch.fingers()));
+                stale |= self.tell_time();
+                stale |= self.hand.guide(&mut self.shell, finger, time);
+                for request in self.shell.requests() {
+                    match request {
+                        Request::ScreenOff => return Ok(End::Asleep),
+                        Request::Restart => return Ok(End::Restart),
+                        Request::PowerOff => return Ok(End::PowerOff),
+                        Request::Lock => self.shell.lock(),
+                    }
+                }
+                if brightness != self.shell.brightness() {
+                    brightness = self.shell.brightness();
+                    self.phone.set_brightness(brightness);
+                }
+                if !stale && started && self.shell.refresh_rate() != rate {
+                    return Ok(End::Rate);
+                }
+                if stale {
+                    free.pop();
+                    if !fast {
+                        fast = true;
+                        self.phone.set_fast(true);
+                    }
+                    let start = Instant::now();
+                    stale = self.shell.advance(dt);
+                    let fence = self
+                        .painter
+                        .draw(&self.pictures[next], &self.shell, fences)?;
+                    let mut waited = Duration::ZERO;
+                    if !fences {
+                        let start = Instant::now();
+                        self.painter.finish()?;
+                        waited = start.elapsed();
+                    }
+                    let fence = fence.as_ref().map(|fence| fence.as_fd());
+                    if started {
+                        screen.show_image(next, fence)?;
+                    } else {
+                        screen.start_image(next, fence)?;
+                        started = true;
+                        // Switching on brings back the driver's own brightness.
+                        self.phone.set_brightness(brightness);
+                    }
+                    queued = true;
+                    let cpu = start.elapsed().saturating_sub(waited);
+                    self.times.drawn(cpu, self.painter.gpu_time());
+                } else {
+                    // At rest. The next picture starts a new movement.
+                    last_turn = None;
+                    dt = period;
+                    if fast && touched.elapsed() > Duration::from_millis(500) {
+                        fast = false;
+                        self.phone.set_fast(false);
+                    }
+                }
+            }
+
+            let most = if queued {
+                Duration::from_secs(2)
+            } else if self.arguments.play {
+                Duration::from_millis(4)
+            } else if self.touch.is_none() || fast {
+                Duration::from_millis(100)
+            } else {
+                // Until the clock's next second.
+                let past = SystemTime::now().duration_since(UNIX_EPOCH);
+                let past = past.map_or(0, |time| time.subsec_millis());
+                Duration::from_millis(u64::from(1001 - past))
+            };
+            let time = Timespec {
+                tv_sec: most.as_secs() as i64,
+                tv_nsec: most.subsec_nanos().into(),
+            };
+            let mut sources = Vec::with_capacity(2);
+            // The screen only answers to a queued picture, and a finger can wait until it is shown.
+            if queued {
+                sources.push(PollFd::new(&screen, PollFlags::IN));
+            } else {
+                if let Some(touch) = &self.touch {
+                    sources.push(PollFd::new(touch, PollFlags::IN));
+                }
+                if let Some(power) = &self.power {
+                    sources.push(PollFd::new(power, PollFlags::IN));
+                }
+            }
+            let ready = rustix::io::retry_on_intr(|| poll(&mut sources, Some(&time)))?;
+            if queued {
+                if ready == 0 {
+                    return Err("no answer from the display for 2 s".into());
+                }
+                if let Some(turn) = screen.turned()? {
+                    queued = false;
+                    free.extend(turn.free);
+                    if let Some(last) = last_turn {
+                        let passed = (turn.at.saturating_sub(last)).as_secs_f64();
+                        self.times.shown(passed);
+                        // Movement goes by whole refreshes, so that a late wake-up does not show.
+                        dt = (passed / period).round().clamp(1.0, 6.0) * period;
+                    }
+                    last_turn = Some(turn.at);
+                }
+            }
+        }
+    }
 }

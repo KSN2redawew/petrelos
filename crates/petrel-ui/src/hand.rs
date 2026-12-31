@@ -14,19 +14,25 @@ pub struct Hand {
 /// One gesture: when it starts, how long it takes, from where and to where.
 type Gesture = (f64, f64, (f32, f32), (f32, f32));
 
-/// Unlock, open and close Messages, pull the controls down, switch a tile twice, move a level, and
-/// push the controls away again.
-const ROUND: [Gesture; 8] = [
+/// Unlock, open the calculator, close it and open the clock while it still moves, go back to the
+/// calculator along the bottom, close that, pull the controls down, switch a tile on and off, move the
+/// brightness there and back, and push the controls away again.
+const ROUND: [Gesture; 13] = [
     (0.6, 0.16, (200.0, 700.0), (200.0, 420.0)),
-    (1.6, 0.05, (155.0, 788.0), (155.0, 788.0)),
-    (2.6, 0.22, (200.0, 862.0), (230.0, 560.0)),
-    (3.6, 0.30, (300.0, 12.0), (300.0, 330.0)),
-    (4.6, 0.05, (145.0, 728.0), (145.0, 728.0)),
-    (5.3, 0.05, (145.0, 728.0), (145.0, 728.0)),
-    (6.0, 0.60, (240.0, 435.0), (340.0, 435.0)),
-    (7.1, 0.16, (200.0, 820.0), (200.0, 560.0)),
+    (1.5, 0.05, (198.0, 760.0), (198.0, 760.0)),
+    (2.4, 0.12, (200.0, 864.0), (215.0, 640.0)),
+    (2.65, 0.05, (79.0, 760.0), (79.0, 760.0)),
+    (3.5, 0.16, (120.0, 864.0), (300.0, 860.0)),
+    (4.3, 0.12, (200.0, 864.0), (190.0, 640.0)),
+    (5.1, 0.30, (300.0, 12.0), (300.0, 330.0)),
+    (5.9, 0.05, (60.0, 620.0), (60.0, 620.0)),
+    (6.4, 0.05, (60.0, 620.0), (60.0, 620.0)),
+    (6.9, 0.30, (240.0, 525.0), (290.0, 525.0)),
+    (7.3, 0.30, (290.0, 525.0), (240.0, 525.0)),
+    (7.8, 0.16, (200.0, 840.0), (200.0, 560.0)),
+    (8.4, 0.05, (200.0, 400.0), (200.0, 400.0)),
 ];
-const ROUND_TIME: f64 = 8.0;
+const ROUND_TIME: f64 = 9.0;
 
 impl Hand {
     pub fn new(play: bool) -> Self {
@@ -113,7 +119,20 @@ mod tests {
                 seen.push(state);
             }
         }
-        assert_eq!(seen, ["lock", "home", "app", "home", "controls", "home"]);
+        assert_eq!(
+            seen,
+            [
+                "lock",
+                "home",
+                "Calculator",
+                "home",
+                "Clock",
+                "Calculator",
+                "home",
+                "controls",
+                "home"
+            ]
+        );
     }
 
     #[test]

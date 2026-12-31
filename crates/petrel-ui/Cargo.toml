@@ -15,7 +15,7 @@ petrel-gpu = { path = "../petrel-gpu" }
 petrel-input = { path = "../petrel-input" }
 petrel-render = { path = "../petrel-render" }
 petrel-shell = { path = "../petrel-shell" }
-rustix = { version = "1.1", features = ["event"] }
+rustix = { version = "1.1", features = ["event", "system", "time"] }
 
 [lints]
 workspace = true

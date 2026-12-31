@@ -153,6 +153,19 @@ fn checksum() -> Result<String> {
     Ok(sum.to_owned())
 }
 
+/// The checksums come from a worker that can lag behind the screen, so older ones may come first.
+fn wait_for(expected: &str) -> Result<()> {
+    let mut seen = Vec::new();
+    for _ in 0..10 {
+        let sum = checksum()?;
+        if sum == expected {
+            return Ok(());
+        }
+        seen.push(sum);
+    }
+    Err(format!("the screen looks wrong: {seen:?}, not {expected}").into())
+}
+
 fn vgem() -> Result<Card> {
     use drm::Device as _;
     for entry in fs::read_dir("/dev/dri")?.flatten() {
@@ -196,7 +209,7 @@ fn main() -> Result<()> {
     screen.start_image(0, None)?;
     let first = must_turn(&mut screen)?;
     assert_eq!((first.visible, first.free), (0, None));
-    assert_eq!(checksum()?, expected[0], "picture 0 looks wrong");
+    wait_for(&expected[0])?;
     println!("ok      an imported picture looks as it should");
 
     // The fence hangs on a picture that is never shown, so only the property can make this wait.
@@ -213,7 +226,7 @@ fn main() -> Result<()> {
     signal(&vgem, number)?;
     let second = must_turn(&mut screen)?;
     assert_eq!((second.visible, second.free), (1, Some(0)));
-    assert_eq!(checksum()?, expected[1], "picture 1 looks wrong");
+    wait_for(&expected[1])?;
     println!("ok      the display waits for the fence, and then shows the picture");
 
     screen.show_image(0, None)?;

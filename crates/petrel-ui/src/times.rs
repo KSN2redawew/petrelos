@@ -10,6 +10,8 @@ pub struct Times {
     longest: f64,
     cpu: Vec<f32>,
     gpu: Vec<f32>,
+    /// Shown and missed frames until the last call of `second`.
+    before: (usize, usize),
 }
 
 impl Times {
@@ -21,7 +23,23 @@ impl Times {
             longest: 0.0,
             cpu: Vec::new(),
             gpu: Vec::new(),
+            before: (0, 0),
         }
+    }
+
+    /// The last second in a few words, if anything moved in it.
+    pub fn second(&mut self) -> Option<String> {
+        let (shown, missed) = (self.shown - self.before.0, self.missed - self.before.1);
+        self.before = (self.shown, self.missed);
+        // The text itself needs a frame. That alone is no movement.
+        (shown > 5).then(|| {
+            let gpu = self.gpu.last().copied().unwrap_or(0.0);
+            format!("{shown} shown, {missed} late, {gpu:.1} ms")
+        })
+    }
+
+    pub fn set_rate(&mut self, hertz: u32) {
+        self.period = 1.0 / f64::from(hertz);
     }
 
     /// A picture was shown, this many seconds after the one before in the same movement.

@@ -12,16 +12,27 @@ use petrel_shell::{Shell, WIDTH};
 use crate::vulkan::{Context, host_buffer};
 
 const SIZE: (u32, u32) = (1440, 3168);
-const STATES: [&str; 9] = [
+const STATES: [&str; 13] = [
     "lock",
     "unlocking",
     "home",
     "opening",
-    "app",
+    "clock",
+    "calculator",
+    "settings",
+    "about",
+    "beside",
     "pulling",
     "controls",
-    "joining",
+    "lighting",
     "sliding",
+];
+
+const EXAMPLES: [(&str, &str); 4] = [
+    ("Processor", "41 °C"),
+    ("Graphics", "44 °C"),
+    ("Memory used", "0.6 of 14.8 GB"),
+    ("Screen", "1440 x 3168"),
 ];
 
 pub fn save(folder: &Path, states: &[String]) -> Result<(), Box<dyn Error>> {
@@ -90,6 +101,13 @@ pub fn save(folder: &Path, states: &[String]) -> Result<(), Box<dyn Error>> {
             if !shell.pose(state) {
                 return Err(format!("there is no state {state}").into());
             }
+            // The same moment in every picture, and examples of what a phone measures.
+            shell.set_time(0.0, Some(1_798_744_500));
+            shell.set_readings(
+                EXAMPLES
+                    .map(|(name, value)| (name.to_owned(), value.to_owned()))
+                    .into(),
+            );
             shell.draw(&mut scene, &mut text, SIZE);
             let commands = context.begin(0)?;
             renderer.record(commands, 0, &scene, &mut text, &target);
