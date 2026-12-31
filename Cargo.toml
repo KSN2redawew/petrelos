@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/petrel-image"]
+members = ["crates/petrel-image", "crates/petrel-init"]
 
 [workspace.package]
 version = "0.0.1"

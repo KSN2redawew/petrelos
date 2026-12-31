@@ -1,0 +1,19 @@
+[package]
+name = "petrel-init"
+description = "PetrelOS PID 1"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+# Development builds only: an unauthenticated root channel over USB.
+dev = []
+
+[dependencies]
+libc = "0.2"
+rustix = { version = "1.1", features = ["fs", "mount", "net", "process", "system"] }
+
+[lints]
+workspace = true

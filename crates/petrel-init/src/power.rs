@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The power key, restarting, and collecting dead children.
+
+use std::fs::{self, File};
+use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use rustix::process::{WaitOptions, wait};
+use rustix::system::{RebootCommand, reboot};
+
+use crate::log::log;
+
+/// The PMIC's power key, as the kernel names it.
+const DEVICE: &str = "pmic_pwrkey";
+const EVENT_SIZE: usize = 24;
+
+#[derive(Default)]
+pub struct PowerKey {
+    device: Option<File>,
+    pressed: Option<Instant>,
+}
+
+impl PowerKey {
+    pub fn missing(&self) -> bool {
+        self.device.is_none()
+    }
+
+    pub fn find(&mut self) {
+        let Ok(inputs) = fs::read_dir("/sys/class/input") else {
+            return;
+        };
+        for input in inputs.flatten() {
+            let event = input.file_name().to_string_lossy().into_owned();
+            let name = fs::read_to_string(input.path().join("device/name")).unwrap_or_default();
+            if !event.starts_with("event") || name.trim() != DEVICE {
+                continue;
+            }
+            crate::devices::update_characters();
+            let opened = File::options()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(format!("/dev/input/{event}"));
+            match opened {
+                Ok(file) => {
+                    log!("power key: {event}");
+                    self.device = Some(file);
+                }
+                Err(error) => log!("power key: {event}: {error}"),
+            }
+        }
+    }
+
+    pub fn held_for(&mut self, time: Duration) -> bool {
+        let Some(device) = &mut self.device else {
+            return false;
+        };
+        let mut events = [0; EVENT_SIZE * 16];
+        // Non-blocking: an error means there is nothing new.
+        while let Ok(size @ 1..) = device.read(&mut events) {
+            for event in events[..size].chunks_exact(EVENT_SIZE) {
+                match power_key_state(event) {
+                    Some(true) => self.pressed = Some(Instant::now()),
+                    Some(false) => self.pressed = None,
+                    None => {}
+                }
+            }
+        }
+        self.pressed.is_some_and(|since| since.elapsed() >= time)
+    }
+}
+
+/// Whether a `struct input_event` presses or releases the power key.
+fn power_key_state(event: &[u8]) -> Option<bool> {
+    const EV_KEY: u16 = 1;
+    const KEY_POWER: u16 = 116;
+    let short = |at: usize| u16::from_ne_bytes([event[at], event[at + 1]]);
+    if short(16) != EV_KEY || short(18) != KEY_POWER {
+        return None;
+    }
+    match event[20] {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None, // autorepeat
+    }
+}
+
+pub fn reap_children() {
+    while let Ok(Some((process, status))) = wait(WaitOptions::NOHANG) {
+        log!("process {process} ended: {status:?}");
+    }
+}
+
+pub fn restart() -> ! {
+    finish(RebootCommand::Restart)
+}
+
+#[cfg(feature = "dev")]
+pub fn power_off() -> ! {
+    finish(RebootCommand::PowerOff)
+}
+
+/// No sync: nothing is mounted from storage, and there must be nothing to write.
+fn finish(command: RebootCommand) -> ! {
+    loop {
+        if let Err(error) = reboot(command) {
+            log!("reboot: {error}");
+        }
+        thread::sleep(Duration::from_secs(1));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_input_events() {
+        let event = |kind: u16, code: u16, value: i32| {
+            let mut bytes = vec![0; 16];
+            bytes.extend(kind.to_ne_bytes());
+            bytes.extend(code.to_ne_bytes());
+            bytes.extend(value.to_ne_bytes());
+            bytes
+        };
+        assert_eq!(power_key_state(&event(1, 116, 1)), Some(true));
+        assert_eq!(power_key_state(&event(1, 116, 0)), Some(false));
+        assert_eq!(power_key_state(&event(1, 116, 2)), None);
+        assert_eq!(power_key_state(&event(1, 115, 1)), None);
+        assert_eq!(power_key_state(&event(0, 0, 0)), None);
+    }
+}
