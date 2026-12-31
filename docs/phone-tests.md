@@ -24,6 +24,27 @@ An image with the Wi-Fi drivers and without the battery. The firmware came over 
 - **The phone restarted by itself after about four minutes.** No log survived. The likely cause: `cnss2` panics when the firmware is late, unless `/sys/kernel/cnss/recovery` is 1, which it is in Android. The time fits.
 - Boot partitions and slot were unchanged.
 
+## 8. The same without a vibration, 2026-12-31
+
+- Apps open without a vibration now, as the maintainer wanted. The Test app still has it.
+- The audio processor started, and the battery level showed.
+- Pictures of the screen came over the cable, copied from the display's framebuffer.
+
+## 7. An image that starts by itself, 2026-12-31
+
+- PID 1 loaded the drivers and started the interface without a PC: the screen came on 1.9 seconds after the kernel started.
+- With the battery's drivers in the image, it kept the modem, the compute processor and the one for wireless without a driver, and OnePlus's charger off. The audio processor started, and the battery level showed.
+- With the GPU at 800 MHz or more, 0.3% of 7048 frames came late.
+
+## 6. The new shell, battery, vibration and torch, 2026-12-31
+
+The interface that only shows what works, and programs loaded over the cable for the rest.
+
+- The audio processor took its firmware, and `petrel-power` asked it for the battery level.
+- Vibration and both lights of the torch worked, also by the maintainer's own eyes and hands.
+- **2.3% to 6.5% of the frames came late** at 660 MHz. The short runs of test 5 had not shown that. The lower limit is 800 MHz since then.
+- Apps that were opened and closed very fast could leave another app on the screen. Fixed.
+
 ## 5. The GPU, and the first interface, 2026-12-31
 
 An image with the `[gpu]` group and `petrel.failsafe=180`. Turnip and the firmware came from the PC into the phone's memory.
