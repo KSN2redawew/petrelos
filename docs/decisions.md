@@ -2,6 +2,31 @@
 
 Newest first. Each entry says what was decided, why, and what it rests on.
 
+## 2026-12-31: The GPU driver, and what it asks of the secure world and the fuses
+
+**Proposed. The maintainer has to agree before the first test.** Checked in the driver's source (OnePlus's for this phone) and in test-102's binary. Nothing here ran on a phone.
+
+The `[gpu]` group adds three modules: `msm_kgsl`, and `msm_performance` and `msm_sysstats`, which it needs. None is on the deny list.
+
+The driver calls the secure world by itself, as it does in Android:
+
+| When | Call | What for |
+|:--|:--|:--|
+| the module loads | `kgsl_set_smmu_aperture`, `set_smmu_lpac_aperture` | lets the GPU switch between the programs' page tables |
+| the module loads | `iommu_set_secure_vmid` | names the owner of the memory context for protected video |
+| the module loads | `dcvs_init_v2`, `dcvs_init_ca_v2` | gives the frequency governor its table |
+| while it draws | `dcvs_update_v2`, `dcvs_reset` | asks for the next GPU frequency |
+| a program opens the GPU | `kgsl_init_regs` | switches on current and temperature limits, each time the GPU's controller starts |
+| the first time only | `pas_init_image`, `pas_mem_setup`, `pas_auth_and_reset` | has the signature of `gen80000_zap.mbn` checked, so that the GPU can leave its secure mode |
+
+Memory is handed to protected owners (`hyp_assign`) only for protected content, which PetrelOS does not ask for. No call writes a fuse. The GPU stays off, and no firmware is read, until a program opens `/dev/kgsl-3d0`.
+
+**The fuse.** The driver reads its speed grade from a fuse (`speed_bin`), like the display driver. Here the stand-in for the fuse driver is not enough: the driver takes "not there yet" for an answer that may change, gives up, and is never tried again with success. There would be no `/dev/kgsl-3d0`, and no other harm.
+
+So `petrel-image` changes the name that the module asks for (`@rename` in `boot/modules-phone.txt`, three bytes). The device tree has no fuse of that name, and the driver has an answer for that: speed grade 0. No fuse is read. The changed module loses its signature. This kernel is built to load unsigned modules.
+
+With speed grade 0 the driver chooses the frequencies by the chip's product code. For codes 1 and 2 the highest is 1100 MHz, the same as in Android on the maintainer's phone. For any other code it is 1200 MHz, which that chip may not be made for. The first test has to look at `gpu_available_frequencies` before anything opens the GPU, and stop if it starts with more than 1100 MHz.
+
 ## 2026-12-31: The interface is drawn by the GPU, through Mesa's Turnip
 
 The maintainer wants the GPU from the start, for blur, shadows and large animations. This moves the GPU milestone before the compositor.
