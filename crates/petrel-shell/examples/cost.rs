@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! How long the CPU needs to describe a frame, for each kind of screen.
+//! How long the CPU needs to describe a frame, for each kind of screen, and how much there is to do
+//! for the GPU. That part is counted and not measured.
 
 use std::time::Instant;
 
-use petrel_render::{Scene, Text};
+use petrel_render::{Planner, Scene, Text};
 use petrel_shell::{Phase, Shell};
 
 const FRAMES: usize = 600;
+const SIZE: (u32, u32) = (1440, 3168);
 
 fn main() {
     let start = Instant::now();
     let mut known = Text::new();
-    Shell::rehearse(&mut known, (1440, 3168));
+    Shell::rehearse(&mut known, SIZE);
     let time = start.elapsed().as_secs_f64() * 1000.0;
     let (letters, full) = known.drawn();
     println!("rehearsal: {time:.0} ms, {letters} letters, {full:.2} of the atlas");
@@ -33,7 +35,7 @@ fn main() {
             let phase = if i == 0 { Phase::Down } else { Phase::Move };
             shell.touch(0, phase, 200.0, y, now);
             let start = Instant::now();
-            shell.frame(1.0 / 120.0, &mut scene, text, (1440, 3168));
+            shell.frame(1.0 / 120.0, &mut scene, text, SIZE);
             times.push(start.elapsed().as_secs_f64() * 1000.0);
         }
         // The first frames draw every letter for the first time.
@@ -46,5 +48,43 @@ fn main() {
             times[FRAMES - 1],
             scene.len(),
         );
+    }
+    println!();
+    println!(
+        "                 passes   shaded    reads   (screens, and for each pixel of the screen)"
+    );
+    for pose in [
+        "home",
+        "opening@0.1",
+        "opening@0.4",
+        "opening@0.8",
+        "settings",
+        "lifting@0.1",
+        "lifting@0.5",
+        "rising@0.1",
+        "rising@0.5",
+        "recents",
+        "pulling@0.1",
+        "pulling@0.5",
+        "controls",
+        "covering@0.1",
+        "covering@0.5",
+        "covering@1",
+        "menu",
+        "unlocking@0.1",
+        "unlocking@0.3",
+        "unlocking@0.8",
+        "alert",
+    ] {
+        for name in [pose.to_owned(), format!("plain-{pose}")] {
+            let mut shell = Shell::new();
+            let mut scene = Scene::default();
+            shell.set_time(0.0, Some(1_798_744_500));
+            shell.pose(&name);
+            shell.frame(1.0 / 120.0, &mut scene, &mut known, SIZE);
+            let cost = Planner::default().plan(&scene).cost(&scene, SIZE);
+            let (passes, shaded, reads) = (cost.passes, cost.shaded, cost.reads);
+            println!("{name:20} {passes:2} {shaded:8.2} {reads:8.2}");
+        }
     }
 }
