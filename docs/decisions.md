@@ -8,7 +8,7 @@ Newest first. Each entry says what was decided, why, and what it rests on.
 
 - HDCP is copy protection for external displays. For the built-in panel the driver only allocates its data structures; the calls into the secure world start when a DisplayPort screen is connected.
 - The driver's one direct call (`qcom_scm_mem_protect_sd_ctrl`) switches to protected content, which PetrelOS never asks for.
-- The driver also reads a fuse, for an optional feature. PetrelOS leaves the fuse driver out, and the display driver then turns that feature off. The kernel waits about 10 seconds for the missing driver before it starts the display.
+- The driver also reads a fuse, for an optional feature. PetrelOS leaves the fuse driver out, and the display driver then turns that feature off. The kernel would wait for the missing driver forever, so PID 1 binds a driver that does nothing to the fuse controller (`simple-pm-bus`, by `driver_override`).
 
 `oplus_bsp_fw_update`, which the touch driver needs, only loads a firmware file for it. No image has one, so the driver has nothing to write to the touch controller.
 

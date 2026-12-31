@@ -20,6 +20,9 @@ dwc3-msm
 
 [display]
 msm_drm
+# Uses every clock controller. Until it runs, the kernel keeps the display's clocks as the bootloader
+# left them, and the display cannot be switched off properly.
+debugcc-sun
 
 # After the display: the touch driver follows the panel's power events.
 [touch]

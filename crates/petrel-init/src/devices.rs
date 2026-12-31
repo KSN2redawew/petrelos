@@ -94,6 +94,32 @@ fn add_character(device: &Device) {
     }
 }
 
+/// Gives the fuse controller a driver that does nothing.
+///
+/// The display's device waits for the fuse driver, which PetrelOS leaves out on purpose. The kernel
+/// has a driver for such cases: chosen by hand, its probe function returns at once and touches
+/// nothing. The display then finds no fuse to read, and does without.
+pub fn stand_in_for_fuses() {
+    const DRIVER: &str = "simple-pm-bus";
+    let Ok(devices) = fs::read_dir("/sys/bus/platform/devices") else {
+        return;
+    };
+    for device in devices.flatten() {
+        let name = device.file_name();
+        if !name.to_string_lossy().ends_with(".qfprom") || device.path().join("driver").exists() {
+            continue;
+        }
+        let bound = fs::write(device.path().join("driver_override"), DRIVER).and_then(|()| {
+            let bind = format!("/sys/bus/platform/drivers/{DRIVER}/bind");
+            fs::write(bind, name.to_string_lossy().as_bytes())
+        });
+        match bound {
+            Ok(()) => log!("{}: left alone", name.display()),
+            Err(error) => log!("{}: {error}", name.display()),
+        }
+    }
+}
+
 /// Handles devices that appear later, for as long as the system runs.
 pub fn follow() -> io::Result<()> {
     let socket = socket_with(

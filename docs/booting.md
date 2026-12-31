@@ -55,6 +55,13 @@ Android cannot show the kernel log of that boot: the two kernels keep it at diff
 
 ## The development channel
 
+NetworkManager needs to be told that this link has no DHCP, or it drops the address every 45 seconds:
+
+```sh
+nmcli connection add type ethernet con-name petrel-dev 802-3-ethernet.mac-address 02:50:45:54:52:02 \
+    ipv4.method disabled ipv6.method link-local
+```
+
 Images built with the `dev` feature are a USB network adapter to the PC. It gives root to anyone with the cable, so releases must not have it.
 
 ```sh

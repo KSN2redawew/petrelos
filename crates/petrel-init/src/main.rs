@@ -62,6 +62,7 @@ fn main() {
 }
 
 fn bring_up() {
+    devices::stand_in_for_fuses();
     modules::load_all();
     devices::update();
     #[cfg(feature = "dev")]

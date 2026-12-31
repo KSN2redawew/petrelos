@@ -2,6 +2,18 @@
 
 What was tried on a phone, and what it showed. Newest first.
 
+## 3. First picture, 2026-12-31
+
+Display and touch drivers loaded over USB, then `petrel-demo`.
+
+- **The first run worked:** our picture on the panel at 1440x3168 and 120 Hz, 3032 frames in 25 seconds. Drawing took 0.03 ms per frame (median), because only the changed parts are redrawn.
+- **Not at first, though:** the display's device waited for the fuse driver, which images leave out. The kernel does not give up on that after 10 seconds, as first thought. Binding the kernel's `simple-pm-bus` driver to the fuse controller by hand ended the wait: with a manual binding, that driver's probe function returns at once and touches no hardware. PID 1 now does this.
+- **The second run stayed black.** The first run took over the screen from the bootloader; when it ended, the driver switched the panel off, with the error `mode2 entry failed` (the display's power domain did not shut down). After that, every command to the panel failed: `Command transfer failed`.
+- Likely cause, not proven: the display clock controller was still held in its boot state (`sync_state() pending`), and the only driver missing for that, besides the display's own, was `debugcc-sun`. It is now in the display group.
+- **Touch is not confirmed.** The driver starts only once the screen is on, which the demo did not expect, and it sleeps while the screen is off. The controller answered and noticed fingers.
+- The PC's NetworkManager took its address off the USB link every 45 seconds, waiting for DHCP. See `docs/booting.md`.
+- Restarting over USB worked. Boot partitions and slot were unchanged.
+
 ## 2. USB, storage and power key, 2026-12-31
 
 The same image with the USB fix from test 1, and `petrel.failsafe=60`.

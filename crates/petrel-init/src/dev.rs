@@ -24,6 +24,7 @@ ls PATH           list a directory
 cat PATH          print a file
 put NAME SIZE     store the next SIZE bytes as /run/dev/NAME, executable
 run NAME [ARGS]   run /run/dev/NAME and print its output
+write PATH TEXT   write to a file in /sys or /proc
 modules GROUP     load a group of drivers: display, touch
 restart           restart into Android
 off               power off
@@ -75,6 +76,11 @@ fn command(line: &str, input: &mut impl Read, mut output: &TcpStream) -> io::Res
             Ok(())
         }
         ["cat", path] => io::copy(&mut fs::File::open(path)?, &mut output).map(drop),
+        ["write", path, ref text @ ..]
+            if path.starts_with("/sys/") || path.starts_with("/proc/") =>
+        {
+            fs::write(path, text.join(" "))
+        }
         ["put", name, size] => {
             let path = upload_path(name)?;
             let size = size.parse().ok().filter(|&size| size <= MAX_FILE);
