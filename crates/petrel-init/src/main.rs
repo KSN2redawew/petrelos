@@ -91,10 +91,10 @@ fn watch(params: Params) -> ! {
     let mut given_up: Option<Instant> = None;
     loop {
         power::reap_children();
-        if !start::keep_running() {
-            // The screen shows nothing useful any more. A PC can still look for the reason.
+        if start::given_up() {
+            // The screen shows nothing useful. A PC can still connect and look for the reason.
             let since = *given_up.get_or_insert_with(Instant::now);
-            if since.elapsed() > Duration::from_secs(10) && !ATTENDED.load(Ordering::Relaxed) {
+            if since.elapsed() > Duration::from_secs(20) && !ATTENDED.load(Ordering::Relaxed) {
                 log!("the interface does not work: restarting");
                 power::restart();
             }

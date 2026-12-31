@@ -41,7 +41,7 @@ cargo run --release -p petrel-image -- build \
 ```
 
 - **Such an image contains the phone's firmware. Never publish it.**
-- PID 1 starts a program again when it ends. After five failures in a minute it gives up, and restarts the phone ten seconds later.
+- PID 1 starts a program again when it ends. After five failures in a minute it gives up, and restarts the phone twenty seconds later, unless a PC is connected. It does the same if a driver group fails.
 - The phone's clock cannot be set and counts from an unknown start. `petrel.clock` is how far it is behind the real time. It was the same in four starts, to within a second. To find it, compare `setting system clock to` in PetrelOS' kernel log with the PC's time.
 - `petrel.zone` is the local time's distance from UTC.
 

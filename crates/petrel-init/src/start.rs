@@ -14,6 +14,7 @@ use std::io::{self, BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -39,11 +40,28 @@ struct Program {
     given_up: bool,
 }
 
-/// Only held for moments: the main thread asks for it in every round.
-static PROGRAMS: Mutex<Vec<Program>> = Mutex::new(Vec::new());
+struct State {
+    programs: Vec<Program>,
+    /// Processes that ended and belong to no program, the newest last. A program can end before it
+    /// is known which process it is.
+    strays: Vec<(u32, bool)>,
+}
 
-fn programs() -> MutexGuard<'static, Vec<Program>> {
-    PROGRAMS.lock().unwrap_or_else(PoisonError::into_inner)
+/// Only held for moments, and never while something is started: the main thread needs it too.
+static STATE: Mutex<State> = Mutex::new(State {
+    programs: Vec::new(),
+    strays: Vec::new(),
+});
+
+/// The interface cannot be started, or not any more.
+static GIVEN_UP: AtomicBool = AtomicBool::new(false);
+
+fn state() -> MutexGuard<'static, State> {
+    STATE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub fn given_up() -> bool {
+    GIVEN_UP.load(Ordering::Relaxed)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -78,6 +96,7 @@ pub fn all() {
     };
     if let Err(error) = steps(&text) {
         log!("start: {error}");
+        GIVEN_UP.store(true, Ordering::Relaxed);
     }
 }
 
@@ -88,12 +107,12 @@ fn steps(text: &str) -> io::Result<()> {
     for step in steps {
         match step {
             Step::Modules(group) => {
-                log!("{}", modules::load_group(group)?);
+                modules::load_group(group)?;
                 if group == "gpu" {
                     log!("{}", gpu::limit()?);
                 }
             }
-            Step::Program(name, arguments) => programs().push(Program {
+            Step::Program(name, arguments) => state().programs.push(Program {
                 name: name.to_owned(),
                 arguments: arguments.into_iter().map(str::to_owned).collect(),
                 process: None,
@@ -103,7 +122,14 @@ fn steps(text: &str) -> io::Result<()> {
             }),
         }
     }
-    Ok(())
+    // On a thread of its own: starting a program can hang, and the main thread must not.
+    let keeper = thread::Builder::new().name("programs".into()).spawn(|| {
+        loop {
+            keep_running();
+            thread::sleep(Duration::from_millis(50));
+        }
+    });
+    keeper.map(drop)
 }
 
 /// Both places are in memory, so each file is only there twice for a moment.
@@ -119,45 +145,62 @@ fn move_files(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Starts what does not run. False once a program is given up.
-pub fn keep_running() -> bool {
-    let mut programs = programs();
+/// Starts what does not run.
+fn keep_running() {
     let now = Instant::now();
-    for program in programs.iter_mut() {
-        if program.process.is_some() || program.given_up || now < program.after {
-            continue;
-        }
-        match spawn(&program.name, &program.arguments) {
+    let due =
+        |program: &Program| program.process.is_none() && !program.given_up && now >= program.after;
+    let due: Vec<_> = (state().programs.iter().enumerate())
+        .filter(|(_, program)| due(program))
+        .map(|(i, program)| (i, program.name.clone(), program.arguments.clone()))
+        .collect();
+    for (i, name, arguments) in due {
+        let started = spawn(&name, &arguments);
+        let mut state = state();
+        match started {
             Ok(process) => {
-                log!("{}: started as process {process}", program.name);
-                program.process = Some(process);
+                log!("{name}: started as process {process}");
+                let over = state.strays.iter().position(|stray| stray.0 == process);
+                let over = over.map(|at| state.strays.remove(at));
+                let program = &mut state.programs[i];
+                match over {
+                    Some((_, fine)) => program.ended(fine),
+                    None => program.process = Some(process),
+                }
             }
             Err(error) => {
-                log!("{}: {error}", program.name);
-                program.failed(now);
+                log!("{name}: {error}");
+                state.programs[i].failed(Instant::now());
             }
         }
     }
-    !programs.iter().any(|program| program.given_up)
 }
 
 /// Tells that a process ended, and whether it did so without a failure.
 pub fn ended(process: u32, fine: bool) {
-    let now = Instant::now();
-    let mut programs = programs();
-    let program = programs.iter_mut().find(|p| p.process == Some(process));
-    if let Some(program) = program {
-        program.process = None;
-        if fine {
-            // It made room for a new version.
-            program.after = now + Duration::from_millis(100);
-        } else {
-            program.failed(now);
+    let mut state = state();
+    let program = (state.programs.iter_mut()).find(|p| p.process == Some(process));
+    match program {
+        Some(program) => program.ended(fine),
+        None => {
+            state.strays.insert(0, (process, fine));
+            state.strays.truncate(16);
         }
     }
 }
 
 impl Program {
+    fn ended(&mut self, fine: bool) {
+        let now = Instant::now();
+        self.process = None;
+        if fine {
+            // It made room for a new version.
+            self.after = now + Duration::from_millis(100);
+        } else {
+            self.failed(now);
+        }
+    }
+
     fn failed(&mut self, now: Instant) {
         self.after = now + Duration::from_secs(1);
         self.failures.retain(|&at| now.duration_since(at) < WINDOW);
@@ -165,6 +208,7 @@ impl Program {
         if self.failures.len() >= FAILURES {
             log!("{}: failed {FAILURES} times, giving up", self.name);
             self.given_up = true;
+            GIVEN_UP.store(true, Ordering::Relaxed);
         }
     }
 }
@@ -179,11 +223,14 @@ fn spawn(name: &str, arguments: &[String]) -> io::Result<u32> {
         .stderr(writer)
         .spawn()?;
     let name = name.to_owned();
-    thread::spawn(move || {
+    let words = thread::Builder::new().spawn(move || {
         for line in BufReader::new(reader).lines().map_while(Result::ok) {
             log!("{name}: {line}");
         }
     });
+    if let Err(error) = words {
+        log!("a program's words are lost: {error}");
+    }
     Ok(child.id())
 }
 
