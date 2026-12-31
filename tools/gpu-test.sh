@@ -33,7 +33,12 @@ run "frames on the screen, with fences" "^[1-9][0-9]* frames shown" "$demo" show
 run "frames on the screen, without" "^[1-9][0-9]* frames shown" "$demo" show "${few[@]}" wait
 run "the interface, moving by itself" "^[1-9][0-9]* frames while moving" "$bin/petrel-ui" virtual play seconds=9 hertz=60
 run "the interface at rest draws nothing" "^[0-2] frames while moving" "$bin/petrel-ui" virtual seconds=3 hertz=60
-"$bin/examples/finger" 10 power > /dev/null &
+# systemd would switch this machine off when it sees the key.
+press=("$bin/examples/finger" 10 power)
+if [ -d /run/systemd/system ]; then
+	press=(systemd-inhibit --what=handle-power-key --who=gpu-test --why="tests the power key" "${press[@]}")
+fi
+"${press[@]}" > /dev/null &
 sleep 1
 run "the power key switches the screen off and on" "^screen off" "$bin/petrel-ui" virtual seconds=8 hertz=60
 if [ "$(grep -cE '^screen (on|off)$' "$log")" != 3 ]; then echo "FAILED  screen on, off, on"; failed=1; fi
