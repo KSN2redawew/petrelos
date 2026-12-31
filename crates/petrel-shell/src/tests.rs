@@ -897,6 +897,30 @@ fn an_app_caught_while_it_opens_goes_on_under_the_power_menu() {
 }
 
 #[test]
+fn the_bar_at_the_top_covers_what_is_behind_it() {
+    let mut phone = Phone::new("home");
+    phone.open(1);
+    phone.rest();
+    for _ in 0..12 {
+        phone.tap((WIDTH - 62.0, HEIGHT - 86.0));
+        phone.rest();
+        phone.tap((200.0, HEIGHT - keyboard::TALL + 40.0));
+        phone.rest();
+        phone.swipe((6.0, 300.0), (260.0, 300.0), 0.12);
+        phone.rest();
+    }
+    phone.drag((200.0, 700.0), (200.0, 300.0), 0.3, 0.2);
+    phone.rest();
+    let list = phone.scene.len();
+    phone.tap((200.0, 70.0));
+    phone.rest();
+    assert_eq!(phone.scene.len(), list, "no note opens");
+    phone.tap((200.0, 140.0));
+    phone.rest();
+    assert_ne!(phone.scene.len(), list, "but one that is seen does");
+}
+
+#[test]
 fn an_empty_note_goes_away_with_its_card() {
     let mut phone = Phone::new("home");
     phone.open(1);
@@ -913,6 +937,40 @@ fn an_empty_note_goes_away_with_its_card() {
     phone.open(1);
     phone.rest();
     assert_eq!(phone.scene.len(), empty);
+}
+
+#[test]
+fn a_long_timer_stays_in_its_sign() {
+    let (mut scene, mut text) = (Scene::default(), Text::new());
+    let mut p = Painter::world(&mut scene, &mut text, (1440, 3168), 1440.0 / WIDTH);
+    let short = stage::pill_for(&mut p, "59:59");
+    let long = stage::pill_for(&mut p, "11:59:59");
+    assert_eq!((short.w, long.center().0), (84.0, WIDTH / 2.0));
+    let room = long.w - 31.0;
+    assert!(room > p.width("11:59:59", 14.5, HEAVY) + 10.0);
+}
+
+#[test]
+fn small_things_are_easy_to_hit() {
+    // The sign of the stopwatch, just above it.
+    let mut phone = Phone::new("home");
+    phone.shell.system.stopwatch.toggle(0.0);
+    phone.frames(120);
+    phone.tap((WIDTH / 2.0, 9.0));
+    phone.frames(200);
+    assert_eq!(phone.showing(), "Clock");
+    // How wide a stroke is.
+    let mut phone = Phone::new("draw");
+    phone.rest();
+    phone.shell.feels();
+    phone.tap((52.0, HEIGHT - 95.5));
+    assert_eq!(phone.shell.feels(), [Feel::Tick]);
+    // The way back.
+    let mut phone = Phone::new("display");
+    let page = phone.scene.len();
+    phone.tap((30.0, 140.0));
+    phone.rest();
+    assert_ne!(phone.scene.len(), page);
 }
 
 #[test]

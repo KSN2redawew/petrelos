@@ -801,7 +801,8 @@ impl Stage {
                     self.pull.release(0.0);
                     let stay = part.is_some() && from > 0.5;
                     self.pull.set_target(f64::from(u8::from(stay)));
-                    let on_pill = self.pill.target() == 1.0 && pill().contains(touch.x0, touch.y0);
+                    let on_pill =
+                        self.pill.target() == 1.0 && pill().grow(9.0).contains(touch.x0, touch.y0);
                     if from < 0.5 && on_pill {
                         self.open(CLOCK);
                     }
@@ -1356,7 +1357,7 @@ impl Stage {
                 (icons::CLOCK, time_left(elapsed))
             }
         };
-        let r = pill();
+        let r = pill_for(ui.p, &text);
         let fill = mix(rgb(0x04161E, 0.42), faded(color, 0.10), in_app);
         ui.group(
             (0.0, (come - 1.0) * 30.0),
@@ -1461,6 +1462,13 @@ impl Stage {
 
 fn pill() -> Rect {
     Rect::new(WIDTH / 2.0 - 42.0, 15.0, 84.0, 27.0)
+}
+
+/// Hours need more room.
+pub(crate) fn pill_for(p: &mut Painter, text: &str) -> Rect {
+    let r = pill();
+    let more = (p.width(text, 14.5, HEAVY) + 42.0 - r.w).max(0.0);
+    Rect::new(r.x - more / 2.0, r.y, r.w + more, r.h)
 }
 
 fn day(system: &System) -> String {

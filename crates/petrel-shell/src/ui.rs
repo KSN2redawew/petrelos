@@ -980,6 +980,9 @@ impl<'a, 'p> Ui<'a, 'p> {
             let line = Rect::new(0.0, 91.5, WIDTH, 0.7);
             let color = faded(self.theme.ink, 0.10 * bar);
             self.p.shape(line, Look::paint(color, 0.0));
+            if bar > 0.5 {
+                self.hot(nth(id, 7013), head, Kind::Tap); // what is behind it cannot be tapped
+            }
         }
         let size = lerp(38.0, 21.0, small) + (-offset).max(0.0) * 0.035;
         let x = if back {
@@ -994,7 +997,7 @@ impl<'a, 'p> Ui<'a, 'p> {
             return false;
         }
         let key = nth(id, 7003);
-        let hit = Rect::new(4.0, y - 42.0, 54.0, 56.0);
+        let hit = Rect::new(4.0, y - 42.0, 54.0, 63.0);
         let went = self.tap(key, hit);
         let down = self.pressed(key);
         let middle = y - size * 0.34;
