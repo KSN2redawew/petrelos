@@ -1133,6 +1133,7 @@ name = "petrel-init"
 version = "0.0.1"
 dependencies = [
  "libc",
+ "petrel-torch",
  "rustix 1.1.7",
 ]
 

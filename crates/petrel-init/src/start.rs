@@ -131,7 +131,7 @@ fn steps(text: &str) -> io::Result<()> {
     let keeper = thread::Builder::new().name("programs".into()).spawn(|| {
         loop {
             keep_running();
-            thread::sleep(Duration::from_millis(50));
+            thread::sleep(Duration::from_millis(250));
         }
     });
     keeper?;

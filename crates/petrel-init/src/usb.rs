@@ -67,6 +67,17 @@ pub fn start() -> io::Result<Gadget> {
     Ok(Gadget { controller })
 }
 
+/// Whether a PC has set up the gadget and is still there.
+pub fn is_connected() -> bool {
+    let Ok(controllers) = fs::read_dir("/sys/class/udc") else {
+        return false;
+    };
+    controllers.flatten().any(|controller| {
+        fs::read_to_string(controller.path().join("state"))
+            .is_ok_and(|state| state.trim() == "configured")
+    })
+}
+
 impl Gadget {
     /// Returns once the PC has set up the gadget. Until then, starts the connection over from time
     /// to time.
@@ -83,7 +94,8 @@ impl Gadget {
                 return;
             }
             last = state;
-            if tick % 100 == 0 {
+            // Somebody who pulled the cable does not need it ten times a minute.
+            if tick % if tick < 600 { 100 } else { 3000 } == 0 {
                 set_role(Path::new(DRIVER), "none");
                 thread::sleep(Duration::from_millis(500));
                 set_role(Path::new(DRIVER), "peripheral");

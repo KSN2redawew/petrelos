@@ -8,6 +8,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::process::{WaitOptions, wait};
 use rustix::system::{RebootCommand, reboot};
 use rustix::thread::{CpuSet, sched_setaffinity};
@@ -57,6 +58,20 @@ impl PowerKey {
     /// As `held_for` last saw it.
     pub fn is_held(&self) -> bool {
         self.pressed.is_some()
+    }
+
+    /// Waits until the key does something, or until the time is up.
+    pub fn wait(&self, time: Duration) {
+        let Some(device) = self.device.as_ref().filter(|_| !self.is_held()) else {
+            return thread::sleep(Duration::from_millis(20));
+        };
+        let time = Timespec {
+            tv_sec: time.as_secs() as i64,
+            tv_nsec: time.subsec_nanos().into(),
+        };
+        let _ = poll(&mut [PollFd::new(device, PollFlags::IN)], Some(&time));
+        // A device that is gone is always readable.
+        thread::sleep(Duration::from_millis(5));
     }
 
     pub fn held_for(&mut self, time: Duration) -> bool {
@@ -145,8 +160,21 @@ fn flush_caches() {
     }
 }
 
+/// The camera light would shine on into Android. The driver may hang, so nobody waits for it for long.
+fn darken() {
+    let light = thread::Builder::new().spawn(|| drop(petrel_torch::Torch::open()));
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while let Ok(light) = &light
+        && !light.is_finished()
+        && Instant::now() < deadline
+    {
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// No sync: nothing is mounted from storage, and there must be nothing to write.
 fn finish(command: RebootCommand) -> ! {
+    darken();
     flush_caches();
     loop {
         if let Err(error) = reboot(command) {

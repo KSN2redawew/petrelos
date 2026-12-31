@@ -14,7 +14,8 @@ dev = []
 
 [dependencies]
 libc = "0.2"
-rustix = { version = "1.1", features = ["fs", "mount", "net", "process", "system", "thread", "time"] }
+petrel-torch = { path = "../petrel-torch" }
+rustix = { version = "1.1", features = ["event", "fs", "mount", "net", "process", "system", "thread", "time"] }
 
 [lints]
 workspace = true

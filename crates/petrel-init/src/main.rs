@@ -83,7 +83,15 @@ fn bring_up(params: Params) {
     progress::reached(Stage::Ready);
 }
 
-/// PID 1's own loop. It must never block on anything but its short sleep.
+/// Whether a PC is on the cable now.
+fn has_pc() -> bool {
+    #[cfg(feature = "dev")]
+    return usb::is_connected();
+    #[cfg(not(feature = "dev"))]
+    false
+}
+
+/// PID 1's own loop. It must never block for longer than a moment.
 fn watch(params: Params) -> ! {
     let start = Instant::now();
     let mut key = power::PowerKey::default();
@@ -94,7 +102,7 @@ fn watch(params: Params) -> ! {
         if start::given_up() {
             // The screen shows nothing useful. A PC can still connect and look for the reason.
             let since = *given_up.get_or_insert_with(Instant::now);
-            if since.elapsed() > Duration::from_secs(20) && !ATTENDED.load(Ordering::Relaxed) {
+            if since.elapsed() > Duration::from_secs(20) && !has_pc() {
                 log!("the interface does not work: restarting");
                 power::restart();
             }
@@ -127,6 +135,6 @@ fn watch(params: Params) -> ! {
             );
             power::restart();
         }
-        thread::sleep(Duration::from_millis(20));
+        key.wait(Duration::from_millis(200));
     }
 }
