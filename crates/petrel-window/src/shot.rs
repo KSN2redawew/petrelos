@@ -7,7 +7,7 @@ use std::path::Path;
 
 use ash::vk;
 use petrel_render::{Renderer, Scene, Target, Text};
-use petrel_shell::{Health, Shell, WIDTH};
+use petrel_shell::{Charge, Health, Shell, WIDTH};
 
 use crate::vulkan::{Context, host_buffer};
 
@@ -135,6 +135,10 @@ pub fn save(folder: &Path, states: &[String]) -> Result<(), Box<dyn Error>> {
                 graphics_heat: Some(44.0),
                 memory: Some((0.6, 14.8)),
             });
+            shell.set_charge(Some(Charge {
+                percent: 64,
+                charging: state == "controls",
+            }));
             // What comes in with a movement has arrived.
             for i in 1..=90 {
                 shell.set_time(f64::from(i) / 120.0, Some(1_798_744_500));

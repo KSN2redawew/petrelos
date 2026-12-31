@@ -5,9 +5,12 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
-use petrel_shell::{Health, Meter};
+use petrel_power::{Battery, Gauge, State};
+use petrel_shell::{Charge, Health, Meter};
 
 const GPU: &str = "/sys/class/kgsl/kgsl-3d0";
 /// The slowest GPU speed at which every frame is ready in time, measured on a OnePlus 13. The driver's
@@ -28,6 +31,7 @@ pub struct Phone {
     tasks: Sender<Task>,
     readings: Receiver<Readings>,
     health: Receiver<Health>,
+    charge: Receiver<Option<Charge>>,
 }
 
 impl Phone {
@@ -35,11 +39,16 @@ impl Phone {
         let (tasks, todo) = channel();
         let (answers, readings) = channel();
         let (measured, health) = channel();
-        thread::spawn(move || work(&todo, &answers, &measured, &screen));
+        let (levels, charge) = channel();
+        let battery = Arc::new(Mutex::new(Battery::default()));
+        let shared = Arc::clone(&battery);
+        thread::spawn(move || work(&todo, &answers, &measured, &screen, &shared));
+        thread::spawn(move || watch(&levels, &battery));
         Self {
             tasks,
             readings,
             health,
+            charge,
         }
     }
 
@@ -65,8 +74,49 @@ impl Phone {
         self.health.try_iter().last()
     }
 
+    /// News from the battery's gauge. The inner `None`: it does not answer any more.
+    pub fn charge(&self) -> Option<Option<Charge>> {
+        self.charge.try_iter().last()
+    }
+
     pub fn readings(&self) -> Option<Readings> {
         self.readings.try_iter().last()
+    }
+}
+
+/// Asks the battery's gauge now and then. It has a thread of its own, because the firmware behind it
+/// can be slow. Without that firmware this only looks whether it has come.
+fn watch(levels: &Sender<Option<Charge>>, shared: &Mutex<Battery>) {
+    let mut gauge = None;
+    let mut last = None;
+    loop {
+        if gauge.is_none() {
+            gauge = Gauge::open().unwrap_or_else(|error| {
+                println!("battery: {error}");
+                None
+            });
+        }
+        let found = match gauge.as_mut().map(Gauge::battery) {
+            Some(Ok(battery)) => battery,
+            Some(Err(error)) => {
+                println!("battery: {error}");
+                gauge = None; // the firmware has gone, and may come back
+                Battery::default()
+            }
+            None => Battery::default(),
+        };
+        if let Ok(mut shared) = shared.lock() {
+            *shared = found;
+        }
+        let charge = found.percent.map(|percent| Charge {
+            percent,
+            charging: found.state == Some(State::Charging),
+        });
+        if charge != last && levels.send(charge).is_err() {
+            return;
+        }
+        last = charge;
+        thread::sleep(Duration::from_secs(10));
     }
 }
 
@@ -75,6 +125,7 @@ fn work(
     answers: &Sender<Readings>,
     measured: &Sender<Health>,
     screen: &str,
+    battery: &Mutex<Battery>,
 ) {
     let mut meter = Meter::default();
     meter.measure();
@@ -100,7 +151,7 @@ fn work(
         if let (Some(level), Some(backlight)) = (level, &backlight) {
             backlight.set(level);
         }
-        if read && answers.send(measure(screen)).is_err() {
+        if read && answers.send(measure(screen, battery)).is_err() {
             return;
         }
         if health && measured.send(check(&mut meter, gpu)).is_err() {
@@ -185,7 +236,7 @@ fn check(meter: &mut Meter, gpu: &Path) -> Health {
     }
 }
 
-fn measure(screen: &str) -> Readings {
+fn measure(screen: &str, gauge: &Mutex<Battery>) -> Readings {
     let gpu = Path::new(GPU);
     let mut found = Readings::new();
     let mut add = |name: &str, value: Option<String>| {
@@ -214,11 +265,22 @@ fn measure(screen: &str) -> Readings {
         }),
     );
     let battery = petrel_power::battery().unwrap_or_default();
+    let gauge = gauge.lock().map(|gauge| *gauge).unwrap_or_default();
     add(
         "Battery",
-        battery.percent.map(|percent| format!("{percent}%")),
+        gauge
+            .percent
+            .or(battery.percent)
+            .map(|percent| format!("{percent}%")),
     );
-    let volts = battery.millivolts.map(|volts| f64::from(volts) / 1000.0);
+    add(
+        "Battery temperature",
+        gauge.celsius.map(|heat| format!("{heat:.1} °C")),
+    );
+    let volts = gauge
+        .millivolts
+        .or(battery.millivolts)
+        .map(|volts| f64::from(volts) / 1000.0);
     add(
         "Battery voltage",
         volts.map(|volts| format!("{volts:.2} V")),

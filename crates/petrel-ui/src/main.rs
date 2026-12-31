@@ -465,6 +465,14 @@ impl Ui<'_> {
             if let Some(health) = self.phone.health() {
                 stale |= self.shell.set_health(health);
             }
+            if let Some(charge) = self.phone.charge() {
+                // While smoothness is measured, the user's own shell waits elsewhere.
+                let shell = match &mut self.measuring {
+                    Some(measuring) => &mut measuring.shell,
+                    None => &mut self.shell,
+                };
+                stale |= shell.set_charge(charge);
+            }
             if self.shell.rings() {
                 touched = now; // it stays on until somebody stops it
             }

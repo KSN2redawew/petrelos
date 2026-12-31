@@ -9,7 +9,7 @@ use crate::apps::{APPS, App, CLOCK, time_left};
 use crate::controls::{self, Controls, Part};
 use crate::home::{Home, TILE};
 use crate::keyboard::Keyboard;
-use crate::system::{LIGHTS, Request, System, Timer};
+use crate::system::{Charge, LIGHTS, Request, System, Timer};
 use crate::ui::{Feel, Memory, Style, Theme, Ui, id, nth};
 use crate::{
     BOLD, FOAM, HEAVY, HEIGHT, INK, MARGIN, MEDIUM, WIDTH, ease, faded, icons, lerp, part, time,
@@ -126,6 +126,26 @@ fn past(v: f64, room: f64) -> f64 {
     } else {
         v
     }
+}
+
+/// A small battery and its level, ending at `right`. Returns where it begins.
+fn battery(ui: &mut Ui, right: f32, charge: Charge, color: petrel_render::Color) -> f32 {
+    let body = Rect::new(right - 27.0, 22.5, 24.0, 13.0);
+    let level = f32::from(charge.percent.min(100)) / 100.0;
+    let fill = match charge {
+        Charge { charging: true, .. } => rgb(0x3FBF7F, 1.0),
+        Charge { percent, .. } if percent <= 15 => rgb(0xFF7A4D, 1.0),
+        _ => color,
+    };
+    ui.p.shape(body, Look::paint(faded(color, 0.28), 4.0));
+    let knob = Rect::new(right - 2.0, body.center().1 - 2.5, 2.0, 5.0);
+    ui.p.shape(knob, Look::paint(faded(color, 0.5), 1.0));
+    let full = Rect::new(body.x + 2.0, body.y + 2.0, body.w - 4.0, body.h - 4.0);
+    let part = Rect::new(full.x, full.y, (full.w * level).max(2.5), full.h);
+    ui.p.shape(part, Look::paint(fill, 2.2_f32.min(part.w / 2.0)));
+    let text = format!("{}%", charge.percent);
+    ui.p.text(body.x - 6.0, 34.0, &text, 14.0, BOLD, color, Align::Right);
+    body.x - 6.0 - ui.p.width(&text, 14.0, BOLD)
 }
 
 impl Stage {
@@ -1223,8 +1243,11 @@ impl Stage {
                 ui.p.text(0.0, 0.0, &text, 64.0, HEAVY, color, Align::Left)
             });
         }
+        let mut right = WIDTH - 28.0;
+        if let Some(charge) = ui.system.charge {
+            right = battery(ui, right, charge, color) - 14.0;
+        }
         if !self.frames.is_empty() {
-            let right = WIDTH - 28.0;
             ui.p.text(right, 34.0, &self.frames, 14.0, BOLD, color, Align::Right);
         }
         self.sign(ui, q, color, in_app);

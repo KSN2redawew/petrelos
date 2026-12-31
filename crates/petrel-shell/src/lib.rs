@@ -26,7 +26,7 @@ use system::{LANDS, System, Timer};
 use ui::Memory;
 
 pub use meter::Meter;
-pub use system::{Health, Request};
+pub use system::{Charge, Health, Request};
 pub use ui::{Feel, Key};
 
 /// The screen in points. The phone has 1440 x 3168 pixels.
@@ -130,6 +130,11 @@ impl Shell {
         self.system.health = health;
         self.system.measured += 1;
         self.system.wants_health
+    }
+
+    /// True if the picture changes with it.
+    pub fn set_charge(&mut self, charge: Option<Charge>) -> bool {
+        std::mem::replace(&mut self.system.charge, charge) != charge
     }
 
     pub fn wants_health(&self) -> bool {

@@ -45,6 +45,13 @@ pub enum Request {
     Measure,
 }
 
+/// What the battery's own gauge says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Charge {
+    pub percent: u8,
+    pub charging: bool,
+}
+
 /// Measured on the phone. What it cannot tell is empty.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Health {
@@ -145,6 +152,8 @@ pub(crate) struct System {
     /// Something shows them.
     pub wants_readings: bool,
     pub wants_health: bool,
+    /// Empty as long as nothing measures it. Then no battery is shown.
+    pub charge: Option<Charge>,
     pub requests: Vec<Request>,
 }
 
@@ -180,6 +189,7 @@ impl System {
             measured: 0,
             wants_readings: false,
             wants_health: false,
+            charge: None,
             requests: Vec::new(),
         }
     }
