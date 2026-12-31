@@ -84,11 +84,16 @@ void main() {
         return;
     }
     if (kind == PICTURE) {
+        float cut = item.look.x > 0.0 ? clamp(0.5 - box(p, half_size, item.look.x) / screen.pixel, 0.0, 1.0) : 1.0;
+        cut *= opacity;
+        if (item.more.w > OF_SHEET - 0.5) {
+            // Its colours are premultiplied.
+            color = textureLod(behind, mix(item.lit.xy, item.lit.zw, (at - item.rect.xy) / item.rect.zw), 0.0) * cut;
+            return;
+        }
         vec2 uv = item.more.w > 0.5 ? (at - item.rect.xy) / item.rect.zw : (at / screen.size - 0.5) / item.more.x + 0.5;
         vec3 c = mix(textureLod(behind, uv, log2(screen.pixel)).rgb, item.fill.rgb, item.fill.a);
-        float a = item.look.x > 0.0 ? clamp(0.5 - box(p, half_size, item.look.x) / screen.pixel, 0.0, 1.0) : 1.0;
-        a *= opacity;
-        color = vec4((c + grain()) * a, a);
+        color = vec4((c + grain()) * cut, cut);
         return;
     }
 

@@ -9,6 +9,8 @@ use skrifa::instance::{Location, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::{FontRef, GlyphId, MetadataProvider};
 
+use crate::sheet::Sheet;
+
 static ARCHIVO: &[u8] = include_bytes!("../fonts/Archivo.ttf");
 /// The atlas: how wide it is, and how tall.
 pub(crate) const ATLAS: u32 = 2048;
@@ -74,6 +76,7 @@ pub struct Text {
     /// Rows of the atlas: how far each is filled, where it begins, and how tall it is.
     rows: Vec<(u32, u32, u32)>,
     full: bool,
+    pub(crate) sheet: Sheet,
 }
 
 impl Default for Text {
@@ -94,6 +97,7 @@ impl Text {
             dirty: Some((0, TALL)),
             rows: Vec::new(),
             full: false,
+            sheet: Sheet::default(),
         }
     }
 
@@ -105,6 +109,7 @@ impl Text {
 
     /// Call before building a frame. Starts the atlas again if the last frame filled it.
     pub fn begin(&mut self) {
+        self.sheet.begin();
         if self.full {
             self.slots.clear();
             self.pixels.fill(0);
@@ -139,6 +144,19 @@ impl Text {
     /// The width of a line at a font size.
     pub fn width(&mut self, face: Face, size: f32, text: &str) -> f32 {
         self.run(face, text).width * size
+    }
+
+    /// How much looser letters are set, in units of the size. Large text is set a little tighter, small
+    /// text a little looser.
+    pub(crate) fn tracking(size: f32) -> f32 {
+        (0.004 - 0.00062 * (size - 14.0)).clamp(-0.04, 0.008)
+    }
+
+    /// The width of a line as `Painter::text` draws it.
+    pub fn drawn_width(&mut self, face: Face, size: f32, text: &str) -> f32 {
+        let run = self.run(face, text);
+        let count = run.glyphs.len().saturating_sub(1) as f32;
+        (run.width + count * Self::tracking(size)) * size
     }
 
     /// A glyph drawn `size` pixels per em. `None` for a space, or if the atlas is full.

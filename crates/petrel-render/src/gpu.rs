@@ -8,8 +8,9 @@ use std::slice;
 use ash::{Device, Instance, prelude::VkResult, vk};
 
 use crate::paper::{Land, Paper};
-use crate::plan::{HALF, Planner, QUARTER};
+use crate::plan::{HALF, Planner, QUARTER, Source};
 use crate::scene::{Item, PLATE, Photo, Scene};
+use crate::sheet::{HIGH, WIDE};
 use crate::text::{ATLAS, TALL, Text};
 
 /// How many frames can be in progress at once.
@@ -62,10 +63,12 @@ struct Picture {
 struct Slot {
     items: Buffer,
     atlas: Buffer,
+    sheet: Buffer,
     /// Some rows of a photo.
     strip: Buffer,
-    /// What is read by the items up to the front veil, from there on, and by the photo.
-    sets: [vk::DescriptorSet; 3],
+    /// What is read by the items up to the front veil, from there on, by the photo, and by what is on
+    /// the sheet.
+    sets: [vk::DescriptorSet; 4],
 }
 
 #[repr(C)]
@@ -93,6 +96,8 @@ pub struct Renderer {
     /// The last photo, which one it is, and how many of its rows are there.
     plate: Picture,
     photo: (u64, u32),
+    /// Small coloured pictures.
+    sheet: Picture,
     planner: Planner,
     /// Reads one level of the wallpaper or the small picture, to make the next.
     shrink_sets: [Vec<vk::DescriptorSet>; 2],
@@ -159,6 +164,11 @@ impl Renderer {
                 height: PLATE,
             };
             let plate = make.picture(square, 1, vk::Format::R8G8B8A8_UNORM, copied)?;
+            let square = vk::Extent2D {
+                width: WIDE,
+                height: HIGH,
+            };
+            let sheet = make.picture(square, 1, vk::Format::R8G8B8A8_UNORM, copied)?;
             let samplers = device.create_sampler(
                 &vk::SamplerCreateInfo::default()
                     .mag_filter(vk::Filter::LINEAR)
@@ -239,7 +249,7 @@ impl Renderer {
 
             let pictures = [&wallpaper, &small];
             let shrinks: u32 = pictures.map(|p| p.levels.len() as u32 - 1).iter().sum();
-            let per_layer = 3 * SLOTS as u32;
+            let per_layer = 4 * SLOTS as u32;
             let pool = device.create_descriptor_pool(
                 &vk::DescriptorPoolCreateInfo::default()
                     .max_sets(per_layer + shrinks + 1)
@@ -284,12 +294,20 @@ impl Renderer {
                     make.buffer((ATLAS * TALL) as u64, vk::BufferUsageFlags::TRANSFER_SRC)?;
                 let row = (PLATE * 4) as u64;
                 let strip = make.buffer(row * STRIP as u64, vk::BufferUsageFlags::TRANSFER_SRC)?;
-                let sets = [set(item_set)?, set(item_set)?, set(item_set)?];
-                // The photo is read from where everything else finds what is behind it.
+                let sets = [
+                    set(item_set)?,
+                    set(item_set)?,
+                    set(item_set)?,
+                    set(item_set)?,
+                ];
+                let sheet_rows =
+                    make.buffer((WIDE * HIGH * 4) as u64, vk::BufferUsageFlags::TRANSFER_SRC)?;
+                // Photo and sheet are read from where everything else finds what is behind it.
                 let read = [
                     (&wallpaper, &softs[0]),
                     (&small, &softs[1]),
                     (&plate, &softs[0]),
+                    (&sheet, &softs[0]),
                 ];
                 for (set, (behind, soft)) in sets.into_iter().zip(read) {
                     let info = vk::DescriptorBufferInfo {
@@ -311,6 +329,7 @@ impl Renderer {
                     items,
                     atlas: upload,
                     strip,
+                    sheet: sheet_rows,
                     sets,
                 });
             }
@@ -341,6 +360,7 @@ impl Renderer {
                 softs,
                 plate,
                 photo: (0, 0),
+                sheet,
                 planner: Planner::default(),
                 shrink_sets,
                 soften_set,
@@ -393,56 +413,31 @@ impl Renderer {
                 first_query,
             );
 
-            if let Some((top, bottom)) = text.dirty.take() {
-                let start = (top * ATLAS) as usize;
-                let rows = &text.pixels[start..(bottom * ATLAS) as usize];
+            let old = if self.started { read } else { L::UNDEFINED };
+            if let Some(rows) = text.dirty.take() {
                 let upload = &self.slots[slot].atlas;
-                upload
-                    .map
-                    .add(start)
-                    .copy_from_nonoverlapping(rows.as_ptr(), rows.len());
-                let from = if self.started { read } else { L::UNDEFINED };
-                self.turn(
+                self.rows(
                     commands,
-                    self.atlas.image,
-                    0,
-                    1,
-                    from,
-                    L::TRANSFER_DST_OPTIMAL,
+                    (&self.atlas, old),
+                    (ATLAS, 1),
+                    rows,
+                    &text.pixels,
+                    upload,
                 );
-                let region = vk::BufferImageCopy::default()
-                    .buffer_offset(start as u64)
-                    .image_subresource(vk::ImageSubresourceLayers {
-                        aspect_mask: vk::ImageAspectFlags::COLOR,
-                        mip_level: 0,
-                        base_array_layer: 0,
-                        layer_count: 1,
-                    })
-                    .image_offset(vk::Offset3D {
-                        x: 0,
-                        y: top as i32,
-                        z: 0,
-                    })
-                    .image_extent(vk::Extent3D {
-                        width: ATLAS,
-                        height: bottom - top,
-                        depth: 1,
-                    });
-                device.cmd_copy_buffer_to_image(
+            }
+            let sheet = &mut text.sheet;
+            if let Some(rows) = sheet.dirty.take() {
+                let upload = &self.slots[slot].sheet;
+                self.rows(
                     commands,
-                    upload.buffer,
-                    self.atlas.image,
-                    L::TRANSFER_DST_OPTIMAL,
-                    &[region],
+                    (&self.sheet, old),
+                    (WIDE, 4),
+                    rows,
+                    &sheet.pixels,
+                    upload,
                 );
-                self.turn(
-                    commands,
-                    self.atlas.image,
-                    0,
-                    1,
-                    L::TRANSFER_DST_OPTIMAL,
-                    read,
-                );
+            } else if !self.started {
+                self.turn(commands, self.sheet.image, 0, 1, old, read);
             }
 
             if let Some(photo) = &scene.photo {
@@ -630,6 +625,60 @@ impl Renderer {
         }
     }
 
+    /// Copies some rows of a picture to the GPU. `wide` is its width and how many bytes a pixel has.
+    ///
+    /// # Safety
+    /// Nothing may use `upload`, which has room for all of the picture.
+    unsafe fn rows(
+        &self,
+        commands: vk::CommandBuffer,
+        (picture, old): (&Picture, vk::ImageLayout),
+        (wide, bytes): (u32, u32),
+        (top, bottom): (u32, u32),
+        pixels: &[u8],
+        upload: &Buffer,
+    ) {
+        use vk::ImageLayout as L;
+        let start = (top * wide * bytes) as usize;
+        let rows = &pixels[start..(bottom * wide * bytes) as usize];
+        // SAFETY: the buffer is as large as the picture, so the rows have the same place in both.
+        unsafe {
+            let to = upload.map.add(start);
+            to.copy_from_nonoverlapping(rows.as_ptr(), rows.len());
+        }
+        self.turn(commands, picture.image, 0, 1, old, L::TRANSFER_DST_OPTIMAL);
+        let region = vk::BufferImageCopy::default()
+            .buffer_offset(start as u64)
+            .image_subresource(vk::ImageSubresourceLayers {
+                aspect_mask: vk::ImageAspectFlags::COLOR,
+                mip_level: 0,
+                base_array_layer: 0,
+                layer_count: 1,
+            })
+            .image_offset(vk::Offset3D {
+                x: 0,
+                y: top as i32,
+                z: 0,
+            })
+            .image_extent(vk::Extent3D {
+                width: wide,
+                height: bottom - top,
+                depth: 1,
+            });
+        // SAFETY: the rows lie within the buffer and within the image, which was just made ready.
+        unsafe {
+            self.device.cmd_copy_buffer_to_image(
+                commands,
+                upload.buffer,
+                picture.image,
+                L::TRANSFER_DST_OPTIMAL,
+                &[region],
+            );
+        }
+        let read = L::SHADER_READ_ONLY_OPTIMAL;
+        self.turn(commands, picture.image, 0, 1, L::TRANSFER_DST_OPTIMAL, read);
+    }
+
     /// Copies the next rows of a photo to the GPU, if some are missing.
     ///
     /// # Safety
@@ -705,7 +754,7 @@ impl Renderer {
         &self,
         commands: vk::CommandBuffer,
         pipeline: vk::Pipeline,
-        sets: [vk::DescriptorSet; 3],
+        sets: [vk::DescriptorSet; 4],
         (scene, range, hole): (&Scene, Range<usize>, Option<[f32; 4]>),
         level: u32,
     ) {
@@ -719,10 +768,14 @@ impl Renderer {
             self.device.cmd_bind_pipeline(commands, graphics, pipeline);
             let mut bound = None;
             for run in scene.runs(range) {
-                if run.photo && self.whole_photo().is_none() {
+                if run.source == Source::Photo && self.whole_photo().is_none() {
                     continue;
                 }
-                let set = if run.photo { 2 } else { usize::from(run.front) };
+                let set = match run.source {
+                    Source::Behind => usize::from(run.front),
+                    Source::Photo => 2,
+                    Source::Sheet => 3,
+                };
                 if bound != Some((set, run.front)) {
                     bound = Some((set, run.front));
                     let screen = Screen {
@@ -808,7 +861,7 @@ impl std::ops::Drop for Renderer {
         unsafe {
             let _ = device.device_wait_idle();
             for slot in &self.slots {
-                for buffer in [&slot.items, &slot.atlas, &slot.strip] {
+                for buffer in [&slot.items, &slot.atlas, &slot.strip, &slot.sheet] {
                     device.destroy_buffer(buffer.buffer, None);
                     device.free_memory(buffer.memory, None);
                 }
@@ -821,6 +874,7 @@ impl std::ops::Drop for Renderer {
                 soft,
                 other,
                 &self.plate,
+                &self.sheet,
             ] {
                 for view in picture.levels.iter().chain([&picture.all]) {
                     device.destroy_image_view(*view, None);

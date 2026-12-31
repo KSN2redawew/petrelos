@@ -12,7 +12,8 @@ use std::ops::Range;
 
 use crate::paper::Paper;
 use crate::scene::{
-    Behind, GLYPH, Hung, Item, KINDS, MEMBER, OF_PHOTO, OF_VEIL, PICTURE, SHADOW, Scene, VEIL,
+    Behind, GLYPH, Hung, Item, KINDS, MEMBER, OF_PHOTO, OF_SHEET, OF_VEIL, PICTURE, SHADOW, Scene,
+    VEIL,
 };
 
 /// The first shrunk level: half of the screen.
@@ -73,6 +74,8 @@ struct Made {
     paper: Option<Paper>,
     /// Its item looks the same while its pixels are still on their way.
     photo: Option<u64>,
+    /// The same for places on the sheet.
+    sheet: u64,
     hole: Option<[f32; 4]>,
     /// The level in the soft picture.
     mixed: Option<f32>,
@@ -137,6 +140,7 @@ impl Planner {
             let same = made.from == from
                 && made.paper == scene.paper
                 && made.photo == photo
+                && made.sheet == scene.sheet
                 && made.hole == hole
                 && bytemuck::cast_slice::<Item, u8>(&made.items)
                     == bytemuck::cast_slice::<Item, u8>(behind)
@@ -160,6 +164,7 @@ impl Planner {
                 made.items.extend_from_slice(behind);
                 made.paper = scene.paper;
                 made.photo = photo;
+                made.sheet = scene.sheet;
                 made.hole = hole;
                 made.mixed = None;
             }
@@ -171,14 +176,33 @@ impl Planner {
     }
 }
 
+/// Where the pictures among some items are read from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Source {
+    /// Everything else finds there what is behind it.
+    Behind,
+    Photo,
+    Sheet,
+}
+
+impl Source {
+    fn of(item: &Item) -> Self {
+        match item.more[3] {
+            _ if item.look[1] % KINDS != PICTURE => Self::Behind,
+            OF_PHOTO => Self::Photo,
+            OF_SHEET => Self::Sheet,
+            _ => Self::Behind,
+        }
+    }
+}
+
 /// Items that are drawn in one go.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Run {
     pub items: Range<usize>,
     /// It covers the whole screen except for a hole, and needs ten vertices.
     pub ring: bool,
-    /// It shows the photo, and reads that.
-    pub photo: bool,
+    pub source: Source,
     /// It is the front veil or before it, and so reads what is behind that one.
     pub front: bool,
 }
@@ -189,10 +213,7 @@ impl Scene {
         let front = self.veils[1].map_or(usize::MAX, |veil| veil.at);
         let seen = |veil: Option<Hung>| veil.filter(|veil| veil.seen).map(|veil| veil.at);
         let rings = [self.ground, seen(self.veils[0]), seen(self.veils[1])];
-        let photo = |at: &usize| {
-            let item = &self.items[*at];
-            item.look[1] % KINDS == PICTURE && item.more[3] == OF_PHOTO
-        };
+        let source = |at: usize| Source::of(&self.items[at]);
         let mut at = range.start;
         std::iter::from_fn(move || {
             let start = at;
@@ -202,17 +223,18 @@ impl Scene {
             let ring = rings.contains(&Some(start));
             let next = rings.into_iter().flatten().chain([front, range.end]);
             let end = next.filter(|&next| next > start).min().unwrap_or(range.end);
-            let shown = photo(&start);
-            at = if ring || shown {
+            let from = source(start);
+            at = if ring {
                 start + 1
             } else {
                 let end = end.min(range.end);
-                (start + 1..end).find(photo).unwrap_or(end)
+                let other = (start + 1..end).find(|&at| source(at) != from);
+                other.unwrap_or(end)
             };
             Some(Run {
                 items: start..at,
                 ring,
-                photo: shown,
+                source: from,
                 front: start >= front,
             })
         })
@@ -413,7 +435,7 @@ mod tests {
         let run = |items, ring, front| Run {
             items,
             ring,
-            photo: false,
+            source: Source::Behind,
             front,
         };
         assert_eq!(
@@ -445,8 +467,9 @@ mod tests {
         let strength = 2.0;
         p.veil(Behind::Front, Veil { strength, tint });
 
-        let photos: Vec<_> = scene.runs(0..scene.items.len()).map(|r| r.photo).collect();
-        assert_eq!(photos, [false, false, true, false, false]);
+        let photos: Vec<_> = scene.runs(0..scene.items.len()).map(|r| r.source).collect();
+        let there = Source::Behind;
+        assert_eq!(photos, [there, there, Source::Photo, there, there]);
         let mut planner = Planner::default();
         let mut passes = |photo| planner.plan_up_to(&scene, photo, 9).blur_passes();
         assert!(passes(None) > 0);

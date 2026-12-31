@@ -190,6 +190,8 @@ impl Photo {
 pub(crate) const PLATE: u32 = 2048;
 /// In the last number of a picture's item: it shows the photo.
 pub(crate) const OF_PHOTO: f32 = 2.0;
+/// The same for a part of the sheet.
+pub(crate) const OF_SHEET: f32 = 3.0;
 
 /// The two places where a veil can hang. Each blurs everything that was drawn before it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -235,6 +237,8 @@ pub struct Scene {
     pub(crate) hole: Option<[f32; 4]>,
     pub(crate) paper: Option<Paper>,
     pub(crate) photo: Option<Arc<Photo>>,
+    /// How often the sheet had begun again when this was made.
+    pub(crate) sheet: u64,
 }
 
 impl Scene {

@@ -3,8 +3,9 @@
 
 use crate::scene::{
     Behind, Color, FUSED, GLYPH, Glass, Hung, Item, KINDS, LINE, Light, Look, MEMBER, OF_PHOTO,
-    OF_VEIL, PICTURE, PLATE, Photo, Rect, SHADOW, SHAPE, Scene, VEIL, Veil,
+    OF_SHEET, OF_VEIL, PICTURE, PLATE, Photo, Rect, SHADOW, SHAPE, Scene, VEIL, Veil,
 };
+use crate::sheet::Stamp;
 use crate::text::{Face, Icon, Slot, Text};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -306,6 +307,19 @@ impl<'a> Painter<'a> {
         self.leave(before);
     }
 
+    /// Shows a small picture in a rectangle with round corners.
+    pub fn stamped(&mut self, rect: Rect, radius: f32, stamp: &Stamp) {
+        let r = self.pixels(rect);
+        if self.hidden(r, 2.0) {
+            return;
+        }
+        self.scene.sheet = self.text.sheet.begun;
+        if let Some(place) = self.text.sheet.place(stamp) {
+            let look = [radius * self.place.scale, PICTURE, -1.0];
+            self.push(r, [0.0; 4], look, [1.0, 0.0, 0.0, OF_SHEET]).lit = place;
+        }
+    }
+
     pub fn shape(&mut self, rect: Rect, look: Look) {
         let s = self.place.scale;
         let (x, y) = (self.place.x, self.place.y);
@@ -433,8 +447,7 @@ impl<'a> Painter<'a> {
         color: Color,
         align: Align,
     ) {
-        // Large text is set a little tighter, small text a little looser.
-        let tracking = (0.004 - 0.00062 * (size - 14.0)).clamp(-0.04, 0.008);
+        let tracking = Text::tracking(size);
         let run = self.text.run(face, text);
         let count = run.glyphs.len().saturating_sub(1) as f32;
         let width = (run.width + count * tracking) * size;
