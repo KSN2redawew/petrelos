@@ -8,8 +8,9 @@ Named after the petrel, a seabird that glides just above the waves.
 
 | | State |
 |:--|:--|
-| Putting our own `/init` into a prebuilt 6.18 kernel | Works on a PC; not tested on the phone |
-| `petrel-init` (PID 1) | Written, unit-tested; not tested on the phone |
+| Putting our own `/init` into a prebuilt 6.18 kernel | Works in QEMU; not tested on the phone |
+| `petrel-init` (PID 1) | Starts, loads drivers, locks a disk and restarts in QEMU; not tested on the phone |
+| USB development channel, power key | Written; not tested on any device |
 | Display, touch, UI, apps | Not started |
 
 ## How it runs

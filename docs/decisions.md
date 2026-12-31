@@ -12,7 +12,7 @@ arm64 `Image` files are not compressed, so the built-in archive can be replaced 
 
 The limit is that the new archive cannot be larger than the old one (25.4 MiB compressed). Leaving out unneeded drivers makes room.
 
-Not tested on the phone yet.
+Works in QEMU. Not tested on the phone yet.
 
 ## 2026-12-31: Touch without Android's daemon
 

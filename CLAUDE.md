@@ -30,9 +30,8 @@ cargo build --release -p petrel-init --target aarch64-unknown-linux-musl --featu
 
 ## State
 
-Milestone 0 (groundwork). Nothing has run on the phone.
+Milestone 0 (groundwork) is done except for the phone: `tools/qemu-test.sh` passes in CI with the test-102 kernel. USB and the power key have not run anywhere yet.
 
 ## Next
 
-1. Boot the image in QEMU.
-2. Milestone 1: first `fastboot boot`, with the maintainer present.
+1. Milestone 1: first `fastboot boot`, with the maintainer present and after they agree. Record the slot state before and after.
