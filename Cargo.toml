@@ -15,6 +15,7 @@ members = [
     "crates/petrel-shell",
     "crates/petrel-torch",
     "crates/petrel-ui",
+    "crates/petrel-wifi",
     "crates/petrel-window",
 ]
 
