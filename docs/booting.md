@@ -12,7 +12,7 @@ cargo run --release -p petrel-image -- build \
     --kernel Image \
     --init target/aarch64-unknown-linux-musl/release/petrel-init \
     --modules boot/modules-bringup.txt --deny boot/modules-deny.txt \
-    --cmdline "petrel.failsafe=180" \
+    --cmdline "petrel.failsafe=60" \
     --out out/petrel-boot.img
 ```
 
@@ -33,10 +33,25 @@ The bring-up image draws nothing. Expect the bootloader's logo, or a black scree
 Any of these restarts into Android, since nothing was flashed:
 
 - Hold **Power** for about a second and a half, once PetrelOS runs.
-- Wait: with `petrel.failsafe=180`, PetrelOS restarts after three minutes unless somebody connects.
+- Wait: with `petrel.failsafe=60`, PetrelOS restarts after 60 to 110 seconds unless somebody connects.
 - If it hangs, hold **Power + Volume Up** until the screen goes dark and the logo returns.
 
 If Android does not come back, stop and report what is on the screen. Do not flash anything.
+
+## When it shows nothing
+
+The failsafe adds 10 seconds for each stage of start-up that was reached (`crates/petrel-init/src/progress.rs`), so the time until the restart tells where it stopped:
+
+| Seconds after the base time | PetrelOS was |
+|--:|:--|
+| 0 | loading kernel modules |
+| 10 | waiting for the USB driver |
+| 20 | waiting for the USB device controller |
+| 30 | setting up the USB gadget |
+| 40 | waiting for the PC to configure it |
+| 50 | ready, but nobody connected |
+
+Once Android is back, the kernel log is in `/sys/fs/pstore` if it survived the restart.
 
 ## The development channel
 
