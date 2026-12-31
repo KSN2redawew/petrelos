@@ -15,6 +15,7 @@ mod feel;
 mod frame;
 mod hand;
 mod phone;
+mod radio;
 mod times;
 
 use std::error::Error;
@@ -34,6 +35,7 @@ use feel::{Found, Hardware};
 use frame::Painter;
 use hand::Hand;
 use phone::{Backlight, Phone};
+use radio::Radio;
 use times::Times;
 
 const PICTURES: usize = 3;
@@ -111,6 +113,7 @@ struct Ui<'a> {
     touch: Option<Touch>,
     keys: Option<Keys>,
     phone: Phone,
+    radio: Radio,
     torch: bool,
     times: Times,
     began: Instant,
@@ -215,6 +218,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         hardware: Hardware::new(),
         torch: false,
         phone: Phone::new(format!("{width} x {height}")),
+        radio: Radio::new(),
         times: Times::new(hertz),
         began: Instant::now(),
         stale: false,
@@ -522,6 +526,11 @@ impl Ui<'_> {
             if let Some(charge) = self.phone.charge() {
                 stale |= self.own_shell().set_charge(charge);
             }
+            let own = match &mut self.measuring {
+                Some(measuring) => &mut measuring.shell,
+                None => &mut self.shell,
+            };
+            stale |= self.radio.exchange(own);
             if self.shell.rings() {
                 touched = now; // it stays on until somebody stops it
             }
@@ -666,7 +675,7 @@ impl Ui<'_> {
                 tv_sec: most.as_secs() as i64,
                 tv_nsec: most.subsec_nanos().into(),
             };
-            let mut sources = Vec::with_capacity(2);
+            let mut sources = Vec::with_capacity(6);
             // The screen only answers to a queued picture, and a finger can wait until it is shown.
             if queued {
                 sources.push(PollFd::new(&screen, PollFlags::IN));
@@ -674,6 +683,7 @@ impl Ui<'_> {
                 if let Some(touch) = &self.touch {
                     sources.push(PollFd::new(touch, PollFlags::IN));
                 }
+                sources.push(PollFd::new(&self.radio, PollFlags::IN));
                 let keys = self.keys.iter().flat_map(Keys::fds);
                 sources.extend(keys.map(|fd| PollFd::from_borrowed_fd(fd, PollFlags::IN)));
             }

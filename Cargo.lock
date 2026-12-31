@@ -1336,6 +1336,7 @@ dependencies = [
  "petrel-render",
  "petrel-shell",
  "petrel-torch",
+ "petrel-wifi",
  "rustix 1.1.7",
 ]
 
