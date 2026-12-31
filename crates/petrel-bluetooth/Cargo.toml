@@ -1,0 +1,20 @@
+[package]
+name = "petrel-bluetooth"
+description = "Bluetooth: starting the phone's chip, pairing, keyboards, mice and game controllers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+libc = "0.2.192"
+rustix = { version = "1.1", features = ["event", "rand", "termios", "time"] }
+zeroize = "1.9.2"
+
+[dev-dependencies]
+rustix = { version = "1.1", features = ["pty"] }
+
+[lints]
+workspace = true
