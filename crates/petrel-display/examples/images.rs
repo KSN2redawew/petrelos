@@ -171,7 +171,7 @@ fn main() -> Result<()> {
     // The same two pictures the old way, to know their checksums.
     let mut expected = Vec::new();
     for kind in 0..2 {
-        let mut screen = Screen::open(Which::Any, 60)?;
+        let mut screen = Screen::open(Which::Virtual, 60)?;
         screen.start(|frame| paint(frame.pixels, frame.stride, frame.width, kind))?;
         must_turn(&mut screen)?;
         expected.push(checksum()?);
@@ -179,7 +179,7 @@ fn main() -> Result<()> {
     assert_ne!(expected[0], expected[1], "the checksum sees no difference");
 
     let vgem = vgem()?;
-    let mut screen = Screen::open_for_images(Which::Any, 60)?;
+    let mut screen = Screen::open_for_images(Which::Virtual, 60)?;
     let pictures = [
         picture(&vgem, screen.size(), 0)?,
         picture(&vgem, screen.size(), 1)?,

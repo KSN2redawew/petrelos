@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The PetrelOS interface on the phone's screen, drawn by the GPU.
 //!
-//!   petrel-ui [seconds=60] [hertz=120] [driver=FILE] [sysmem] [wait] [any] [play]
+//!   petrel-ui [seconds=60] [hertz=120] [driver=FILE] [sysmem] [wait] [virtual] [play]
 //!
 //! `play` moves a finger by itself, to measure. `sysmem` turns off tiled drawing in Turnip. `wait` lets
-//! the CPU wait for the GPU instead of the display. `any` accepts screens that are not built in. It
+//! the CPU wait for the GPU instead of the display. `virtual` takes a virtual screen instead. It
 //! ends with the frame times it measured.
 
 mod frame;
@@ -57,7 +57,7 @@ impl Arguments {
                 _ => match word.as_str() {
                     "sysmem" => found.sysmem = true,
                     "wait" => found.wait = true,
-                    "any" => found.which = Which::Any,
+                    "virtual" => found.which = Which::Virtual,
                     "play" => found.play = true,
                     _ => return Err(format!("unknown argument: {word}").into()),
                 },

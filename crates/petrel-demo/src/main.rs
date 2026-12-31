@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Draws on the screen and follows fingers, to test a phone.
 //!
-//!   petrel-demo [seconds] [hertz] [full] [any]
+//!   petrel-demo [seconds] [hertz] [full] [virtual]
 //!
-//! `full` redraws every pixel of every frame, to see what the CPU can do. `any` accepts screens that
-//! are not built in. It ends with the frame times it measured.
+//! `full` redraws every pixel of every frame, to see what the CPU can do. `virtual` takes
+//! a virtual screen instead of the built-in one. It ends with the frame times it measured.
 
 mod paint;
 
@@ -23,7 +23,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     for argument in std::env::args().skip(1) {
         match argument.as_str() {
             "full" => full = true,
-            "any" => which = Which::Any,
+            "virtual" => which = Which::Virtual,
             number => {
                 let number = number.parse()?;
                 *[&mut seconds, &mut hertz][numbers.min(1)] = number;

@@ -91,8 +91,8 @@ pub struct Turn {
 pub enum Which {
     /// The phone's own panel.
     BuiltIn,
-    /// Whatever is connected, for tests on a virtual display.
-    Any,
+    /// A virtual screen (vkms), for tests. Never a real one, which may be in use.
+    Virtual,
 }
 
 impl Screen {
@@ -130,12 +130,15 @@ impl Screen {
         for &handle in resources.connectors() {
             let info = card.get_connector(handle, true)?;
             // This phone's driver also has "virtual" connectors, which claim to be connected.
-            let built_in = matches!(
-                info.interface(),
-                connector::Interface::DSI | connector::Interface::EmbeddedDisplayPort
-            );
+            let wanted = match which {
+                Which::BuiltIn => matches!(
+                    info.interface(),
+                    connector::Interface::DSI | connector::Interface::EmbeddedDisplayPort
+                ),
+                Which::Virtual => info.interface() == connector::Interface::Virtual,
+            };
             if info.state() == connector::State::Connected
-                && (built_in || which == Which::Any)
+                && wanted
                 && let Some(mode) = choose(info.modes(), hertz)
             {
                 found = Some((info, mode));

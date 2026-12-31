@@ -33,7 +33,7 @@ petrel-gpu-demo show        draw on the screen
     format=XR24     XR24, AR24, XB24 or AB24; compressed pictures need XB24 or AB24
     compressed      let the GPU choose any layout that the display takes, not plain rows
     wait            let the CPU wait for the GPU, not the display
-    any             use a screen that is not built in
+    virtual         use a virtual screen instead of the built-in one
     sysmem          tell Mesa's Turnip not to draw in tiles (TU_DEBUG=sysmem)
     driver=PATH     use this Vulkan driver file (or PETREL_VULKAN_DRIVER)
     device=NAME     use the GPU with this in its name
@@ -84,7 +84,7 @@ impl Arguments {
                 None => match argument.as_str() {
                     "compressed" => found.compressed = true,
                     "wait" => found.wait = true,
-                    "any" => found.which = Which::Any,
+                    "virtual" => found.which = Which::Virtual,
                     "sysmem" => found
                         .variables
                         .push(("TU_DEBUG".to_owned(), "sysmem".to_owned())),

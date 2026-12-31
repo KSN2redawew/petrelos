@@ -16,7 +16,7 @@ check() { # check <description> <pattern>
 }
 for mode in "" full; do
 	# shellcheck disable=SC2086
-	sudo "$bin/petrel-demo" 5 120 any $mode > "$log" 2>&1 || { echo "FAILED  exit status"; failed=1; }
+	sudo "$bin/petrel-demo" 5 120 virtual $mode > "$log" 2>&1 || { echo "FAILED  exit status"; failed=1; }
 	echo "--- petrel-demo $mode"
 	cat "$log"
 	check "frames reach the screen" '^[1-9][0-9]{2,} frames shown'
