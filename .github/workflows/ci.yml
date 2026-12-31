@@ -27,12 +27,36 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install
-      - run: cargo build --locked --release -p petrel-init --target aarch64-unknown-linux-musl --features dev
+      - run: cargo build --locked --release -p petrel-init -p petrel-demo --target aarch64-unknown-linux-musl --features petrel-init/dev
       - uses: actions/upload-artifact@v4
         with:
           name: petrel-init-dev-aarch64
           path: target/aarch64-unknown-linux-musl/release/petrel-init
           retention-days: 14
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: petrel-demo-aarch64
+          path: target/aarch64-unknown-linux-musl/release/petrel-demo
+          retention-days: 14
+
+  # The phone's kernel has no virtual screen, so this uses the runner's.
+  display:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo build --locked --release -p petrel-demo -p petrel-input --bins --examples
+      - name: Make a virtual screen
+        run: |
+          sudo modprobe vkms 2>/dev/null || {
+            sudo apt-get update -q
+            sudo apt-get install -qy --no-install-recommends "linux-modules-extra-$(uname -r)"
+            sudo modprobe vkms
+          }
+          sudo modprobe uinput
+      - run: tools/display-test.sh target/release
 
   qemu:
     needs: phone
