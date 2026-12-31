@@ -23,7 +23,7 @@ status=0
 timeout --foreground 150 qemu-system-aarch64 -machine virt,gic-version=3 -cpu max -smp 2 -m 2G \
 	-nographic -monitor none -no-reboot -kernel "$work/Image" \
 	-drive "file=$work/disk,format=raw,if=none,id=disk" -device virtio-blk-pci,drive=disk \
-	-append "earlycon=pl011,0x9000000 keep_bootcon loglevel=7 petrel.failsafe=5" \
+	-append "earlycon=pl011,0x9000000 keep_bootcon loglevel=7 petrel.failsafe=2" \
 	> "$work/log" 2>&1 < /dev/null || status=$?
 
 failed=0
@@ -33,6 +33,7 @@ check() { # check <description> <pattern>
 check "PID 1 starts" 'petrel-init: PetrelOS .* starting'
 check "all modules load" 'petrel-init: modules: [1-9][0-9]* loaded, 0 failed'
 check "the disk is locked" 'petrel-init: storage: vda is read-only'
+check "USB waits for its driver" 'petrel-init: stage 1: WaitingForUsbDriver'
 check "the failsafe restarts" 'petrel-init: failsafe: nobody connected'
 if grep -qE 'NOT LOCKED|petrel-init: panic|Kernel panic|Attempted to kill init' "$work/log"; then
 	echo "FAILED  no panic, no unlocked storage"

@@ -14,6 +14,13 @@ pub fn open() {
     }
 }
 
+/// Lets informational messages through to the consoles, pstore's among them.
+pub fn keep_everything() {
+    if let Err(error) = std::fs::write("/proc/sys/kernel/printk", "7 4 1 7") {
+        log!("console log level: {error}");
+    }
+}
+
 pub fn write(message: &str) {
     // Priority 4 (warning): kept by every console log level the bootloader sets.
     let line = format!("<4>petrel-init: {}\n", message.replace('\n', " | "));

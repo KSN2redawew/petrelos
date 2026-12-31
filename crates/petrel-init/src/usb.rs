@@ -13,6 +13,7 @@ use std::time::Duration;
 use rustix::net::{AddressFamily, SocketType, socket};
 
 use crate::log::log;
+use crate::progress::{self, Stage};
 
 const GADGET: &str = "/sys/kernel/config/usb_gadget/petrel";
 /// Made-up, locally administered addresses. The phone's gives it the fixed IPv6 link-local address
@@ -20,9 +21,16 @@ const GADGET: &str = "/sys/kernel/config/usb_gadget/petrel";
 const PHONE_MAC: &str = "02:50:45:54:52:01";
 const PC_MAC: &str = "02:50:45:54:52:02";
 
-pub fn start() -> io::Result<()> {
-    force_device_mode();
+const DRIVER: &str = "/sys/bus/platform/drivers/msm-dwc3";
+
+/// The running gadget, on this USB device controller.
+pub struct Gadget {
+    controller: String,
+}
+
+pub fn start() -> io::Result<Gadget> {
     let controller = wait_for_controller()?;
+    progress::reached(Stage::SettingUpUsb);
     for (path, value) in [
         // pid.codes' test IDs: for private use, not for products
         ("idVendor", "0x1209"),
@@ -56,34 +64,71 @@ pub fn start() -> io::Result<()> {
         "usb: gadget on {controller}, network interface {}",
         interface.trim()
     );
-    Ok(())
+    Ok(Gadget { controller })
 }
 
-/// The driver normally learns the cable's role from the charger firmware, which is on the phone's
-/// storage. Tell it directly instead.
-fn force_device_mode() {
-    let Ok(devices) = fs::read_dir("/sys/bus/platform/drivers/msm-dwc3") else {
-        return; // not this phone (QEMU)
-    };
-    for device in devices.flatten() {
-        let mode = device.path().join("mode");
-        if mode.exists() {
-            match fs::write(&mode, "peripheral") {
-                Ok(()) => log!("usb: {} set to device mode", mode.display()),
-                Err(error) => log!("usb: {}: {error}", mode.display()),
+impl Gadget {
+    /// Returns once the PC has set up the gadget. Until then, starts the connection over from time
+    /// to time.
+    pub fn wait_for_pc(&self) {
+        progress::reached(Stage::WaitingForPc);
+        let mut last = String::new();
+        for tick in 1_u32.. {
+            let path = format!("/sys/class/udc/{}/state", self.controller);
+            let state = fs::read_to_string(path).unwrap_or_default();
+            if state != last {
+                log!("usb: {}", state.trim());
             }
+            if state.trim() == "configured" {
+                return;
+            }
+            last = state;
+            if tick % 100 == 0 {
+                set_role(Path::new(DRIVER), "none");
+                thread::sleep(Duration::from_millis(500));
+                set_role(Path::new(DRIVER), "peripheral");
+            }
+            thread::sleep(Duration::from_millis(100));
         }
     }
 }
 
+/// Writes the role of every controller `driver` runs, and returns how many there are.
+///
+/// The driver normally learns the role from the charger firmware, which is on the phone's storage.
+fn set_role(driver: &Path, role: &str) -> usize {
+    let Ok(devices) = fs::read_dir(driver) else {
+        return 0;
+    };
+    let mut count = 0;
+    for device in devices.flatten() {
+        let mode = device.path().join("mode");
+        if mode.exists() {
+            count += 1;
+            match fs::write(&mode, role) {
+                Ok(()) => log!("usb: {} set to {role}", mode.display()),
+                Err(error) => log!("usb: {}: {error}", mode.display()),
+            }
+        }
+    }
+    count
+}
+
+/// Two things to wait for. The driver starts some time after its module is loaded, when the last of
+/// its suppliers is there. And it creates the device controller only once it has a role.
 fn wait_for_controller() -> io::Result<String> {
-    for _ in 0..100 {
+    progress::reached(Stage::WaitingForUsbDriver);
+    let mut has_role = false;
+    loop {
+        if !has_role && set_role(Path::new(DRIVER), "peripheral") > 0 {
+            has_role = true;
+            progress::reached(Stage::WaitingForUsbController);
+        }
         if let Some(entry) = fs::read_dir("/sys/class/udc")?.flatten().next() {
             return Ok(entry.file_name().to_string_lossy().into_owned());
         }
         thread::sleep(Duration::from_millis(100));
     }
-    Err(io::Error::other("no USB device controller after 10 s"))
 }
 
 fn bring_up(interface: &str) -> io::Result<()> {
@@ -109,4 +154,24 @@ fn bring_up(interface: &str) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_driver_without_devices_has_no_role_to_set() {
+        let driver = std::env::temp_dir().join(format!("petrel-usb-{}", std::process::id()));
+        assert_eq!(set_role(&driver, "peripheral"), 0, "driver not loaded");
+        fs::create_dir_all(&driver).unwrap();
+        fs::write(driver.join("bind"), "").unwrap();
+        assert_eq!(set_role(&driver, "peripheral"), 0, "no device yet");
+        fs::create_dir(driver.join("a600000.ssusb")).unwrap();
+        fs::write(driver.join("a600000.ssusb/mode"), "none").unwrap();
+        assert_eq!(set_role(&driver, "peripheral"), 1);
+        let mode = fs::read_to_string(driver.join("a600000.ssusb/mode")).unwrap();
+        fs::remove_dir_all(&driver).unwrap();
+        assert_eq!(mode, "peripheral");
+    }
 }

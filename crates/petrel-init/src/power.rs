@@ -2,6 +2,7 @@
 //! The power key, restarting, and collecting dead children.
 
 use std::fs::{self, File};
+use std::hint::black_box;
 use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
 use std::thread;
@@ -9,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use rustix::process::{WaitOptions, wait};
 use rustix::system::{RebootCommand, reboot};
+use rustix::thread::{CpuSet, sched_setaffinity};
 
 use crate::log::log;
 
@@ -101,8 +103,44 @@ pub fn power_off() -> ! {
     finish(RebootCommand::PowerOff)
 }
 
+/// Pushes the kernel log out of the CPU caches, by making them hold something else.
+///
+/// The phone's RAM keeps its contents over a restart, and the next kernel shows the log that pstore
+/// left there. But the device tree has pstore map it cached, and a restart drops what the caches
+/// have not written back. Each cluster has its own cache, so this runs once on a CPU of each.
+fn flush_caches() {
+    const SIZE: usize = 64 << 20; // the SM8750's caches: 12 MiB per cluster, 8 MiB shared
+    const LINE: usize = 64;
+    let sweep = |cpu: usize| {
+        let mut cpus = CpuSet::new();
+        cpus.set(cpu);
+        if sched_setaffinity(None, &cpus).is_err() {
+            return; // this machine has fewer CPUs
+        }
+        let mut memory = vec![0_u8; SIZE];
+        for round in 1..=2 {
+            for byte in memory.iter_mut().step_by(LINE) {
+                *byte = round;
+            }
+            black_box(&mut memory);
+        }
+    };
+    for cpu in [0, 6] {
+        // On its own thread, so that a failure cannot stop the restart.
+        let sweeper = thread::Builder::new().spawn(move || sweep(cpu));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while let Ok(sweeper) = &sweeper
+            && !sweeper.is_finished()
+            && Instant::now() < deadline
+        {
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
 /// No sync: nothing is mounted from storage, and there must be nothing to write.
 fn finish(command: RebootCommand) -> ! {
+    flush_caches();
     loop {
         if let Err(error) = reboot(command) {
             log!("reboot: {error}");

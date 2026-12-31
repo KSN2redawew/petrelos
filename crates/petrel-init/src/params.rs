@@ -5,7 +5,8 @@ use std::time::Duration;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Params {
-    /// `petrel.failsafe=SECONDS`: restart if nobody has connected by then.
+    /// `petrel.failsafe=SECONDS`: restart if nobody has connected by then, plus the time
+    /// progress.rs adds.
     pub failsafe: Option<Duration>,
 }
 

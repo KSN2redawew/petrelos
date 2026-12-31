@@ -12,6 +12,7 @@ mod modules;
 mod mounts;
 mod params;
 mod power;
+mod progress;
 mod usb;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,6 +21,7 @@ use std::time::{Duration, Instant};
 
 use crate::log::log;
 use crate::params::Params;
+use crate::progress::Stage;
 
 /// Set once somebody uses the development channel: the failsafe then no longer applies.
 static ATTENDED: AtomicBool = AtomicBool::new(false);
@@ -33,6 +35,7 @@ fn main() {
 
     let mounted = mounts::mount_early();
     log::open();
+    log::keep_everything();
     log!("PetrelOS {} starting", env!("CARGO_PKG_VERSION"));
     if let Err(error) = mounted {
         log!("mounts: {error}");
@@ -55,10 +58,13 @@ fn bring_up() {
     devices::update();
     #[cfg(feature = "dev")]
     match usb::start() {
-        Ok(()) => dev::serve(),
-        Err(error) => log!("usb: {error}"),
+        Ok(gadget) => {
+            thread::spawn(dev::serve);
+            gadget.wait_for_pc();
+        }
+        Err(error) => return log!("usb: {error}"),
     }
-    log!("bring-up finished");
+    progress::reached(Stage::Ready);
 }
 
 /// PID 1's own loop. It must never block on anything but its short sleep.
@@ -79,12 +85,12 @@ fn watch(params: &Params) -> ! {
             power::restart();
         }
         if let Some(limit) = params.failsafe
-            && start.elapsed() > limit
+            && start.elapsed() > progress::failsafe_delay(limit)
             && !ATTENDED.load(Ordering::Relaxed)
         {
             log!(
                 "failsafe: nobody connected in {} s, restarting",
-                limit.as_secs()
+                start.elapsed().as_secs()
             );
             power::restart();
         }
