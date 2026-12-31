@@ -15,6 +15,7 @@ The same as test 3, with `debugcc-sun` in the display group and the stand-in for
 - **Switching off and on works.** No failed transfers and no power domain errors. This confirms the cause found in test 3.
 - **Touch works without Android's daemon**, through evdev, with up to ten fingers.
 - The screen needs about 0.2 seconds to come back after it was off.
+- Seen by the maintainer: colours in the right order, smooth motion in every run, and a dot under every finger, also in the corners.
 - "Every pixel" copies a finished picture. It shows that the CPU can fill the screen in time, not that it can render a whole interface.
 - Frame times are measured when the driver's message arrives, because the driver gives every frame the same time.
 - Boot partitions and slot were unchanged.
