@@ -38,6 +38,8 @@ pub(crate) struct Keyboard {
     shift: Shift,
     shifted: f64,
     page: usize,
+    /// It writes what the keys say, for passwords.
+    exact: bool,
     /// How far along the space bar the cursor moved already, in steps.
     steps: i32,
     /// What each key writes that was tapped in this frame.
@@ -50,6 +52,7 @@ impl Keyboard {
             shift: Shift::Once,
             shifted: -1.0,
             page: 0,
+            exact: false,
             steps: 0,
             means: Vec::new(),
         }
@@ -73,7 +76,7 @@ impl Keyboard {
             if self.shift == Shift::Once {
                 self.shift = Shift::Off;
             }
-            if matches!(c, '.' | '!' | '?') {
+            if matches!(c, '.' | '!' | '?') && !self.exact {
                 self.shift = Shift::Once;
             }
             if c == ' ' && self.page != 0 {
@@ -86,6 +89,10 @@ impl Keyboard {
         let up = ui.memory.board.value() as f32;
         if up < 0.002 {
             return;
+        }
+        if ui.memory.focus.is_some() && self.exact != ui.memory.exact {
+            self.exact = ui.memory.exact;
+            self.shift = if self.exact { Shift::Off } else { Shift::Once };
         }
         ui.group((0.0, (1.0 - up) * TALL), 1.0, (0.0, 0.0), 1.0, |ui| {
             self.draw(ui)
@@ -165,7 +172,7 @@ impl Keyboard {
                 continue;
             };
             self.send(ui, key);
-            if key == Key::Enter {
+            if key == Key::Enter && !self.exact {
                 self.start_sentence();
             }
         }

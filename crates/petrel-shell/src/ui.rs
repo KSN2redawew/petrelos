@@ -239,6 +239,8 @@ pub(crate) struct Memory {
     pub feels: Vec<Feel>,
     pub focus: Option<Id>,
     pub typed: Vec<Key>,
+    /// Every letter counts as it is, so the keyboard makes none large by itself.
+    pub exact: bool,
     focus_frame: u64,
     /// How far the keyboard is up, from 0 to 1.
     pub board: Spring,
@@ -265,6 +267,7 @@ impl Memory {
             feels: Vec::new(),
             focus: None,
             typed: Vec::new(),
+            exact: false,
             focus_frame: 0,
             board: Spring::new(0.0, 0.32, 1.0),
             frame: 1,
@@ -292,6 +295,7 @@ impl Memory {
         self.dt = dt;
         self.moving = false;
         self.seconds = false;
+        self.exact = false;
         let (frame, now) = (self.frame, self.now);
         for finger in &mut self.fingers {
             let Some(target) = finger.target else {
@@ -1070,7 +1074,7 @@ impl<'a, 'p> Ui<'a, 'p> {
         self.y += by;
     }
 
-    fn row_light(&mut self, id: Id, r: Rect) {
+    pub fn row_light(&mut self, id: Id, r: Rect) {
         let down = self.pressed(id);
         if down > 0.004 {
             let color = faded(self.theme.ink, 0.07 * down);

@@ -4,13 +4,18 @@
 use petrel_render::{Align, Look, Rect, rgb};
 
 use crate::apps::App;
+use crate::apps::wifi::{COLOR, FIELD, WifiPages};
 use crate::system::{ACCENTS, LANDS, LIGHTS, PACES, RATES, Request, TIMES};
 use crate::ui::{Feel, ROW, Stack, Style, Ui, id, nth};
-use crate::{BOLD, HEAVY, MARGIN, MEDIUM, WIDTH, controls, faded, icons, lerp, time};
+use crate::{
+    BOLD, HEAVY, MARGIN, MEDIUM, REGULAR, WIDTH, controls, faded, icons, lerp, time, wifi,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Main,
+    Wifi,
+    WifiPassword,
     Display,
     Wallpaper,
     Look,
@@ -35,6 +40,7 @@ pub(crate) struct Settings {
     /// Where the page that is drawn now wants to go.
     step: Option<Step>,
     tried: bool,
+    wifi: WifiPages,
 }
 
 enum Step {
@@ -52,12 +58,15 @@ impl Settings {
             asking: None,
             step: None,
             tried: false,
+            wifi: WifiPages::default(),
         }
     }
 
     fn page(&mut self, ui: &mut Ui, page: Page) {
         let (title, draw): (_, fn(&mut Self, &mut Ui)) = match page {
             Page::Main => ("Settings", Self::main),
+            Page::Wifi => ("Wi-Fi", Self::wifi),
+            Page::WifiPassword => ("Password", Self::wifi_password),
             Page::Display => ("Display", Self::display),
             Page::Wallpaper => ("Wallpaper", Self::wallpaper),
             Page::Look => ("Look", Self::look),
@@ -103,7 +112,13 @@ impl Settings {
                 .then_some(page)
         };
         let mut to = None;
-        ui.card(4);
+        let radio = ui.system.wifi.present;
+        ui.card(if radio { 5 } else { 4 });
+        if radio {
+            let state = wifi::state(&ui.system.wifi);
+            let state = wifi::fit(ui.p, &state, 15.5, REGULAR, 196.0);
+            to = to.or(link(ui, Page::Wifi, icons::WIFI, COLOR, "Wi-Fi", &state));
+        }
         to = to.or(link(
             ui,
             Page::Display,
@@ -196,6 +211,19 @@ impl Settings {
         self.differs = false;
         self.asking = None;
         self.step = Some(Step::To(page));
+    }
+
+    fn wifi(&mut self, ui: &mut Ui) {
+        if self.wifi.list(ui) {
+            self.go(Page::WifiPassword);
+            ui.focus(FIELD);
+        }
+    }
+
+    fn wifi_password(&mut self, ui: &mut Ui) {
+        if self.wifi.password(ui) {
+            self.step = Some(Step::Back);
+        }
     }
 
     fn display(&mut self, ui: &mut Ui) {
@@ -570,21 +598,58 @@ impl Settings {
 impl App for Settings {
     fn closed(&mut self) {
         self.pages.jump(&[Page::Main]);
+        self.wifi.forget();
+    }
+
+    fn visit(&mut self, page: &str) {
+        self.closed();
+        if page == "wifi" {
+            self.pages.jump(&[Page::Main, Page::Wifi]);
+        }
     }
 
     fn show(&mut self, ui: &mut Ui) {
         let mut pages = std::mem::replace(&mut self.pages, Stack::new(Page::Main));
+        let before = pages.front();
+        let radio = &ui.system.wifi;
+        if matches!(before, Page::Wifi | Page::WifiPassword) && !radio.present {
+            pages.jump(&[Page::Main]);
+        } else if before == Page::WifiPassword && !radio.on {
+            pages.pop();
+        }
+        if self.wifi.came_back(&ui.system.wifi.link) && pages.front() == Page::Wifi {
+            pages.push(Page::WifiPassword);
+            ui.feel(Feel::Heavy);
+            if ui.front {
+                ui.focus(FIELD);
+            }
+        }
         pages.show(ui, |ui, page| self.page(ui, page));
         match self.step.take() {
             Some(Step::To(page)) => pages.push(page),
             Some(Step::Back) => pages.pop(),
             None => {}
         }
+        if before == Page::WifiPassword && pages.front() != before {
+            self.wifi.forget();
+            ui.unfocus();
+        }
         self.pages = pages;
     }
 
+    #[cfg(test)]
+    fn text(&self) -> String {
+        self.wifi.text()
+    }
+
     fn pose(&mut self, name: &str) {
+        self.wifi.pose(name);
         let page = match name {
+            "wifi" => Page::Wifi,
+            "wifi-password" => {
+                let pages = [Page::Main, Page::Wifi, Page::WifiPassword];
+                return self.pages.jump(&pages);
+            }
             "display" => Page::Display,
             "look" => Page::Look,
             "wallpaper" => Page::Wallpaper,

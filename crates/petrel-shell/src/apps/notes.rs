@@ -16,9 +16,9 @@ const TOP: f32 = 148.0;
 
 /// Text with a place to write at, in bytes.
 #[derive(Clone, Default)]
-struct Writing {
-    text: String,
-    cursor: usize,
+pub(super) struct Writing {
+    pub text: String,
+    pub cursor: usize,
 }
 
 impl Writing {
@@ -27,7 +27,7 @@ impl Writing {
         Some(self.cursor - last.len_utf8())
     }
 
-    fn press(&mut self, key: Key) {
+    pub fn press(&mut self, key: Key) {
         match key {
             Key::Char(c) => {
                 self.text.insert(self.cursor, c);
