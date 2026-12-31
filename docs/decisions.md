@@ -2,6 +2,19 @@
 
 Newest first. Each entry says what was decided, why, and what it rests on.
 
+## 2027-01-01: Firmware goes into the boot image's own ramdisk
+
+Not tried on the phone yet.
+
+PetrelOS replaces the initramfs inside a finished kernel, so it has only the room that was there: 26.7 MB. Battery firmware and Wi-Fi drivers together need 32 MB. The image's own ramdisk has no such limit, and `fastboot boot` takes images larger than the partition.
+
+- The kernel unpacks what the bootloader passes first and its built-in initramfs last, so ours wins where both have a file.
+- The phone's own ramdisks are LZ4 in the legacy format. That has no end mark, so ours has to use it as well.
+- In an emulator, with the phone's own ramdisks in front, all 65 files came out identical.
+- Whether the bootloader passes a ramdisk given to `fastboot boot` is what the next phone test shows. Programs and drivers stay in the kernel: without the ramdisk, only the battery and Wi-Fi would be missing.
+
+Taking the debugging data out of the drivers instead would have broken their signatures.
+
 ## 2027-01-01: Wi-Fi without wpa_supplicant
 
 Tested in a virtual machine with simulated radios (`tools/wifi-test.sh`), not on the phone.
