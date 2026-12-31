@@ -1,0 +1,16 @@
+[package]
+name = "petrel-shell"
+description = "PetrelOS lock screen, home screen and controls"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+petrel-motion = { path = "../petrel-motion" }
+petrel-render = { path = "../petrel-render" }
+
+[lints]
+workspace = true

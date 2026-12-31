@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Runs the PetrelOS shell in a window on a PC, or saves pictures of it.
+//!
+//!   petrel-window                       a window; the mouse is a finger
+//!   petrel-window shot <dir> [state]..  pictures at the phone's resolution
+
+mod shot;
+mod vulkan;
+
+use std::error::Error;
+use std::sync::Arc;
+use std::time::Instant;
+
+use petrel_shell::{HEIGHT, Phase, Shell, WIDTH};
+use winit::application::ApplicationHandler;
+use winit::dpi::LogicalSize;
+use winit::event::{ElementState, MouseButton, TouchPhase, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::window::{Window, WindowId};
+
+use vulkan::Surface;
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if arguments.first().is_some_and(|a| a == "shot") {
+        let folder = arguments.get(1).ok_or("shot needs a folder")?;
+        return shot::save(folder.as_ref(), &arguments[2..]);
+    }
+    let events = EventLoop::new()?;
+    events.set_control_flow(ControlFlow::Wait);
+    let mut app = App {
+        shell: Shell::new(),
+        view: None,
+        began: Instant::now(),
+        last: None,
+        cursor: (0.0, 0.0),
+        down: false,
+        error: None,
+    };
+    events.run_app(&mut app)?;
+    app.error.map_or(Ok(()), Err)
+}
+
+struct App {
+    shell: Shell,
+    view: Option<(Surface, Arc<Window>)>,
+    began: Instant,
+    /// When the last frame was drawn, while things are moving.
+    last: Option<Instant>,
+    cursor: (f32, f32),
+    down: bool,
+    error: Option<Box<dyn Error>>,
+}
+
+impl App {
+    fn touch(&mut self, phase: Phase, x: f64, y: f64) {
+        let Some((_, window)) = &self.view else {
+            return;
+        };
+        let size = window.inner_size();
+        let x = x as f32 / size.width as f32 * WIDTH;
+        let y = y as f32 / size.height as f32 * HEIGHT;
+        self.cursor = (x, y);
+        self.shell
+            .touch(phase, x, y, self.began.elapsed().as_secs_f64());
+        window.request_redraw();
+    }
+
+    fn draw(&mut self) -> Result<(), Box<dyn Error>> {
+        let Some((surface, window)) = &mut self.view else {
+            return Ok(());
+        };
+        let now = Instant::now();
+        let dt = self.last.map_or(1.0 / 120.0, |t| (now - t).as_secs_f64());
+        let moving = self.shell.advance(dt.min(0.05));
+        let size = window.inner_size();
+        surface.draw((size.width, size.height), &self.shell)?;
+        self.last = moving.then_some(now);
+        if moving {
+            window.request_redraw();
+        }
+        Ok(())
+    }
+}
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, events: &ActiveEventLoop) {
+        if self.view.is_some() {
+            return;
+        }
+        // The phone's shape, at a size that fits most screens.
+        let height = 860.0;
+        let size = LogicalSize::new(height * WIDTH as f64 / HEIGHT as f64, height);
+        let attributes = Window::default_attributes()
+            .with_title("PetrelOS")
+            .with_inner_size(size)
+            .with_min_inner_size(size)
+            .with_resizable(false);
+        let made = events
+            .create_window(attributes)
+            .map_err(Box::<dyn Error>::from)
+            .and_then(|window| {
+                let window = Arc::new(window);
+                Ok((Surface::new(window.clone())?, window))
+            });
+        match made {
+            Ok(view) => {
+                view.1.request_redraw();
+                self.view = Some(view);
+            }
+            Err(error) => {
+                self.error = Some(error);
+                events.exit();
+            }
+        }
+    }
+
+    fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => events.exit(),
+            WindowEvent::RedrawRequested => {
+                if let Err(error) = self.draw() {
+                    self.error = Some(error);
+                    events.exit();
+                }
+            }
+            WindowEvent::Resized(_) => {
+                if let Some((_, window)) = &self.view {
+                    window.request_redraw();
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                if self.down {
+                    self.touch(Phase::Move, position.x, position.y);
+                } else if let Some((_, window)) = &self.view {
+                    let size = window.inner_size();
+                    self.cursor = (
+                        position.x as f32 / size.width as f32 * WIDTH,
+                        position.y as f32 / size.height as f32 * HEIGHT,
+                    );
+                }
+            }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left,
+                ..
+            } => {
+                self.down = state == ElementState::Pressed;
+                let phase = if self.down { Phase::Down } else { Phase::Up };
+                let (x, y) = self.cursor;
+                self.shell
+                    .touch(phase, x, y, self.began.elapsed().as_secs_f64());
+                if let Some((_, window)) = &self.view {
+                    window.request_redraw();
+                }
+            }
+            WindowEvent::Touch(touch) => {
+                let phase = match touch.phase {
+                    TouchPhase::Started => Phase::Down,
+                    TouchPhase::Moved => Phase::Move,
+                    TouchPhase::Ended => Phase::Up,
+                    TouchPhase::Cancelled => Phase::Cancel,
+                };
+                self.touch(phase, touch.location.x, touch.location.y);
+            }
+            _ => {}
+        }
+    }
+}

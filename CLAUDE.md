@@ -26,6 +26,10 @@ cargo build --release -p petrel-init --target aarch64-unknown-linux-musl --featu
 
 - `crates/petrel-init`: PID 1. The `dev` feature adds the USB development channel.
 - `crates/petrel-image`: puts PetrelOS into a prebuilt kernel `Image` and packs a boot image.
+- `crates/petrel-motion`: springs, finger speed and soft edges. No clock, no drawing.
+- `crates/petrel-render`: draws with Vulkan. After changing a shader, run `tools/shaders.sh` and commit the `.spv` files.
+- `crates/petrel-shell`: lock screen, home, app opening and controls.
+- `crates/petrel-window`: the shell in a PC window. `cargo run --release -p petrel-window`, or `-- shot <dir>` for pictures at the phone's resolution.
 - `boot/`: which kernel modules an image has, and which it must never have.
 
 ## State

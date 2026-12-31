@@ -2,6 +2,16 @@
 
 Newest first. Each entry says what was decided, why, and what it rests on.
 
+## 2026-12-31: Our own renderer, shared by the phone and a PC window
+
+`petrel-render` draws everything with Vulkan: rounded shapes, text, icons, and glass that blurs what is behind it. Shapes are computed for each pixel, so they stay sharp at any size and can flow into each other. It is given a device and a target image, and knows nothing about windows or screens. `petrel-shell` holds the interface and `petrel-window` shows it on a PC.
+
+Libraries do the parts that are not ours to reinvent: HarfRust shapes text, Skrifa reads the font, Kurbo handles paths, and winit opens the PC window. The font is Archivo, under the SIL Open Font License.
+
+Movement comes from springs with an exact solution (`petrel-motion`), so it is the same at any frame rate and can be interrupted at any time. When nothing moves, nothing is drawn.
+
+The look is still a proposal.
+
 ## 2026-12-31: The interface is drawn by the GPU, through Mesa's Turnip
 
 The maintainer wants the GPU from the start, for blur, shadows and large animations. This moves the GPU milestone before the compositor.

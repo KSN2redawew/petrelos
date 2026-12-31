@@ -7,6 +7,9 @@ members = [
     "crates/petrel-init",
     "crates/petrel-input",
     "crates/petrel-motion",
+    "crates/petrel-render",
+    "crates/petrel-shell",
+    "crates/petrel-window",
 ]
 
 [workspace.package]

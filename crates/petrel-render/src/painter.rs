@@ -1,0 +1,267 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Adds things to a scene, in points. Everything can be moved, scaled and faded as a group.
+
+use crate::scene::{
+    Color, FUSED, GLYPH, Item, Light, Look, MEMBER, PICTURE, Rect, SHADOW, SHAPE, Scene,
+};
+use crate::text::{Face, Icon, Slot, Text};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Clone, Copy)]
+struct Place {
+    scale: f32,
+    x: f32,
+    y: f32,
+    opacity: f32,
+    clip: [f32; 4],
+}
+
+/// One of several shapes that flow together.
+#[derive(Clone, Copy, Debug)]
+pub struct Drop {
+    pub rect: Rect,
+    pub radius: f32,
+}
+
+pub struct Painter<'a> {
+    text: &'a mut Text,
+    items: &'a mut Vec<Item>,
+    /// Pixels per point.
+    density: f32,
+    size: (f32, f32),
+    place: Place,
+}
+
+impl<'a> Painter<'a> {
+    /// Draws the lower layer.
+    pub fn world(scene: &'a mut Scene, text: &'a mut Text, size: (u32, u32), density: f32) -> Self {
+        Self::new(&mut scene.world, text, size, density)
+    }
+
+    /// Draws the layer above, which can blur the lower one.
+    pub fn over(scene: &'a mut Scene, text: &'a mut Text, size: (u32, u32), density: f32) -> Self {
+        Self::new(&mut scene.over, text, size, density)
+    }
+
+    fn new(items: &'a mut Vec<Item>, text: &'a mut Text, (w, h): (u32, u32), density: f32) -> Self {
+        let size = (w as f32, h as f32);
+        Self {
+            text,
+            items,
+            density,
+            size,
+            place: Place {
+                scale: density,
+                x: 0.0,
+                y: 0.0,
+                opacity: 1.0,
+                clip: [0.0, 0.0, size.0, size.1],
+            },
+        }
+    }
+
+    /// Draws a group moved by (`dx`, `dy`), scaled around a point, and faded.
+    pub fn group(
+        &mut self,
+        (dx, dy): (f32, f32),
+        scale: f32,
+        (cx, cy): (f32, f32),
+        opacity: f32,
+        draw: impl FnOnce(&mut Self),
+    ) {
+        if opacity <= 0.002 {
+            return;
+        }
+        let before = self.place;
+        self.place.x += (cx + dx - cx * scale) * before.scale;
+        self.place.y += (cy + dy - cy * scale) * before.scale;
+        self.place.scale *= scale;
+        self.place.opacity *= opacity;
+        draw(self);
+        self.place = before;
+    }
+
+    /// Draws only within a rectangle.
+    pub fn clipped(&mut self, rect: Rect, draw: impl FnOnce(&mut Self)) {
+        let before = self.place;
+        let r = self.pixels(rect);
+        let c = before.clip;
+        self.place.clip = [
+            c[0].max(r[0]),
+            c[1].max(r[1]),
+            c[2].min(r[0] + r[2]),
+            c[3].min(r[1] + r[3]),
+        ];
+        draw(self);
+        self.place = before;
+    }
+
+    fn pixels(&self, r: Rect) -> [f32; 4] {
+        let p = &self.place;
+        [
+            p.x + r.x * p.scale,
+            p.y + r.y * p.scale,
+            r.w * p.scale,
+            r.h * p.scale,
+        ]
+    }
+
+    fn push(&mut self, rect: [f32; 4], fill: Color, look: [f32; 3], more: [f32; 4]) -> &mut Item {
+        self.items.push(Item {
+            rect,
+            clip: self.place.clip,
+            fill,
+            lit: [0.0; 4],
+            look: [look[0], look[1], look[2], self.place.opacity],
+            more,
+        });
+        self.items.last_mut().expect("just added")
+    }
+
+    /// Fills the screen with what is behind this layer: the wallpaper, or the layer below.
+    pub fn behind(&mut self, zoom: f32, blur: f32, tint: Color) {
+        let all = [0.0, 0.0, self.size.0, self.size.1];
+        self.push(all, tint, [0.0, PICTURE, -1.0], [zoom, blur, 0.0, 0.0]);
+    }
+
+    pub fn shape(&mut self, rect: Rect, look: Look) {
+        let s = self.place.scale;
+        let (x, y) = (self.place.x, self.place.y);
+        let (more, lit) = match look.light {
+            Light::None => ([0.0; 4], [0.0; 4]),
+            Light::Around {
+                x: cx,
+                y: cy,
+                reach,
+                color,
+            } => ([x + cx * s, y + cy * s, reach * s, 1.0], color),
+            Light::UpTo { x: edge, color } => ([x + edge * s, 0.0, 0.0, 2.0], color),
+        };
+        let r = self.pixels(rect);
+        let blur = look.glass.unwrap_or(-1.0);
+        self.push(r, look.fill, [look.radius * s, SHAPE, blur], more)
+            .lit = lit;
+    }
+
+    pub fn shadow(&mut self, rect: Rect, radius: f32, soft: f32, color: Color) {
+        let s = self.place.scale;
+        let r = self.pixels(rect);
+        self.push(
+            r,
+            color,
+            [radius * s, SHADOW, -1.0],
+            [soft * s, 0.0, 0.0, 0.0],
+        );
+    }
+
+    /// Draws shapes as one, flowing together where they are within about `reach` of each other.
+    pub fn fused(&mut self, drops: &[Drop], reach: f32, tint: Color, glass: Option<f32>) {
+        let s = self.place.scale;
+        let first = self.items.len();
+        let mut bounds = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        for drop in drops {
+            let r = self.pixels(drop.rect);
+            if r[2] <= 1.0 || r[3] <= 1.0 {
+                continue;
+            }
+            bounds = [
+                bounds[0].min(r[0]),
+                bounds[1].min(r[1]),
+                bounds[2].max(r[0] + r[2]),
+                bounds[3].max(r[1] + r[3]),
+            ];
+            self.push(r, [0.0; 4], [drop.radius * s, MEMBER, -1.0], [0.0; 4]);
+        }
+        let count = self.items.len() - first;
+        if count == 0 {
+            return;
+        }
+        let swell = reach * s / 6.0;
+        let rect = [
+            bounds[0] - swell,
+            bounds[1] - swell,
+            bounds[2] - bounds[0] + swell * 2.0,
+            bounds[3] - bounds[1] + swell * 2.0,
+        ];
+        self.push(
+            rect,
+            tint,
+            [0.0, FUSED, glass.unwrap_or(-1.0)],
+            [first as f32, count as f32, reach * s, 0.0],
+        );
+    }
+
+    pub fn width(&mut self, text: &str, size: f32, face: Face) -> f32 {
+        self.text.width(face, size, text)
+    }
+
+    /// Draws a line with its baseline at `y`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text(
+        &mut self,
+        x: f32,
+        y: f32,
+        text: &str,
+        size: f32,
+        face: Face,
+        color: Color,
+        align: Align,
+    ) {
+        // Large text is set a little tighter, small text a little looser.
+        let tracking = (0.004 - 0.00062 * (size - 14.0)).clamp(-0.04, 0.008);
+        let run = self.text.run(face, text);
+        let count = run.glyphs.len().saturating_sub(1) as f32;
+        let width = (run.width + count * tracking) * size;
+        let glyphs = run.glyphs.clone();
+        let x = match align {
+            Align::Left => x,
+            Align::Center => x - width / 2.0,
+            Align::Right => x - width,
+        };
+        let drawn = self.drawn_size(size);
+        for (i, (id, offset)) in glyphs.into_iter().enumerate() {
+            if let Some(slot) = self.text.glyph(face, id, drawn) {
+                let x = x + (offset + i as f32 * tracking) * size;
+                self.stamp(slot, x, y, size / drawn as f32, color);
+            }
+        }
+    }
+
+    /// Draws an icon centred on a point.
+    pub fn icon(&mut self, x: f32, y: f32, icon: Icon, size: f32, color: Color) {
+        let drawn = self.drawn_size(size);
+        if let Some(slot) = self.text.icon(icon, drawn) {
+            let half = size / 2.0;
+            self.stamp(slot, x - half, y - half, size / drawn as f32, color);
+        }
+    }
+
+    /// Glyphs are drawn at the size they have at rest. While something zooms, a few steps in size
+    /// are enough, so that a long zoom does not fill the atlas.
+    fn drawn_size(&self, size: f32) -> u32 {
+        let wanted = size * self.place.scale;
+        if (self.place.scale - self.density).abs() < 0.001 {
+            return (wanted.round() as u32).max(1);
+        }
+        let step = 1.19_f32;
+        step.powf((wanted.max(1.0).ln() / step.ln()).ceil()).ceil() as u32
+    }
+
+    fn stamp(&mut self, slot: Slot, x: f32, y: f32, scale: f32, color: Color) {
+        let s = self.place.scale * scale;
+        let rect = [
+            self.place.x + x * self.place.scale + slot.left * s,
+            self.place.y + y * self.place.scale + slot.top * s,
+            slot.w * s,
+            slot.h * s,
+        ];
+        let place = [slot.x, slot.y, slot.x + slot.w, slot.y + slot.h];
+        self.push(rect, color, [0.0, GLYPH, -1.0], place);
+    }
+}
