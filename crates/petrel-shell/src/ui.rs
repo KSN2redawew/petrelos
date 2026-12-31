@@ -1463,6 +1463,16 @@ impl<T: Copy + PartialEq> Stack<T> {
         self.depth.set_target(self.front as f64);
     }
 
+    /// The pages from the first one to the one in front.
+    pub fn way(&self) -> &[T] {
+        &self.pages[..=self.front]
+    }
+
+    /// Whether a page is there, also if it is just leaving.
+    pub fn contains(&self, page: T) -> bool {
+        self.pages.contains(&page)
+    }
+
     pub fn front(&self) -> T {
         self.pages[self.front]
     }

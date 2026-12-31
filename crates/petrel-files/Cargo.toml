@@ -1,0 +1,20 @@
+[package]
+name = "petrel-files"
+description = "Everything the PetrelOS shell does with files"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+petrel-shell = { path = "../petrel-shell" }
+png = "0.18"
+rustix = { version = "1.1", features = ["fs"] }
+
+[dev-dependencies]
+petrel-render = { path = "../petrel-render" }
+
+[lints]
+workspace = true

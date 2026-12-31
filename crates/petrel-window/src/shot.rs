@@ -2,17 +2,20 @@
 //! Pictures without a window.
 
 use std::error::Error;
-use std::fs::{File, create_dir_all};
+use std::fs::{File, create_dir_all, write};
 use std::path::Path;
+use std::time::{Duration, UNIX_EPOCH};
 
 use ash::vk;
+use petrel_files::Files;
 use petrel_render::{Renderer, Scene, Target, Text};
-use petrel_shell::{Charge, Health, Shell, WIDTH};
+use petrel_shell::{Charge, HEIGHT, Health, Phase, Shell, Verb, WIDTH, Work};
 
+use crate::folder::Folder;
 use crate::vulkan::{Context, host_buffer};
 
 const SIZE: (u32, u32) = (1440, 3168);
-const STATES: [&str; 37] = [
+const STATES: [&str; 57] = [
     "lock",
     "asking",
     "unlocking",
@@ -50,7 +53,151 @@ const STATES: [&str; 37] = [
     "wifi",
     "wifi-password",
     "controls-wifi",
+    "files",
+    "files-choose",
+    "files-new",
+    "files-rename",
+    "files-delete",
+    "files-move",
+    "files-documents",
+    "files-text",
+    "files-edit",
+    "files-picture",
+    "files-details",
+    "files-system",
+    "files-names",
+    "files-bytes",
+    "files-folder",
+    "files-trouble",
+    "files-work",
+    "files-nowhere",
+    "writing-saved",
+    "draw-saved",
 ];
+
+/// A finger on the glass: where, and for how many frames.
+type Tap = (f32, f32, usize);
+
+/// Lines in a folder, by their number.
+const fn row(first: f32, i: usize) -> Tap {
+    (200.0, first + 64.0 * i as f32, 3)
+}
+const fn held(tap: Tap) -> Tap {
+    (tap.0, tap.1, 60)
+}
+/// Where the first line of the home folder is, and of a folder in it.
+const HOME: f32 = 284.0;
+const INSIDE: f32 = 262.0;
+const DOCUMENTS: Tap = row(HOME, 0);
+const BAR: f32 = HEIGHT - 82.0;
+const HERE: Tap = (300.0, HEIGHT - 78.0, 3);
+
+/// How to get to a page about files from the first one.
+fn way(state: &str) -> Vec<Tap> {
+    const LONG: Tap = held(row(INSIDE, 1));
+    match state {
+        "files-choose" => vec![DOCUMENTS, LONG, row(INSIDE, 2)],
+        "files-new" => vec![(WIDTH - 62.0, HEIGHT - 86.0, 3)],
+        "files-rename" => vec![DOCUMENTS, LONG, (198.0, BAR, 3)],
+        "files-delete" => vec![DOCUMENTS, LONG, row(INSIDE, 2), (268.0, BAR, 3)],
+        "files-move" => vec![DOCUMENTS, LONG, (128.0, BAR, 3)],
+        "files-documents" => vec![DOCUMENTS],
+        "files-text" => vec![DOCUMENTS, row(INSIDE, 3)],
+        "files-edit" => vec![DOCUMENTS, row(INSIDE, 3), (WIDTH - 62.0, HEIGHT - 86.0, 3)],
+        "files-picture" => vec![row(HOME, 2), row(208.0, 0)],
+        "files-details" => vec![row(HOME, 1), row(208.0, 0)],
+        "files-system" => vec![(200.0, 510.0, 3)],
+        "files-names" => vec![(200.0, 510.0, 3), row(INSIDE, 0)],
+        "files-bytes" => vec![DOCUMENTS, row(INSIDE, 2)],
+        "files-folder" => vec![held(DOCUMENTS), (346.0, BAR, 3)],
+        // Into itself, which does not work.
+        "files-trouble" => vec![held(DOCUMENTS), (52.0, BAR, 3), DOCUMENTS, HERE],
+        "files-nowhere" => vec![held(DOCUMENTS), (52.0, BAR, 3), (200.0, 510.0, 3)],
+        "writing-saved" => vec![(WIDTH - 42.0, 109.0, 3)],
+        "draw-saved" => vec![(WIDTH - 146.0, HEIGHT - 74.0, 3)],
+        _ => vec![],
+    }
+}
+
+/// Files to look at.
+fn fill(root: &Path) -> Result<(), Box<dyn Error>> {
+    for folder in [
+        "home/Documents/Trip to the coast",
+        "home/Pictures",
+        "home/Downloads",
+        "dev",
+        "etc",
+        "init.d",
+        "lib",
+        "proc",
+        "run",
+        "sys",
+    ] {
+        create_dir_all(root.join(folder))?;
+    }
+    let story = "Petrels glide on the air above the waves, and hardly ever need to beat their wings.\n\nThey come to land only to nest, and mostly at night.\n\n";
+    let texts = [
+        (
+            "Trip to the coast/Packing list.txt",
+            "Boots\nMap\n".to_owned(),
+        ),
+        ("Shopping.txt", "Milk\nBread\nApples\n".to_owned()),
+        ("Ideas 10.txt", story.to_owned()),
+        ("Ideas 2.txt", story.repeat(4)),
+        (
+            "A name that is much longer than there is room for on one line.md",
+            story.to_owned(),
+        ),
+        ("Two\nlines and \u{202E}turned.txt", String::new()),
+        ("Data.bin", "\0\u{1}\u{2}Example\0".repeat(40)),
+    ];
+    let time = |hours: u64| UNIX_EPOCH + Duration::from_secs(1_798_740_000 - hours * 3600);
+    for (i, (name, text)) in texts.into_iter().enumerate() {
+        let path = root.join("home/Documents").join(name);
+        write(&path, text)?;
+        File::open(&path)?.set_modified(time(i as u64 * 29))?;
+    }
+    write(root.join("home/Downloads/Example.apk"), vec![0; 4_200_000])?;
+    for name in ["console", "null", "zero"] {
+        write(root.join("dev").join(name), "")?;
+    }
+    // Hills in the evening.
+    let (width, height) = (1600_u32, 1200_u32);
+    let mut pixels = Vec::new();
+    for y in 0..height {
+        for x in 0..width {
+            let (u, v) = (x as f32 / width as f32, y as f32 / height as f32);
+            let mut color = [250.0 - v * 60.0, 190.0 - v * 40.0, 150.0 + v * 40.0];
+            for i in 0..4 {
+                let i = i as f32;
+                let hill = 0.42 + i * 0.14 + (u * (5.0 + i * 2.0) + i * 1.7).sin() * 0.05;
+                if v > hill {
+                    color = [90.0 - i * 22.0, 120.0 - i * 26.0, 140.0 - i * 26.0];
+                }
+            }
+            pixels.extend(color.map(|c| c as u8));
+        }
+    }
+    let file = File::create(root.join("home/Pictures/Evening.png"))?;
+    let mut encoder = png::Encoder::new(file, width, height);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.write_header()?.write_image_data(&pixels)?;
+    for (i, path) in [
+        "home/Pictures/Evening.png",
+        "home/Downloads/Example.apk",
+        "home/Documents/Trip to the coast",
+        "home/Documents",
+        "home/Pictures",
+        "home/Downloads",
+        "home",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        File::open(root.join(path))?.set_modified(time(i as u64 + 1))?;
+    }
+    Ok(())
+}
 
 const EXAMPLES: [(&str, &str); 4] = [
     ("Processor", "41 °C"),
@@ -122,7 +269,24 @@ pub fn save(folder: &Path, states: &[String]) -> Result<(), Box<dyn Error>> {
         };
         for state in states {
             let mut shell = Shell::new();
-            if !shell.pose(state) {
+            let named = state.strip_prefix("dark-").unwrap_or(state);
+            let files = if named.starts_with("files")
+                || named.starts_with("writing")
+                || named.starts_with("draw")
+            {
+                let folder = Folder::new()?;
+                fill(folder.path())?;
+                Some((Files::start(folder.path().to_owned(), || {}), folder))
+            } else {
+                None
+            };
+            let pose = match named.split_once('-') {
+                Some((app @ ("files" | "writing" | "draw"), _)) => {
+                    state.trim_end_matches(&named[app.len()..])
+                }
+                _ => state,
+            };
+            if !shell.pose(pose) {
                 return Err(format!("there is no state {state}").into());
             }
             // The same moment in every picture, and examples of what a phone measures.
@@ -145,9 +309,49 @@ pub fn save(folder: &Path, states: &[String]) -> Result<(), Box<dyn Error>> {
                 charging: state.starts_with("controls"),
             }));
             // What comes in with a movement has arrived.
-            for i in 1..=90 {
-                shell.set_time(f64::from(i) / 120.0, Some(1_798_744_500));
-                shell.frame(1.0 / 120.0, &mut scene, &mut text, SIZE);
+            let mut now = 0.0;
+            let mut frames = |shell: &mut Shell, scene: &mut Scene, count: usize| {
+                for _ in 0..count {
+                    now += 1.0 / 120.0;
+                    shell.set_time(now, Some(1_798_744_500));
+                    if let Some((files, _)) = &files {
+                        files.exchange(shell);
+                        if named == "files-work" {
+                            // Real work is over before it can be photographed.
+                            let work = Work {
+                                verb: Verb::Copy,
+                                part: 0.4,
+                                done: 2,
+                                all: 7,
+                            };
+                            shell.set_files(Vec::new(), Some(work));
+                        }
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    shell.frame(1.0 / 120.0, scene, &mut text, SIZE);
+                }
+                now
+            };
+            let mut time = frames(&mut shell, &mut scene, 90);
+            for (x, y, count) in way(named) {
+                shell.touch(0, Phase::Down, x, y, time);
+                time = frames(&mut shell, &mut scene, count);
+                shell.touch(0, Phase::Up, x, y, time);
+                time = frames(&mut shell, &mut scene, 120);
+            }
+            // Reading a picture takes a moment, and a photo takes several frames to arrive.
+            if matches!(named, "files-picture" | "draw-saved") {
+                std::thread::sleep(Duration::from_millis(800));
+                frames(&mut shell, &mut scene, 120);
+            }
+            for _ in 0..if named == "files-picture" { 8 } else { 0 } {
+                let commands = context.begin(0)?;
+                renderer.record(commands, 0, &scene, &mut text, &target);
+                device.end_command_buffer(commands)?;
+                let info =
+                    vk::SubmitInfo::default().command_buffers(std::slice::from_ref(&commands));
+                device.queue_submit(context.queue, &[info], vk::Fence::null())?;
+                device.queue_wait_idle(context.queue)?;
             }
             let commands = context.begin(0)?;
             renderer.record(commands, 0, &scene, &mut text, &target);

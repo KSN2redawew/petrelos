@@ -2,6 +2,7 @@
 //! Fingers on the whole shell, with everything drawn as on the phone, except for the pixels.
 
 use super::*;
+use crate::filing::Disk;
 
 const FRAME: f64 = 1.0 / 120.0;
 pub(crate) const BOTTOM: f32 = HEIGHT - 8.0;
@@ -11,6 +12,8 @@ pub(crate) struct Phone {
     scene: Scene,
     text: Text,
     pub now: f64,
+    /// Without one there are no files.
+    pub disk: Option<Disk>,
 }
 
 impl Phone {
@@ -20,6 +23,7 @@ impl Phone {
             scene: Scene::default(),
             text: Text::new(),
             now: 0.0,
+            disk: None,
         };
         phone.shell.set_time(0.0, Some(1_798_744_500));
         assert!(phone.shell.pose(pose));
@@ -31,8 +35,16 @@ impl Phone {
         self.now += FRAME;
         self.shell
             .set_time(self.now, Some(1_798_744_500 + self.now as i64));
-        self.shell
-            .frame(FRAME, &mut self.scene, &mut self.text, (1440, 3168))
+        let moves = self
+            .shell
+            .frame(FRAME, &mut self.scene, &mut self.text, (1440, 3168));
+        let disk = self.disk.as_mut();
+        moves | disk.is_some_and(|disk| disk.exchange(&mut self.shell))
+    }
+
+    /// How many things are drawn.
+    pub fn drawn(&self) -> usize {
+        self.scene.len()
     }
 
     pub fn frames(&mut self, count: usize) {
@@ -445,7 +457,7 @@ fn a_cancelled_touch_is_not_a_tap() {
     assert_eq!(phone.showing(), "home");
 }
 
-const POSES: [&str; 37] = [
+const POSES: [&str; 38] = [
     "lock",
     "asking",
     "unlocking",
@@ -483,6 +495,7 @@ const POSES: [&str; 37] = [
     "wifi",
     "wifi-password",
     "controls-wifi",
+    "files",
 ];
 
 #[test]

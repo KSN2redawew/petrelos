@@ -7,7 +7,7 @@ use std::slice;
 use ash::{Device, Instance, prelude::VkResult, vk};
 
 use crate::paper::{Land, Paper};
-use crate::scene::{FUSED, Item, KINDS, Scene};
+use crate::scene::{FUSED, Item, KINDS, OF_PHOTO, PICTURE, PLATE, Photo, Scene};
 use crate::text::{ATLAS, TALL, Text};
 
 /// How many frames can be in progress at once.
@@ -15,6 +15,8 @@ pub const SLOTS: usize = 2;
 const MOST_ITEMS: usize = 16384;
 /// Levels of blur, each half the size of the one before.
 const LEVELS: u32 = 7;
+/// How many rows of a photo go to the GPU in one frame, so that no frame takes long.
+const STRIP: u32 = 256;
 const DEEP: vk::Format = vk::Format::A2B10G10R10_UNORM_PACK32;
 
 /// What a device must have switched on. Every GPU with Vulkan 1.3 has these.
@@ -57,8 +59,12 @@ struct Picture {
 struct Slot {
     items: Buffer,
     atlas: Buffer,
+    /// Some rows of a photo.
+    strip: Buffer,
     /// What the lower and the upper layer read.
     sets: [vk::DescriptorSet; 2],
+    /// The same with the photo in place of what is behind.
+    photo: vk::DescriptorSet,
 }
 
 #[repr(C)]
@@ -76,6 +82,9 @@ pub struct Renderer {
     atlas: Picture,
     wallpaper: Picture,
     world: Picture,
+    /// The last photo, which one it is, and how many of its rows are there.
+    plate: Picture,
+    photo: (u64, u32),
     /// Reads one level of the wallpaper or the world, to make the next.
     shrink_sets: [Vec<vk::DescriptorSet>; 2],
     pool: vk::DescriptorPool,
@@ -126,6 +135,12 @@ impl Renderer {
             };
             let copied = vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::SAMPLED;
             let atlas = make.picture(square, 1, vk::Format::R8_UNORM, copied)?;
+
+            let square = vk::Extent2D {
+                width: PLATE,
+                height: PLATE,
+            };
+            let plate = make.picture(square, 1, vk::Format::R8G8B8A8_UNORM, copied)?;
 
             let samplers = device.create_sampler(
                 &vk::SamplerCreateInfo::default()
@@ -196,7 +211,7 @@ impl Renderer {
             }
 
             let shrinks = 2 * (levels - 1);
-            let per_layer = 2 * SLOTS as u32;
+            let per_layer = 3 * SLOTS as u32; // two layers, and the photo
             let pool = device.create_descriptor_pool(
                 &vk::DescriptorPoolCreateInfo::default()
                     .max_sets(per_layer + shrinks)
@@ -239,8 +254,12 @@ impl Renderer {
                 )?;
                 let upload =
                     make.buffer((ATLAS * TALL) as u64, vk::BufferUsageFlags::TRANSFER_SRC)?;
+                let row = (PLATE * 4) as u64;
+                let strip = make.buffer(row * STRIP as u64, vk::BufferUsageFlags::TRANSFER_SRC)?;
                 let sets = [set(item_set)?, set(item_set)?];
-                for (set, behind) in sets.into_iter().zip([&wallpaper, &world]) {
+                let photo = set(item_set)?;
+                let all = [(sets[0], &wallpaper), (sets[1], &world), (photo, &plate)];
+                for (set, behind) in all {
                     let info = vk::DescriptorBufferInfo {
                         buffer: items.buffer,
                         offset: 0,
@@ -258,7 +277,9 @@ impl Renderer {
                 slots.push(Slot {
                     items,
                     atlas: upload,
+                    strip,
                     sets,
+                    photo,
                 });
             }
             let mut shrink_sets = [Vec::new(), Vec::new()];
@@ -283,6 +304,8 @@ impl Renderer {
                 atlas,
                 wallpaper,
                 world,
+                plate,
+                photo: (0, 0),
                 shrink_sets,
                 pool,
                 samplers,
@@ -399,6 +422,10 @@ impl Renderer {
                 );
             }
 
+            if let Some(photo) = &scene.photo {
+                self.send(commands, slot, photo);
+            }
+
             let paper = scene
                 .paper
                 .unwrap_or_else(|| Paper::at(19.2, Land::Swells, 0.0));
@@ -429,20 +456,26 @@ impl Renderer {
                 self.turn(commands, self.world.image, 0, levels, L::UNDEFINED, read);
             }
 
-            let sets = self.slots[slot].sets;
             if upper > 0 {
                 self.turn(commands, self.world.image, 0, 1, L::UNDEFINED, draw);
                 self.pass(commands, self.world.levels[0], self.size, || {
-                    self.items(commands, self.items_deep, sets[0], 0, lower)
+                    self.layer(commands, self.items_deep, slot, 0, &scene.world[..lower], 0)
                 });
                 self.blur(commands, 1);
             }
             self.turn(commands, target.image, 0, 1, L::UNDEFINED, draw);
             self.pass(commands, target.view, self.size, || {
                 if upper > 0 {
-                    self.items(commands, self.items_out, sets[1], lower, upper);
+                    self.layer(
+                        commands,
+                        self.items_out,
+                        slot,
+                        1,
+                        &scene.over[..upper],
+                        lower,
+                    );
                 } else {
-                    self.items(commands, self.items_out, sets[0], 0, lower);
+                    self.layer(commands, self.items_out, slot, 0, &scene.world[..lower], 0);
                 }
             });
             self.turn(commands, target.image, 0, 1, draw, target.layout);
@@ -536,6 +569,98 @@ impl Renderer {
         }
     }
 
+    /// Draws a layer, the lower (0) or the upper one (1). `first` is the place of its items in the list
+    /// of both.
+    fn layer(
+        &self,
+        commands: vk::CommandBuffer,
+        pipeline: vk::Pipeline,
+        slot: usize,
+        which: usize,
+        items: &[Item],
+        first: usize,
+    ) {
+        let slot = &self.slots[slot];
+        let mut from = 0;
+        for (i, item) in items.iter().enumerate() {
+            // The photo is read from where everything else finds what is behind it.
+            if item.look[1] % KINDS == PICTURE && item.more[3] == OF_PHOTO {
+                self.items(commands, pipeline, slot.sets[which], first + from, i - from);
+                if self.photo.1 == u32::MAX {
+                    self.items(commands, pipeline, slot.photo, first + i, 1);
+                }
+                from = i + 1;
+            }
+        }
+        let rest = items.len() - from;
+        self.items(commands, pipeline, slot.sets[which], first + from, rest);
+    }
+
+    /// Copies the next rows of a photo to the GPU, if some are missing.
+    ///
+    /// # Safety
+    /// The GPU must be done with the frame that last used `slot`.
+    unsafe fn send(&mut self, commands: vk::CommandBuffer, slot: usize, photo: &Photo) {
+        use vk::ImageLayout as L;
+        if self.photo.0 != photo.id {
+            self.photo = (photo.id, 0);
+        }
+        let (width, height) = photo.size;
+        let top = self.photo.1;
+        if top > height {
+            return;
+        }
+        // One more pixel at the right and at the bottom, for what is read between the last two.
+        let rows = STRIP.min(height + 1 - top);
+        let wide = width as usize * 4;
+        let step = wide + 4;
+        for row in 0..rows {
+            let from = (top + row).min(height - 1) as usize * wide;
+            let pixels = &photo.pixels[from..from + wide];
+            // SAFETY: a strip has room for `STRIP` rows of `PLATE` pixels, a photo is narrower than
+            // that, and the caller promises that nothing reads this one.
+            unsafe {
+                let to = self.slots[slot].strip.map.add(row as usize * step);
+                to.copy_from_nonoverlapping(pixels.as_ptr(), wide);
+                to.add(wide)
+                    .copy_from_nonoverlapping(pixels[wide - 4..].as_ptr(), 4);
+            }
+        }
+        let (read, write) = (L::SHADER_READ_ONLY_OPTIMAL, L::TRANSFER_DST_OPTIMAL);
+        let from = if top == 0 { L::UNDEFINED } else { read };
+        self.turn(commands, self.plate.image, 0, 1, from, write);
+        let region = vk::BufferImageCopy::default()
+            .image_subresource(vk::ImageSubresourceLayers {
+                aspect_mask: vk::ImageAspectFlags::COLOR,
+                mip_level: 0,
+                base_array_layer: 0,
+                layer_count: 1,
+            })
+            .image_offset(vk::Offset3D {
+                x: 0,
+                y: top as i32,
+                z: 0,
+            })
+            .image_extent(vk::Extent3D {
+                width: width + 1,
+                height: rows,
+                depth: 1,
+            });
+        // SAFETY: the rows lie within the buffer and within the image, which was just made ready.
+        unsafe {
+            self.device.cmd_copy_buffer_to_image(
+                commands,
+                self.slots[slot].strip.buffer,
+                self.plate.image,
+                write,
+                &[region],
+            );
+        }
+        self.turn(commands, self.plate.image, 0, 1, write, read);
+        let whole = top + rows > height;
+        self.photo.1 = if whole { u32::MAX } else { top + rows };
+    }
+
     fn items(
         &self,
         commands: vk::CommandBuffer,
@@ -544,6 +669,9 @@ impl Renderer {
         first: usize,
         count: usize,
     ) {
+        if count == 0 {
+            return;
+        }
         let screen = Screen {
             size: [self.size.width as f32, self.size.height as f32],
             density: self.density,
@@ -616,12 +744,12 @@ impl std::ops::Drop for Renderer {
         unsafe {
             let _ = device.device_wait_idle();
             for slot in &self.slots {
-                for buffer in [&slot.items, &slot.atlas] {
+                for buffer in [&slot.items, &slot.atlas, &slot.strip] {
                     device.destroy_buffer(buffer.buffer, None);
                     device.free_memory(buffer.memory, None);
                 }
             }
-            for picture in [&self.atlas, &self.wallpaper, &self.world] {
+            for picture in [&self.atlas, &self.wallpaper, &self.world, &self.plate] {
                 for view in picture.levels.iter().chain([&picture.all]) {
                     device.destroy_image_view(*view, None);
                 }

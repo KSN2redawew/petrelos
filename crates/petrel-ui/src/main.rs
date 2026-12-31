@@ -12,6 +12,7 @@
 //! takes a virtual screen instead of the built-in one. It ends with the frame times it measured.
 
 mod feel;
+mod files;
 mod frame;
 mod hand;
 mod phone;
@@ -32,6 +33,7 @@ use rustix::system::{RebootCommand, reboot};
 use rustix::time::{ClockId, clock_settime};
 
 use feel::{Found, Hardware};
+use files::Files;
 use frame::Painter;
 use hand::Hand;
 use phone::{Backlight, Phone, Speed};
@@ -114,6 +116,7 @@ struct Ui<'a> {
     keys: Option<Keys>,
     phone: Phone,
     radio: Radio,
+    files: Files,
     torch: bool,
     times: Times,
     began: Instant,
@@ -226,6 +229,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         torch: false,
         phone: Phone::new(format!("{width} x {height}")),
         radio: Radio::new(),
+        files: Files::new("/".into())?,
         times: Times::new(hertz),
         began: Instant::now(),
         stale: false,
@@ -538,6 +542,8 @@ impl Ui<'_> {
                 None => &mut self.shell,
             };
             stale |= self.radio.exchange(own);
+            // A shell that is only measured gets no files: its fingers are not real ones.
+            stale |= self.files.exchange(&mut self.shell);
             if self.shell.rings() {
                 touched = now; // it stays on until somebody stops it
             }
@@ -691,7 +697,7 @@ impl Ui<'_> {
                 tv_sec: most.as_secs() as i64,
                 tv_nsec: most.subsec_nanos().into(),
             };
-            let mut sources = Vec::with_capacity(6);
+            let mut sources = Vec::with_capacity(7);
             // The screen only answers to a queued picture, and a finger can wait until it is shown.
             if queued {
                 sources.push(PollFd::new(&screen, PollFlags::IN));
@@ -700,6 +706,7 @@ impl Ui<'_> {
                     sources.push(PollFd::new(touch, PollFlags::IN));
                 }
                 sources.push(PollFd::new(&self.radio, PollFlags::IN));
+                sources.push(PollFd::new(&self.files, PollFlags::IN));
                 let keys = self.keys.iter().flat_map(Keys::fds);
                 sources.extend(keys.map(|fd| PollFd::from_borrowed_fd(fd, PollFlags::IN)));
             }

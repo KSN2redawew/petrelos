@@ -17,10 +17,15 @@ fn unseen(c: char) -> bool {
 
 /// Text from outside, on one line and without signs that do something to the rest.
 pub(crate) fn plain(text: &str) -> String {
+    readable(text, 120)
+}
+
+/// The same with this many letters at most.
+pub(crate) fn readable(text: &str, most: usize) -> String {
     let shown = text.chars().filter(|&c| !unseen(c));
     let shown: String = shown
         .map(|c| if c.is_control() { ' ' } else { c })
-        .take(120)
+        .take(most)
         .collect();
     shown.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -44,7 +49,11 @@ pub(crate) fn fit(p: &mut Painter, text: &str, size: f32, face: Face, wide: f32)
     if long(p, text) <= wide {
         return text.to_owned();
     }
-    let mut text = text.to_owned();
+    // No letter is so narrow that more than these could fit.
+    let mut text: String = text
+        .chars()
+        .take((wide / size * 8.0) as usize + 1)
+        .collect();
     while text.pop().is_some() {
         let shorter = format!("{}…", text.trim_end());
         if long(p, &shorter) <= wide {
