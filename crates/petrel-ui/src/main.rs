@@ -10,6 +10,7 @@
 //! tiled drawing in Turnip. `wait` lets the CPU wait for the GPU instead of the display. `virtual`
 //! takes a virtual screen instead of the built-in one. It ends with the frame times it measured.
 
+mod feel;
 mod frame;
 mod hand;
 mod phone;
@@ -22,12 +23,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use petrel_display::{Fences, Image, Screen, Which};
 use petrel_gpu::{Format, Gpu, LINEAR, Options, SharedImage};
-use petrel_input::{PowerKey, Touch};
+use petrel_input::{Key, Keys, Touch};
 use petrel_shell::{Request, Shell};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::system::{RebootCommand, reboot};
 use rustix::time::{ClockId, clock_settime};
 
+use feel::{Found, Hardware};
 use frame::Painter;
 use hand::Hand;
 use phone::{Backlight, Phone};
@@ -56,7 +58,7 @@ impl Arguments {
             hertz: 120,
             driver: None,
             clock: None,
-            zone: 0,
+            zone: zone().unwrap_or(0),
             which: Which::BuiltIn,
             sysmem: false,
             wait: false,
@@ -100,10 +102,45 @@ struct Ui<'a> {
     shell: Shell,
     hand: Hand,
     touch: Option<Touch>,
-    power: Option<PowerKey>,
+    keys: Option<Keys>,
     phone: Phone,
+    hardware: Hardware,
+    torch: bool,
     times: Times,
     began: Instant,
+    /// Something changed that is not on the screen yet.
+    stale: bool,
+    /// Since when the power key is down.
+    held: Option<Instant>,
+    /// A finger was there.
+    used: bool,
+}
+
+/// What the power key did.
+enum Press {
+    Short,
+    /// It is still down.
+    Long,
+}
+
+/// A key held for this long is not a press any more.
+const LONG: Duration = Duration::from_millis(500);
+
+/// Signs of life for PID 1, if it is PetrelOS's. It restarts the phone sooner without them.
+fn tell_alive() {
+    let _ = std::fs::write("/run/petrel/alive", "1");
+}
+
+/// The local time's distance from UTC, as the kernel's command line has it.
+fn zone() -> Option<i64> {
+    let text = std::fs::read_to_string("/proc/cmdline").ok()?;
+    let zone = |word: &str| word.strip_prefix("petrel.zone=")?.parse().ok();
+    text.split_whitespace().find_map(zone)
+}
+
+/// The keys at the side, once the one for power is there.
+fn find_keys() -> Option<Keys> {
+    Keys::open().ok().filter(|keys| keys.has(Key::Power))
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -150,10 +187,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         hand: Hand::new(arguments.play),
         // The phone's touch driver starts only after the screen is on, so this is tried again.
         touch: Touch::open().ok(),
-        power: PowerKey::open().ok(),
+        keys: find_keys(),
+        hardware: Hardware::new(),
+        torch: false,
         phone: Phone::new(format!("{width} x {height}")),
         times: Times::new(hertz),
         began: Instant::now(),
+        stale: false,
+        held: None,
+        used: false,
         arguments,
     };
     let mut screen = Some(screen);
@@ -181,6 +223,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!("{}", ui.times.summary());
     // First the painter goes, which waits for the GPU, then the pictures.
     drop(ui.painter);
+    drop(ui.hardware); // the light goes off
     drop(ui.pictures);
     match end {
         // Nothing is mounted from storage, so there is nothing to write first.
@@ -206,21 +249,24 @@ impl Ui<'_> {
             if self.over() {
                 return Ok(false);
             }
-            let Some(power) = &mut self.power else {
-                return Ok(true); // nothing could switch it on again
-            };
+            tell_alive();
             let second = Timespec {
                 tv_sec: 1,
                 tv_nsec: 0,
             };
-            let mut sources = [PollFd::new(power, PollFlags::IN)];
-            rustix::io::retry_on_intr(|| poll(&mut sources, Some(&second)))?;
-            let Ok(presses) = power.presses() else {
-                self.power = None; // it is gone
-                continue;
+            let Some(keys) = &self.keys else {
+                return Ok(true); // nothing could switch it on again
             };
+            let mut sources: Vec<_> = keys
+                .fds()
+                .map(|fd| PollFd::from_borrowed_fd(fd, PollFlags::IN))
+                .collect();
+            rustix::io::retry_on_intr(|| poll(&mut sources, Some(&second)))?;
+            self.power();
+            // It comes on when the key goes down, and that is all this press does.
+            let pressed = self.held.take().is_some();
             self.tell_time();
-            if presses % 2 == 1 || self.shell.rings() {
+            if pressed || self.shell.rings() {
                 self.fingers_changed(); // whatever happened in the dark
                 self.hand.forget();
                 return Ok(true);
@@ -234,21 +280,42 @@ impl Ui<'_> {
             self.touch = Touch::open().ok();
             return false;
         };
-        panel.update().unwrap_or_else(|_| {
+        let changed = panel.update().unwrap_or_else(|_| {
             self.touch = None;
             true
-        })
+        });
+        if changed && !self.used {
+            // Somebody uses the interface: PID 1 need not restart the phone by itself.
+            self.used = true;
+            let _ = std::fs::write("/run/petrel/used", "1");
+        }
+        changed
     }
 
-    fn power_pressed(&mut self) -> bool {
-        let Some(power) = &mut self.power else {
-            return false;
-        };
-        let presses = power.presses().unwrap_or_else(|_| {
-            self.power = None;
-            0
+    fn power(&mut self) -> Option<Press> {
+        let keys = self.keys.as_mut()?;
+        let events = keys.events().unwrap_or_else(|_| {
+            self.keys = None;
+            Vec::new()
         });
-        presses % 2 == 1
+        let mut press = None;
+        for event in events {
+            // While something rings, any key only stops that.
+            if event.pressed && self.shell.stop_ringing() {
+                self.stale = true;
+            } else if event.key == Key::Power {
+                if event.pressed {
+                    self.held = Some(event.time);
+                } else if self.held.take().is_some() {
+                    press = Some(Press::Short);
+                }
+            }
+        }
+        if self.held.is_some_and(|since| since.elapsed() >= LONG) {
+            self.held = None;
+            press = Some(Press::Long);
+        }
+        press
     }
 
     fn tell_time(&mut self) -> bool {
@@ -294,11 +361,18 @@ impl Ui<'_> {
             // Once a second: what needs no hurry.
             if now >= second {
                 second = now + Duration::from_secs(1);
+                tell_alive();
                 if self.over() {
                     return Ok(End::Finished);
                 }
-                if self.power.is_none() {
-                    self.power = PowerKey::open().ok();
+                if self.keys.is_none() {
+                    self.keys = find_keys();
+                }
+                for found in self.hardware.found() {
+                    match found {
+                        Found::Motor => self.shell.set_can_vibrate(),
+                        Found::Light => self.shell.set_can_light(),
+                    }
                 }
                 let limit = self.shell.timeout().map(Duration::from_secs);
                 if !self.arguments.play && limit.is_some_and(|limit| touched.elapsed() > limit) {
@@ -329,9 +403,16 @@ impl Ui<'_> {
             if self.shell.rings() {
                 touched = now; // it stays on until somebody stops it
             }
-            if self.power_pressed() {
-                return Ok(End::Asleep);
+            match self.power() {
+                Some(Press::Short) => return Ok(End::Asleep),
+                Some(Press::Long) => {
+                    self.shell.show_power_menu();
+                    touched = now;
+                    stale = true;
+                }
+                None => {}
             }
+            stale |= std::mem::take(&mut self.stale);
             if self.fingers_changed() {
                 touched = now;
                 if !fast {
@@ -371,6 +452,13 @@ impl Ui<'_> {
                         self.painter
                             .draw(&self.pictures[next], &mut self.shell, dt, fences)?;
                     stale = more;
+                    for feel in self.shell.feels() {
+                        self.hardware.feel(feel);
+                    }
+                    if self.torch != self.shell.torch() {
+                        self.torch = self.shell.torch();
+                        self.hardware.light(self.torch);
+                    }
                     let mut waited = Duration::ZERO;
                     if !fences {
                         let start = Instant::now();
@@ -402,6 +490,8 @@ impl Ui<'_> {
 
             let most = if queued {
                 Duration::from_secs(2)
+            } else if self.held.is_some() {
+                Duration::from_millis(20)
             } else if self.arguments.play {
                 Duration::from_millis(4)
             } else if self.touch.is_none() || fast {
@@ -424,9 +514,8 @@ impl Ui<'_> {
                 if let Some(touch) = &self.touch {
                     sources.push(PollFd::new(touch, PollFlags::IN));
                 }
-                if let Some(power) = &self.power {
-                    sources.push(PollFd::new(power, PollFlags::IN));
-                }
+                let keys = self.keys.iter().flat_map(Keys::fds);
+                sources.extend(keys.map(|fd| PollFd::from_borrowed_fd(fd, PollFlags::IN)));
             }
             let ready = rustix::io::retry_on_intr(|| poll(&mut sources, Some(&time)))?;
             if queued {

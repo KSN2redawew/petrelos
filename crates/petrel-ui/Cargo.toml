@@ -12,7 +12,10 @@ repository.workspace = true
 ash = { version = "0.38", default-features = false, features = ["std"] }
 petrel-display = { path = "../petrel-display" }
 petrel-gpu = { path = "../petrel-gpu" }
+petrel-haptics = { path = "../petrel-haptics" }
 petrel-input = { path = "../petrel-input" }
+petrel-power = { path = "../petrel-power" }
+petrel-torch = { path = "../petrel-torch" }
 petrel-render = { path = "../petrel-render" }
 petrel-shell = { path = "../petrel-shell" }
 rustix = { version = "1.1", features = ["event", "system", "time"] }

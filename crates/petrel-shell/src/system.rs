@@ -124,6 +124,9 @@ pub(crate) struct System {
     pub vibrate: bool,
     /// Whether there is a motor that works.
     pub can_vibrate: bool,
+    /// Whether the camera's light works, and whether it is on.
+    pub can_light: bool,
+    pub torch: bool,
     pub passcode: Option<String>,
     pub timer: Timer,
     pub stopwatch: Stopwatch,
@@ -159,6 +162,8 @@ impl System {
             pace: 1,
             vibrate: true,
             can_vibrate: false,
+            can_light: false,
+            torch: false,
             passcode: None,
             timer: Timer::Off,
             stopwatch: Stopwatch::default(),

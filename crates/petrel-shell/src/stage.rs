@@ -101,6 +101,8 @@ pub(crate) struct Stage {
     alert: Spring,
     /// The small sign at the top that something still runs.
     pill: Spring,
+    /// What the held power key offers.
+    menu: Spring,
     touch: Option<Touch>,
     /// What the frame rate tile shows in the corner.
     pub frames: String,
@@ -148,6 +150,7 @@ impl Stage {
             keyboard: Keyboard::new(),
             alert: Spring::new(0.0, 0.42, 0.78),
             pill: Spring::new(0.0, 0.36, 0.8),
+            menu: Spring::new(0.0, 0.36, 1.0),
             touch: None,
             frames: String::new(),
         }
@@ -164,8 +167,17 @@ impl Stage {
         self.opened() && self.windows[self.front].lift.target() == 1.0
     }
 
+    /// Opens the menu of the power key. Whatever a finger held is let go.
+    pub fn show_menu(&mut self, memory: &mut Memory) {
+        self.cancel(memory);
+        self.menu.set_target(1.0);
+        memory.feels.push(Feel::Heavy);
+    }
+
     pub fn showing(&self) -> &'static str {
-        if self.pull.target() == 1.0 {
+        if self.menu.target() == 1.0 {
+            "power menu"
+        } else if self.pull.target() == 1.0 {
             "controls"
         } else if self.pad.target() == 1.0 {
             "passcode"
@@ -180,11 +192,31 @@ impl Stage {
         }
     }
 
+    /// Lets go of whatever a finger held, as if it had not been there.
+    fn cancel(&mut self, memory: &mut Memory) {
+        memory.let_go(memory.now);
+        if let Some(touch) = self.touch.take() {
+            for spring in [&mut self.lock, &mut self.pull] {
+                spring.release(0.0);
+            }
+            self.release(0.0, 0.0, 0.0);
+            self.controls.let_go();
+            if let Grip::Pull {
+                part: Some(Part::Toggle(i)),
+                ..
+            } = touch.grip
+            {
+                self.controls.press(i, false);
+            }
+        }
+    }
+
     pub fn lock(&mut self) {
         self.touch = None;
         self.lock.jump(0.0);
         self.pad.jump(0.0);
         self.pull.jump(0.0);
+        self.menu.jump(0.0);
         self.typed.clear();
         let open = self.opened();
         for (i, window) in self.windows.iter_mut().enumerate() {
@@ -324,6 +356,7 @@ impl Stage {
             &mut self.pull,
             &mut self.alert,
             &mut self.pill,
+            &mut self.menu,
         ];
         let windows = self.windows.iter_mut().flat_map(|window| {
             [
@@ -366,7 +399,7 @@ impl Stage {
         if self.touch.is_some() {
             return;
         }
-        let grip = if self.alert.target() == 1.0 {
+        let grip = if self.alert.target() == 1.0 || self.menu.target() == 1.0 {
             memory.down(finger, x, y, time);
             return;
         } else if self.pull.target() == 1.0 || self.pull.value() > 0.3 {
@@ -1011,14 +1044,15 @@ impl Stage {
 
     /// Whether something is in front of everything else.
     pub fn has_front(&self) -> bool {
-        self.pull.value() > 0.001 || self.alert.value() > 0.002
+        self.pull.value() > 0.001 || self.alert.value() > 0.002 || self.menu.value() > 0.002
     }
 
     /// The controls and messages, over a blurred picture of the rest.
     pub fn front(&mut self, p: &mut Painter, memory: &mut Memory, system: &mut System, t: Theme) {
         let ui = &mut Ui::new(p, memory, system, t, id("front"), false);
         let pull = self.pull.value() as f32;
-        let q = pull.clamp(0.0, 1.0);
+        let menu = (self.menu.value() as f32).clamp(0.0, 1.0);
+        let q = pull.clamp(0.0, 1.0).max(menu);
         // White pages need more shade than the wallpaper does.
         let shade = lerp(0.40, 0.66, self.covered());
         let near = 1.0 - (1.0 - q) * (1.0 - q);
@@ -1028,7 +1062,52 @@ impl Stage {
             self.controls.draw(ui.p, pull, &day);
         }
         self.status(ui);
+        self.power_menu(ui, menu);
         self.ring(ui);
+    }
+
+    /// The buttons come out of the edge where the power key is, one after the other.
+    fn power_menu(&mut self, ui: &mut Ui, menu: f32) {
+        if menu < 0.002 {
+            return;
+        }
+        let open = self.menu.target() == 1.0;
+        ui.deaf = !open || self.alert.target() == 1.0;
+        let all = id("power menu");
+        let screen = Rect::new(0.0, 0.0, WIDTH, HEIGHT);
+        let mut close = ui.tap(nth(all, 9), screen);
+        ui.theme = Theme::new(1.0, ui.theme.accent);
+        let buttons = [
+            ("Power off", icons::POWER, Style::Alert),
+            ("Restart", icons::RESTART, Style::Accent),
+            ("Lock", icons::LOCK, Style::Quiet),
+        ];
+        for (i, (label, icon, style)) in buttons.into_iter().enumerate() {
+            let wanted = if open { 1.0 } else { 0.0 };
+            let response = 0.32 + 0.07 * i as f64;
+            let come = ui.from(nth(all, 20 + i), 0.0, wanted, response, 0.8);
+            let y = 312.0 + 112.0 * i as f32;
+            let x = WIDTH - 66.0;
+            let off = ((1.0 - come) * 190.0, 0.0);
+            let opacity = part(come, 0.0, 0.5) * part(menu, 0.0, 0.4);
+            let mut tapped = false;
+            ui.group(off, 1.0, (x, y), opacity, |ui| {
+                let line = Rect::new(150.0, y - 44.0, WIDTH - 150.0, 88.0);
+                let at = (x - 60.0, y + 7.0);
+                ui.p.text(at.0, at.1, label, 20.0, BOLD, FOAM, Align::Right);
+                tapped = ui.tap(nth(all, 40 + i), line);
+                tapped |= ui.round(nth(all, i), (x, y), 84.0, icon, style);
+            });
+            if tapped {
+                close = true;
+                let request = [Request::PowerOff, Request::Restart, Request::Lock][i];
+                ui.system.requests.push(request);
+            }
+        }
+        if close {
+            self.menu.set_target(0.0);
+        }
+        ui.deaf = false;
     }
 
     /// The timer is over.
@@ -1178,6 +1257,10 @@ impl Stage {
             }
             "unlocking" => lock = 0.55,
             "home" | "alert" | "beside" | "recents" => {}
+            "power" => {
+                self.show_menu(memory);
+                lock = 0.0;
+            }
             "dawn" | "morning" | "noon" | "sunset" | "night" => {
                 let light = |light: &(&str, f32)| light.0.eq_ignore_ascii_case(name);
                 system.light = LIGHTS.iter().position(light);

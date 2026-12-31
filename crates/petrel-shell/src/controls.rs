@@ -51,6 +51,7 @@ fn is_on(system: &System, i: usize) -> bool {
         DARK_APPS => system.dark,
         STAY_ON => system.stay_on,
         FAST => system.hertz > 60,
+        _ if system.can_light => system.torch,
         _ => system.frames,
     }
 }
@@ -94,6 +95,8 @@ pub(crate) struct Controls {
     brightness: Slider,
     /// The tile that waits for a second tap, and for how long.
     asking: Option<(usize, f64)>,
+    /// The torch takes the place of the frame rate, which the settings have too.
+    lights: bool,
 }
 
 impl Controls {
@@ -111,10 +114,12 @@ impl Controls {
                 pull: Spring::new(0.0, 0.3, 0.62),
             },
             asking: None,
+            lights: false,
         }
     }
 
     pub fn advance(&mut self, dt: f64, system: &System) -> bool {
+        self.lights = system.can_light;
         for (i, toggle) in self.toggles.iter_mut().enumerate().take(FRAMES + 1) {
             toggle
                 .light
@@ -209,6 +214,7 @@ impl Controls {
                 DARK_APPS => system.dark = !system.dark,
                 STAY_ON => system.stay_on = !system.stay_on,
                 FAST => system.hertz = if system.hertz > 60 { 60 } else { 120 },
+                _ if system.can_light => system.torch = !system.torch,
                 _ => system.frames = !system.frames,
             }
         }
@@ -323,7 +329,11 @@ impl Controls {
 
     fn tiles(&self, p: &mut Painter, row: usize) {
         for (i, toggle) in self.toggles.iter().enumerate().skip(row * 4).take(4) {
-            let (name, icon) = TILES[i];
+            let (name, icon) = if i == FRAMES && self.lights {
+                ("Torch", icons::TORCH)
+            } else {
+                TILES[i]
+            };
             let asking = self.asking.is_some_and(|(waiting, _)| waiting == i);
             let name = if asking { "Tap again" } else { name };
             let base = tile(i);

@@ -179,6 +179,29 @@ impl Shell {
         self.system.can_vibrate = true;
     }
 
+    /// Tells that the camera's light works.
+    pub fn set_can_light(&mut self) {
+        self.system.can_light = true;
+    }
+
+    pub fn torch(&self) -> bool {
+        self.system.torch
+    }
+
+    /// Ends the message that something is over. False if there is none.
+    pub fn stop_ringing(&mut self) -> bool {
+        let rings = self.rings();
+        if rings {
+            self.system.timer = Timer::Off;
+        }
+        rings
+    }
+
+    /// Offers to switch off, restart or lock, for when the power key is held.
+    pub fn show_power_menu(&mut self) {
+        self.stage.show_menu(&mut self.memory);
+    }
+
     /// What the motor shall do since the last call.
     pub fn feels(&mut self) -> Vec<Feel> {
         let feels = std::mem::take(&mut self.memory.feels);

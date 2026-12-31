@@ -154,7 +154,7 @@ fn light(hour: f32) -> (f32, f32) {
     let along = along.clamp(-0.1, 1.1);
     (
         0.10 + 0.72 * along,
-        0.49 - 0.36 * (along * std::f32::consts::PI).sin().max(-0.2),
+        0.485 - 0.125 * (along * std::f32::consts::PI).sin().max(-0.2),
     )
 }
 

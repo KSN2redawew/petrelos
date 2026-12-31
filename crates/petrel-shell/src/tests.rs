@@ -536,3 +536,40 @@ fn careless_fingers() {
     phone.shell.lock();
     phone.rest();
 }
+
+#[test]
+fn the_power_menu_answers_everywhere() {
+    let (off, restart, lock) = ((373.0, 312.0), (373.0, 424.0), (373.0, 536.0));
+    for pose in ["home", "lock", "controls", "settings", "recents"] {
+        let mut phone = Phone::new(pose);
+        // Also while a finger holds something.
+        phone
+            .shell
+            .touch(1, Phase::Down, 200.0, HEIGHT - 8.0, phone.now);
+        phone.shell.show_power_menu();
+        phone.rest();
+        assert_eq!(phone.showing(), "power menu", "over {pose}");
+        phone.shell.touch(1, Phase::Up, 200.0, 700.0, phone.now);
+        phone.rest();
+        assert_eq!(phone.showing(), "power menu", "over {pose}");
+        assert!(phone.shell.requests().is_empty());
+
+        phone.tap((60.0, 700.0));
+        phone.rest();
+        assert_ne!(phone.showing(), "power menu", "a tap beside closes it");
+        assert!(phone.shell.requests().is_empty());
+    }
+    for (at, request) in [
+        (off, Request::PowerOff),
+        (restart, Request::Restart),
+        (lock, Request::Lock),
+    ] {
+        let mut phone = Phone::new("home");
+        phone.shell.show_power_menu();
+        phone.rest();
+        phone.tap(at);
+        assert_eq!(phone.shell.requests(), [request]);
+        phone.rest();
+        assert_eq!(phone.showing(), "home");
+    }
+}

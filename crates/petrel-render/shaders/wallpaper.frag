@@ -27,14 +27,14 @@ float smooth_random(float x, float n) {
 // The height of the land at x, and how steep it is there.
 vec2 land(float x, float n) {
     if (paper.far.w < 0.5) return vec2(sin(x) + 0.35 * sin(x * 1.9 + n), cos(x) + 0.66 * cos(x * 1.9 + n));
-    float h = 0.0, e = 0.012;
-    float next = 0.0;
-    for (int o = 0; o < 5; o++) {
-        float s = exp2(float(o)), w = 1.0 / s;
-        h += smooth_random(x * s * 1.3, n + float(o) * 7.0) * w;
-        next += smooth_random((x + e) * s * 1.3, n + float(o) * 7.0) * w;
+    float h = 0.0;
+    for (int o = 0; o < 6; o++) {
+        float s = exp2(float(o));
+        h += smooth_random(x * s * 1.3, n + float(o) * 7.0) * pow(0.46, float(o));
     }
-    return vec2(h * 1.25, (next - h) / e * 0.45);
+    // The light only follows the large shapes, or every small edge would draw a stripe down the slope.
+    float e = 0.2, a = smooth_random((x - e) * 1.3, n), b = smooth_random((x + e) * 1.3, n);
+    return vec2(h * 1.25, (b - a) / e * 0.30);
 }
 void main() {
     vec2 p = vec2((uv.x - 0.5) * 0.4545, uv.y);
@@ -49,7 +49,7 @@ void main() {
     vec2 sun = p - vec2((paper.top.w - 0.5) * 0.4545, paper.high.w);
     float away = dot(sun, sun);
     c += paper.crest.rgb * paper.low.w * (0.13 * exp(-away * 42.0) + 0.10 * exp(-away * 500.0));
-    c = mix(c, mix(paper.crest.rgb, vec3(1.0), 0.65), paper.near.w * smoothstep(0.0285, 0.0270, sqrt(away)));
+    c = mix(c, max(c, mix(paper.crest.rgb, vec3(1.0), 0.65)), paper.near.w * smoothstep(0.0285, 0.0270, sqrt(away)));
     int layers = paper.far.w > 1.5 ? 0 : 6;
     for (int i = 0; i < layers; i++) {
         float n = float(i), near = n / 5.0;

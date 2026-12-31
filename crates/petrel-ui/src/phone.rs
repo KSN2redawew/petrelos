@@ -213,6 +213,16 @@ fn measure(screen: &str) -> Readings {
             format!("{:.1} of {:.1} GB", gigabytes(all - free), gigabytes(all))
         }),
     );
+    let battery = petrel_power::battery().unwrap_or_default();
+    add(
+        "Battery",
+        battery.percent.map(|percent| format!("{percent}%")),
+    );
+    let volts = battery.millivolts.map(|volts| f64::from(volts) / 1000.0);
+    add(
+        "Battery voltage",
+        volts.map(|volts| format!("{volts:.2} V")),
+    );
     let load = text("/proc/loadavg").and_then(|text| text.split(' ').next().map(str::to_owned));
     add("Processor load", load);
     add("Screen", Some(screen.to_owned()));
