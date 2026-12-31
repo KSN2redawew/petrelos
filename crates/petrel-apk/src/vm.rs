@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::{dex::*, *};
+mod java;
 mod math;
 #[derive(Default)]
 struct Obj {
@@ -13,6 +14,7 @@ pub struct Vm {
     heap: Vec<Obj>,
     left: usize,
     steps: usize,
+    now: i64,
     depth: usize,
     statics: Map<i64>,
     intern: Map<i64>,
@@ -52,6 +54,7 @@ impl Vm {
             heap: vec![Obj::default()],
             left: 64 << 20,
             steps: 500000,
+            now: 0,
             depth: 0,
             statics: Map::new(),
             intern: Map::new(),
@@ -166,7 +169,7 @@ impl Vm {
         self.initialized.insert(c.into(), true);
         let p = self.parent(c).to_string();
         if !p.is_empty() {
-            self.call(&p, "<clinit>", "()V", &[], false)?;
+            self.ensure(&p)?;
         }
         Ok(())
     }
@@ -223,10 +226,15 @@ impl Vm {
         if name == "<clinit>" || c == "Ljava/lang/Object;" && name == "<init>" {
             return Ok(0);
         }
-        Err(format!(
-            "{}.{name}{sig} is not supported",
-            c.trim_start_matches('L').trim_end_matches(';')
-        ))
+        let mut base = c;
+        for _ in 0..64 {
+            if !self.apk.program.supers.contains_key(base) {
+                break;
+            }
+            base = self.parent(base);
+        }
+        let base = base.to_string();
+        self.java(&base, name, sig, args)
     }
     fn run(&mut self, code: &Code, args: &[i64]) -> Result<i64> {
         if args.len() != code.ins {
@@ -640,4 +648,12 @@ fn limits() {
                 .contains(limit)
         )
     }
+}
+#[test]
+fn java_core() {
+    let mut vm = engine();
+    let id = vm
+        .invoke("Ltest/Core;", "run", "()Ljava/lang/String;", &[])
+        .unwrap();
+    assert_eq!(vm.text_of(id).unwrap(), "total 030");
 }
