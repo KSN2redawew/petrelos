@@ -34,7 +34,7 @@ use rustix::time::{ClockId, clock_settime};
 use feel::{Found, Hardware};
 use frame::Painter;
 use hand::Hand;
-use phone::{Backlight, Phone};
+use phone::{Backlight, Phone, Speed};
 use radio::Radio;
 use times::Times;
 
@@ -145,6 +145,13 @@ enum Press {
 /// A key held for this long is not a press any more.
 const LONG: Duration = Duration::from_millis(500);
 
+/// Pictures that take the GPU longer than this part of the time there is are heavy: the display wants
+/// them some time before it shows them.
+const HEAVY: f64 = 0.6;
+
+/// So many pictures after a new speed, their times tell about that speed.
+const SETTLED: u32 = 6;
+
 /// The screen goes off after this time, even if the picture is still sinking.
 const SINK: Duration = Duration::from_millis(500);
 
@@ -242,7 +249,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             ui.awake(screen)
         });
         // The screen is off now.
-        ui.phone.set_fast(false);
+        ui.phone.set_speed(Speed::Rest);
         let end = match result {
             Ok(end) => end,
             // Starting this program again would lose everything that is open in it.
@@ -463,7 +470,7 @@ impl Ui<'_> {
         // A picture is queued for the next refresh, something has to be drawn, and the time since
         // the last picture.
         let (mut queued, mut stale, mut dt) = (false, true, period);
-        let (mut started, mut fast) = (false, false);
+        let (mut started, mut speed, mut settled) = (false, Speed::Smooth, 0);
         let mut last_turn: Option<Duration> = None;
         let mut touched = Instant::now();
         let mut second = Instant::now();
@@ -472,7 +479,7 @@ impl Ui<'_> {
         let mut sinks: Option<Instant> = None;
         // It sinks because nobody touched it, not because of the key.
         let mut tired = false;
-        self.phone.set_fast(true);
+        self.phone.set_speed(speed);
         loop {
             let now = Instant::now();
             // Once a second: what needs no hurry.
@@ -576,9 +583,9 @@ impl Ui<'_> {
                     self.shell.rise();
                     stale = true;
                 }
-                if !fast {
-                    fast = true;
-                    self.phone.set_fast(true);
+                if speed == Speed::Rest {
+                    (speed, settled) = (Speed::Smooth, 0);
+                    self.phone.set_speed(speed);
                 }
             }
 
@@ -612,9 +619,18 @@ impl Ui<'_> {
                 }
                 if stale {
                     free.pop();
-                    if !fast {
-                        fast = true;
-                        self.phone.set_fast(true);
+                    // It stays so until nothing moves: going back and forth would show.
+                    let heavy = |time: f32| f64::from(time) > HEAVY * period * 1000.0;
+                    let heavy = settled >= SETTLED && self.painter.gpu_time().is_some_and(heavy);
+                    let wanted = if speed == Speed::Full || heavy {
+                        Speed::Full
+                    } else {
+                        Speed::Smooth
+                    };
+                    settled += 1;
+                    if speed != wanted {
+                        (speed, settled) = (wanted, 0);
+                        self.phone.set_speed(speed);
                     }
                     let start = Instant::now();
                     let (fence, more) =
@@ -650,9 +666,9 @@ impl Ui<'_> {
                     // At rest. The next picture starts a new movement.
                     last_turn = None;
                     dt = period;
-                    if fast && touched.elapsed() > Duration::from_millis(500) {
-                        fast = false;
-                        self.phone.set_fast(false);
+                    if speed != Speed::Rest && touched.elapsed() > Duration::from_millis(500) {
+                        speed = Speed::Rest;
+                        self.phone.set_speed(speed);
                     }
                 }
             }
@@ -663,7 +679,7 @@ impl Ui<'_> {
                 Duration::from_millis(20)
             } else if self.arguments.play || self.measuring.is_some() {
                 Duration::from_millis(4)
-            } else if self.touch.is_none() || fast {
+            } else if self.touch.is_none() || speed != Speed::Rest {
                 Duration::from_millis(100)
             } else {
                 // Until the clock's next second.

@@ -18,12 +18,22 @@ const GPU: &str = "/sys/class/kgsl/kgsl-3d0";
 /// misses almost every second frame.
 const SMOOTH: u64 = 800_000_000;
 
+/// How fast the GPU has to be at least.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Speed {
+    /// As slow as its driver likes.
+    Rest,
+    /// Something moves.
+    Smooth,
+    /// The pictures are so heavy that some would come late: as fast as PID 1 allows.
+    Full,
+}
+
 pub type Readings = Vec<(String, String)>;
 
 enum Task {
     Brightness(f64),
-    /// Keep the GPU fast, or let it rest.
-    Fast(bool),
+    Speed(Speed),
     Read,
     Measure,
 }
@@ -59,8 +69,8 @@ impl Phone {
         let _ = self.tasks.send(Task::Brightness(level));
     }
 
-    pub fn set_fast(&self, fast: bool) {
-        let _ = self.tasks.send(Task::Fast(fast));
+    pub fn set_speed(&self, speed: Speed) {
+        let _ = self.tasks.send(Task::Speed(speed));
     }
 
     pub fn ask_readings(&self) {
@@ -134,20 +144,20 @@ fn work(
     let gpu = Path::new(GPU);
     while let Ok(first) = todo.recv() {
         // Only the newest of each kind counts.
-        let (mut level, mut fast, mut read, mut health) = (None, None, false, false);
+        let (mut level, mut speed, mut read, mut health) = (None, None, false, false);
         let mut next = Ok(first);
         loop {
             match next {
                 Ok(Task::Brightness(new)) => level = Some(new),
-                Ok(Task::Fast(new)) => fast = Some(new),
+                Ok(Task::Speed(new)) => speed = Some(new),
                 Ok(Task::Read) => read = true,
                 Ok(Task::Measure) => health = true,
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
             }
             next = todo.try_recv();
         }
-        if let Some(fast) = fast {
-            set_fast(gpu, fast);
+        if let Some(speed) = speed {
+            set_speed(gpu, speed);
         }
         if let (Some(level), Some(backlight)) = (level, &backlight) {
             backlight.set(level);
@@ -162,13 +172,18 @@ fn work(
 }
 
 /// Sets the slowest step the governor may choose. The fastest one is limited by PID 1.
-fn set_fast(gpu: &Path, fast: bool) {
+fn set_speed(gpu: &Path, speed: Speed) {
     let steps = text(gpu.join("gpu_available_frequencies")).unwrap_or_default();
     let count = |lowest: u64| {
         let fits = |step: &&str| step.parse().is_ok_and(|step: u64| step >= lowest);
         steps.split_whitespace().filter(fits).count()
     };
-    if let Some(step) = count(if fast { SMOOTH } else { 1 }).checked_sub(1) {
+    let step = match speed {
+        Speed::Rest => count(1).checked_sub(1),
+        Speed::Smooth => count(SMOOTH).checked_sub(1),
+        Speed::Full => text(gpu.join("max_pwrlevel")).and_then(|step| step.parse().ok()),
+    };
+    if let Some(step) = step {
         let _ = fs::write(gpu.join("min_pwrlevel"), step.to_string());
     }
 }
@@ -331,10 +346,13 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let steps = "1100000000 900000000 832000000 734000000 160000000 \n";
         fs::write(dir.join("gpu_available_frequencies"), steps).unwrap();
-        set_fast(&dir, true);
+        set_speed(&dir, Speed::Smooth);
         assert_eq!(text(dir.join("min_pwrlevel")).unwrap(), "2");
-        set_fast(&dir, false);
+        set_speed(&dir, Speed::Rest);
         assert_eq!(text(dir.join("min_pwrlevel")).unwrap(), "4");
+        fs::write(dir.join("max_pwrlevel"), "1\n").unwrap();
+        set_speed(&dir, Speed::Full);
+        assert_eq!(text(dir.join("min_pwrlevel")).unwrap(), "1");
         fs::remove_dir_all(&dir).unwrap();
     }
 }
