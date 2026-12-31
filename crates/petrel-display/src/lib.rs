@@ -46,6 +46,7 @@ pub struct Screen {
     properties: Properties,
     /// A frame was handed to the kernel and is not on the screen yet.
     pending: bool,
+    last_flip: Duration,
 }
 
 /// Memory to draw a frame into: rows of `stride` pixels, each 0x00RRGGBB.
@@ -159,6 +160,7 @@ impl Screen {
             next: 0,
             properties,
             pending: false,
+            last_flip: Duration::ZERO,
         })
     }
 
@@ -249,7 +251,14 @@ impl Screen {
         for event in self.card.receive_events()? {
             if let Event::PageFlip(flip) = event {
                 self.pending = false;
-                time = Some(flip.duration);
+                // The phone's driver gives every frame the same time. Then the time the message
+                // arrived has to do.
+                time = Some(if flip.duration > self.last_flip {
+                    flip.duration
+                } else {
+                    now()
+                });
+                self.last_flip = self.last_flip.max(flip.duration);
             }
         }
         Ok(time)
@@ -261,6 +270,11 @@ impl AsFd for Screen {
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.card.as_fd()
     }
+}
+
+fn now() -> Duration {
+    let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+    Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
 }
 
 struct Properties {

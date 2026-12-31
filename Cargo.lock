@@ -210,6 +210,7 @@ name = "petrel-display"
 version = "0.0.1"
 dependencies = [
  "drm",
+ "rustix",
 ]
 
 [[package]]

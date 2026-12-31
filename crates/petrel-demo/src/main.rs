@@ -36,16 +36,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     let (width, height) = screen.size();
     println!("modes: {:?}", screen.modes()?);
     println!("using {width}x{height} at {} Hz", screen.refresh_rate());
-    let mut touch = match Touch::open() {
-        Ok(touch) => {
-            println!("touch: {}", touch.name());
-            Some(touch)
-        }
-        Err(error) => {
-            println!("touch: {error}");
-            None
-        }
-    };
+    // The phone's touch driver starts only after the screen is on, so this is tried again below.
+    let mut touch = Touch::open().ok();
+    let mut last_try = Instant::now();
 
     let mut picture = Picture::new(width, height);
     let began = Instant::now();
@@ -65,6 +58,13 @@ fn main() -> Result<(), Box<dyn Error>> {
                 times.shown
             );
             return Err("the display stopped".into());
+        }
+        if touch.is_none() && last_try.elapsed() > Duration::from_millis(500) {
+            touch = Touch::open().ok();
+            last_try = Instant::now();
+            if touch.is_some() {
+                println!("touch panel found after {} ms", ms(began.elapsed()));
+            }
         }
         if touched && let Some(touch) = &mut touch {
             reports += u32::from(touch.update()?);
@@ -91,7 +91,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     println!("{}", times.summary());
-    println!("touch: {reports} reports, at most {most_fingers} finger(s)");
+    let name = touch.as_ref().map_or("no panel", |touch| touch.name());
+    println!("touch: {name}, {reports} reports, at most {most_fingers} finger(s)");
     Ok(())
 }
 
