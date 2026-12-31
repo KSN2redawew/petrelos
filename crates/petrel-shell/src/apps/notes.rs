@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Notes. They are kept in memory until PetrelOS restarts.
+//! Notes. They are kept in memory until PetrelOS restarts, and can be saved to Files as texts.
+
+use std::path::PathBuf;
 
 use petrel_render::{Align, Look, Painter, Rect, rgb};
 
-use crate::apps::App;
+use crate::apps::{App, NOTES};
+use crate::files::{Contents, DOCUMENTS, FileAnswer, FileCommand, last};
 use crate::ui::{Feel, Id, Key, Kind, Stack, Style, Ui, id, nth};
+use crate::wifi::{fit, readable};
 use crate::{BOLD, HEIGHT, MARGIN, MEDIUM, Phase, REGULAR, WIDTH, faded, icons, lerp, time};
 
 const SIZE: f32 = 18.0;
@@ -90,6 +94,29 @@ struct Note {
     /// Local time of the last change.
     changed: Option<i64>,
     gone: bool,
+    file: Saved,
+}
+
+/// The file that a note was saved to.
+#[derive(Default)]
+struct Saved {
+    path: Option<PathBuf>,
+    /// It has all that was written.
+    whole: bool,
+    /// The question whose answer it waits for.
+    waits: Option<u64>,
+    trouble: Option<String>,
+}
+
+/// What a text shall be called: like its first line.
+fn file_name(text: &str) -> String {
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty());
+    let name = readable(&line.unwrap_or_default().replace('/', "-"), 48);
+    // One that begins with a dot is meant to be hidden.
+    match name.trim_matches(['.', ' ']) {
+        "" => "Note.txt".to_owned(),
+        name => format!("{name}.txt"),
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -242,6 +269,7 @@ impl Notes {
                     writing: Writing::default(),
                     changed: ui.system.wall,
                     gone: false,
+                    file: Saved::default(),
                 },
             );
             self.step = Some(Some(Page::Note(self.made)));
@@ -262,6 +290,8 @@ impl Notes {
             note.writing.press(key);
             if note.writing.text.len() != long {
                 note.changed = wall;
+                note.file.whole = false;
+                note.file.trouble = None;
             }
         }
         let t = ui.theme;
@@ -315,11 +345,61 @@ impl Notes {
             }
             TOP + lines.len() as f32 * LINE + 40.0
         });
+        if ui.system.has_files {
+            keep(ui, scroll, &mut self.notes[at]);
+        }
         if went {
             self.step = Some(None);
             ui.unfocus();
         }
     }
+}
+
+/// Saves a note to Files, beside its title, and tells where it is.
+fn keep(ui: &mut Ui, page: Id, note: &mut Note) {
+    let t = ui.theme;
+    let empty = note.writing.text.trim().is_empty();
+    let ready = !empty && !note.file.whole && note.file.waits.is_none();
+    let offset = ui.scrolled(page);
+    let at = (WIDTH - 42.0, 109.0 - offset.clamp(0.0, 47.0));
+    let come = ui.to(nth(page, 1), f32::from(u8::from(!empty)), 0.24, 1.0);
+    let deaf = ui.deaf;
+    ui.deaf |= !ready;
+    let mut save = false;
+    ui.group((0.0, 0.0), 1.0, at, come.clamp(0.0, 1.0), |ui| {
+        let icon = if note.file.whole {
+            icons::CHECK
+        } else {
+            icons::SAVE
+        };
+        save = ui.round(nth(page, 2), at, 44.0, icon, Style::Quiet);
+    });
+    ui.deaf = deaf;
+    if save {
+        let contents = Contents::Text(note.writing.text.clone());
+        let command = match note.file.path.clone() {
+            Some(path) => FileCommand::Write { path, contents },
+            None => FileCommand::Save {
+                folder: DOCUMENTS.into(),
+                name: file_name(&note.writing.text).into(),
+                contents,
+            },
+        };
+        note.file.waits = Some(ui.system.ask_files(NOTES, command));
+        note.file.whole = true;
+        note.file.trouble = None;
+    }
+    let (text, color) = match (&note.file.trouble, &note.file.path) {
+        (Some(why), _) => (format!("Not saved. {why}"), t.alert),
+        (None, Some(path)) if note.file.whole => {
+            (format!("Saved in Documents as {}", last(path)), t.soft)
+        }
+        _ => return,
+    };
+    let shown = 1.0 - (offset / 20.0).clamp(0.0, 1.0);
+    let text = fit(ui.p, &text, 13.5, MEDIUM, WIDTH - 88.0);
+    let color = faded(color, shown);
+    ui.p.text(61.0, 77.0, &text, 13.5, MEDIUM, color, Align::Left);
 }
 
 /// The width of a line as it is drawn, with the space between its letters.
@@ -362,6 +442,21 @@ impl App for Notes {
     }
 
     fn show(&mut self, ui: &mut Ui) {
+        while let Some((number, answer)) = ui.system.file_answer(NOTES) {
+            let ours = |note: &&mut Note| note.file.waits == Some(number);
+            if let FileAnswer::Done(result) = answer
+                && let Some(note) = self.notes.iter_mut().find(ours)
+            {
+                note.file.waits = None;
+                match result {
+                    Ok(path) => note.file.path = Some(path),
+                    Err(why) => {
+                        ui.feel(Feel::Heavy);
+                        (note.file.whole, note.file.trouble) = (false, Some(why));
+                    }
+                }
+            }
+        }
         let mut pages = std::mem::replace(&mut self.pages, Stack::new(Page::List));
         let before = pages.front();
         pages.show(ui, |ui, page| match page {
@@ -405,6 +500,7 @@ impl App for Notes {
                     },
                     changed: Some(1_798_744_500),
                     gone: false,
+                    file: Saved::default(),
                 });
             }
         }
@@ -435,6 +531,27 @@ mod tests {
             writing.press(Key::Delete);
         }
         assert_eq!((writing.text.as_str(), writing.cursor), ("x", 0));
+    }
+
+    #[test]
+    fn the_longest_date_leaves_room_for_the_button() {
+        let (mut scene, mut text) = (petrel_render::Scene::default(), petrel_render::Text::new());
+        let p = &mut Painter::over(&mut scene, &mut text, (1440, 3168), 3.6);
+        for month in 0..12 {
+            let day = time::day((30 + month * 30) * 86_400);
+            let wide = p.width(&day, 38.0, crate::HEAVY);
+            assert!(60.0 + wide < WIDTH - 42.0 - 22.0, "{day} is {wide} wide");
+        }
+    }
+
+    #[test]
+    fn a_file_is_called_like_its_first_line() {
+        assert_eq!(file_name("\n  Milk, bread \nand"), "Milk, bread.txt");
+        assert_eq!(file_name("a/b/../c"), "a-b-..-c.txt");
+        assert_eq!(file_name("..."), "Note.txt");
+        assert_eq!(file_name(""), "Note.txt");
+        assert_eq!(file_name(".profile"), "profile.txt");
+        assert!(file_name(&"é".repeat(300)).len() < 255);
     }
 
     #[test]

@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Drawing with as many fingers as there are.
+//! Drawing with as many fingers as there are. A drawing can be saved to Files as a picture.
 
 use petrel_motion::Spring;
 use petrel_render::{Align, Color, Look, Rect, rgb};
 
-use crate::apps::App;
+use crate::apps::{App, DRAW};
+use crate::files::{Contents, Drawing, DrawnLine, FileAnswer, FileCommand, PICTURES, last};
 use crate::ui::{Feel, Id, Style, Ui, id, nth};
+use crate::wifi::fit;
 use crate::{HEIGHT, MEDIUM, Phase, WIDTH, faded, icons, lerp};
 
 /// 0 stands for the ink of the page, so that it can be seen in the dark too.
@@ -15,6 +17,10 @@ const COLORS: [u32; 7] = [
 const WIDTHS: [f32; 3] = [3.0, 7.0, 16.0];
 /// What the renderer can take in one frame, with room for everything else.
 const MOST: usize = 13_000;
+/// How long it tells where a drawing was saved, in seconds.
+const STAY: f64 = 4.0;
+/// The part of the screen that is the paper.
+const PAPER: Rect = Rect::new(0.0, 48.0, WIDTH, HEIGHT - 48.0 - 40.0);
 const CANVAS: Id = id("canvas");
 
 struct Point {
@@ -36,6 +42,12 @@ pub(crate) struct Draw {
     strokes: Vec<Stroke>,
     color: usize,
     wide: usize,
+    /// Everything that is there was saved.
+    saved: bool,
+    /// The question whose answer it waits for.
+    waits: Option<u64>,
+    /// Where it was saved or why not, whether it is bad news, and since when it is known.
+    news: Option<(String, bool, f64)>,
 }
 
 impl Draw {
@@ -44,6 +56,93 @@ impl Draw {
             strokes: Vec::new(),
             color: 1,
             wide: 1,
+            saved: false,
+            waits: None,
+            news: None,
+        }
+    }
+
+    /// The drawing as it is seen now.
+    fn sheet(&self, ui: &Ui) -> Drawing {
+        let mut lines = Vec::new();
+        let onto = |p: &Point| (p.x - PAPER.x, p.y - PAPER.y);
+        for stroke in &self.strokes {
+            if stroke.shown.target() == 0.0 {
+                continue; // it is being taken back
+            }
+            let color = color(ui, stroke.color);
+            if let [only] = stroke.points.as_slice() {
+                lines.push(DrawnLine {
+                    from: onto(only),
+                    to: onto(only),
+                    width: only.wide * 1.2,
+                    color,
+                });
+            }
+            lines.extend(stroke.points.windows(2).map(|pair| DrawnLine {
+                from: onto(&pair[0]),
+                to: onto(&pair[1]),
+                width: (pair[0].wide + pair[1].wide) / 2.0,
+                color,
+            }));
+        }
+        Drawing {
+            width: PAPER.w,
+            height: PAPER.h,
+            paper: ui.theme.card,
+            lines,
+        }
+    }
+
+    /// The button that saves it.
+    fn keep(&mut self, ui: &mut Ui, at: (f32, f32)) {
+        let some = self.strokes.iter().any(|s| s.shown.target() > 0.0);
+        let ready = some && !self.saved && self.waits.is_none();
+        let lit = ui.to(id("can save"), f32::from(u8::from(some)), 0.24, 1.0);
+        let deaf = ui.deaf;
+        ui.deaf |= !ready;
+        let mut save = false;
+        ui.group((0.0, 0.0), 1.0, at, lerp(0.35, 1.0, lit), |ui| {
+            let icon = if self.saved && some {
+                icons::CHECK
+            } else {
+                icons::SAVE
+            };
+            save = ui.round(id("save"), at, 42.0, icon, Style::Quiet);
+        });
+        ui.deaf = deaf;
+        if save {
+            let command = FileCommand::Save {
+                folder: PICTURES.into(),
+                name: "Drawing.png".into(),
+                contents: Contents::Drawing(self.sheet(ui)),
+            };
+            self.waits = Some(ui.system.ask_files(DRAW, command));
+            self.saved = true;
+        }
+    }
+
+    fn listen(&mut self, ui: &mut Ui) {
+        while let Some((number, answer)) = ui.system.file_answer(DRAW) {
+            if self.waits != Some(number) {
+                continue;
+            }
+            self.waits = None;
+            if let FileAnswer::Done(result) = answer {
+                self.saved &= result.is_ok();
+                let bad = result.is_err();
+                let text = match result {
+                    Ok(path) => format!("Saved in Pictures as {}", last(&path)),
+                    Err(why) => format!("Not saved. {why}"),
+                };
+                self.news = Some((text, bad, ui.now()));
+            }
+        }
+        if let Some((_, _, since)) = self.news {
+            ui.each_second();
+            if ui.now() - since > STAY {
+                self.news = None;
+            }
         }
     }
 
@@ -96,16 +195,17 @@ fn color(ui: &Ui, i: usize) -> Color {
 
 impl App for Draw {
     fn show(&mut self, ui: &mut Ui) {
+        self.listen(ui);
         let t = ui.theme;
         let all = Rect::new(0.0, 0.0, WIDTH, HEIGHT);
         ui.p.shape(all, Look::paint(t.card, 0.0));
         let used: usize = self.strokes.iter().map(|stroke| stroke.points.len()).sum();
         let full = used >= MOST;
-        let canvas = Rect::new(0.0, 48.0, WIDTH, HEIGHT - 48.0 - 40.0);
-        for s in ui.drag(CANVAS, canvas) {
+        for s in ui.drag(CANVAS, PAPER) {
             let own = |stroke: &&mut Stroke| stroke.finger == Some(s.finger);
             match s.phase {
                 Phase::Down if !full => {
+                    self.saved = false;
                     let mut stroke = Stroke {
                         points: Vec::new(),
                         color: self.color,
@@ -117,6 +217,7 @@ impl App for Draw {
                     self.strokes.push(stroke);
                 }
                 Phase::Move if !full => {
+                    self.saved = false;
                     if let Some(stroke) = self.strokes.iter_mut().find(own) {
                         Self::add(stroke, s.x, s.y);
                     }
@@ -145,11 +246,17 @@ impl App for Draw {
         }
         self.strokes
             .retain(|stroke| stroke.shown.value() > 0.0 || stroke.shown.target() > 0.0);
+        if let Some((text, bad, _)) = &self.news {
+            let text = fit(ui.p, text, 15.0, MEDIUM, WIDTH - 40.0);
+            let color = if *bad { t.alert } else { t.soft };
+            let x = WIDTH / 2.0;
+            ui.p.text(x, 74.0, &text, 15.0, MEDIUM, color, Align::Center);
+        }
         if self.strokes.is_empty() {
             let hint = "Draw with one finger, or with all ten";
             let color = faded(t.ink, 0.35);
             ui.p.text(WIDTH / 2.0, 380.0, hint, 17.0, MEDIUM, color, Align::Center);
-        } else if full {
+        } else if full && self.news.is_none() {
             let hint = "The page is full";
             ui.p.text(
                 WIDTH / 2.0,
@@ -210,6 +317,9 @@ impl App for Draw {
                     ui.p.line((x - 9.0, y + 3.0), (x + 9.0, y - 3.0), wide, ink);
                 }
                 let y = bar.y + 82.0;
+                if ui.system.has_files {
+                    self.keep(ui, (bar.x + bar.w - 132.0, y));
+                }
                 let there = |stroke: &&mut Stroke| stroke.shown.target() > 0.0;
                 if ui.round(
                     id("undo"),
@@ -220,6 +330,7 @@ impl App for Draw {
                 ) && let Some(last) = self.strokes.iter_mut().rev().find(there)
                 {
                     last.shown.set_target(0.0);
+                    self.saved = false;
                 }
                 if ui.round(
                     id("clear"),

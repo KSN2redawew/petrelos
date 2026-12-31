@@ -6,10 +6,13 @@ mod calendar;
 mod check;
 mod clock;
 mod draw;
+mod files;
 mod glide;
 mod monitor;
 mod notes;
 mod settings;
+mod sheet;
+mod viewer;
 mod wifi;
 
 use petrel_render::Icon;
@@ -52,7 +55,7 @@ const fn info(name: &'static str, icon: Icon, color: u32) -> Info {
 }
 
 /// In the order in which they are on the home screen at first: four in the dock, then the rest.
-pub(crate) const APPS: [Info; 9] = [
+pub(crate) const APPS: [Info; 10] = [
     info("Clock", icons::CLOCK, 0x1B5263),
     info("Notes", icons::NOTES, 0xB08429),
     info("Draw", icons::DRAW, 0xB9654B),
@@ -62,9 +65,13 @@ pub(crate) const APPS: [Info; 9] = [
     info("Monitor", icons::MONITOR, 0x3B7350),
     info("Glide", icons::BIRD, 0x2C7F86),
     info("Test", icons::PULSE, 0x6A5A8C),
+    info("Files", icons::FOLDER, 0x3F6E9A),
 ];
 pub(crate) const CLOCK: usize = 0;
+pub(crate) const NOTES: usize = 1;
+pub(crate) const DRAW: usize = 2;
 pub(crate) const SETTINGS: usize = 3;
+pub(crate) const FILES: usize = 9;
 
 pub(crate) fn all() -> Vec<Box<dyn App>> {
     vec![
@@ -77,5 +84,6 @@ pub(crate) fn all() -> Vec<Box<dyn App>> {
         Box::new(monitor::Monitor::new()),
         Box::new(glide::Glide::new()),
         Box::new(check::Check::new()),
+        Box::new(files::Files::new()),
     ]
 }

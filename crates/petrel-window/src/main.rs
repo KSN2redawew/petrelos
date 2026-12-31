@@ -4,6 +4,7 @@
 //!   petrel-window                       a window; the mouse is a finger, Escape the power key
 //!   petrel-window shot <dir> [state]..  pictures at the phone's resolution
 
+mod folder;
 mod shot;
 mod vulkan;
 
@@ -11,6 +12,7 @@ use std::error::Error;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use petrel_files::Files;
 use petrel_shell::{HEIGHT, Key, Meter, Phase, Request, Shell, WIDTH};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -19,6 +21,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key as Pressed, NamedKey};
 use winit::window::{Window, WindowId};
 
+use folder::Folder;
 use vulkan::Surface;
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -28,9 +31,16 @@ fn main() -> Result<(), Box<dyn Error>> {
         return shot::save(folder.as_ref(), &arguments[2..]);
     }
     let events = EventLoop::new()?;
+    // A folder of its own plays the phone's root, so that nothing of the PC can be reached.
+    let folder = Folder::new()?;
+    let bell = events.create_proxy();
+    let files = Files::start(folder.path().to_owned(), move || {
+        let _ = bell.send_event(());
+    });
     events.set_control_flow(ControlFlow::Wait);
     let mut app = App {
         shell: Shell::new(),
+        files,
         meter: Meter::default(),
         view: None,
         began: Instant::now(),
@@ -65,6 +75,7 @@ fn zone() -> i64 {
 
 struct App {
     shell: Shell,
+    files: Files,
     meter: Meter,
     view: Option<(Surface, Arc<Window>)>,
     began: Instant,
@@ -163,9 +174,12 @@ impl App {
             }
         }
         let size = window.inner_size();
+        self.files.exchange(&mut self.shell);
         let moving = surface.draw((size.width, size.height), &mut self.shell, dt.min(0.05))?;
         self.last = moving.then_some(now);
-        if moving || self.power.is_some() {
+        // What was asked for in this frame goes out at once, also if it was the last one for now.
+        let news = self.files.exchange(&mut self.shell);
+        if moving || news || self.power.is_some() {
             window.request_redraw();
         }
         Ok(())
@@ -186,6 +200,13 @@ impl ApplicationHandler for App {
             if let Some((_, window)) = &self.view {
                 window.request_redraw();
             }
+        }
+    }
+
+    /// There is news about files.
+    fn user_event(&mut self, _: &ActiveEventLoop, (): ()) {
+        if let Some((_, window)) = &self.view {
+            window.request_redraw();
         }
     }
 

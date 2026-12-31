@@ -1246,6 +1246,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "petrel-files"
+version = "0.0.1"
+dependencies = [
+ "petrel-render",
+ "petrel-shell",
+ "png",
+ "rustix 1.1.7",
+]
+
+[[package]]
 name = "petrel-gpu"
 version = "0.0.1"
 dependencies = [
@@ -1336,6 +1346,7 @@ version = "0.0.1"
 dependencies = [
  "ash",
  "petrel-display",
+ "petrel-files",
  "petrel-gpu",
  "petrel-haptics",
  "petrel-input",
@@ -1368,6 +1379,7 @@ version = "0.0.1"
 dependencies = [
  "ash",
  "ash-window",
+ "petrel-files",
  "petrel-render",
  "petrel-shell",
  "png",

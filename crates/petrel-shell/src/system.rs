@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What all of the interface shares: the settings, and what goes on in the background.
 
-use petrel_render::{Color, Land, rgb};
+use std::sync::Arc;
+
+use petrel_render::{Color, Land, Photo, rgb};
+
+use crate::files::{Asker, FileAnswer, FileCommand, Work};
 
 /// The colours to choose from for what stands out.
 pub(crate) const ACCENTS: [(&str, u32); 6] = [
@@ -266,6 +270,15 @@ pub(crate) struct System {
     /// The page with the networks is on the screen.
     pub watches_wifi: bool,
     pub next_scan: f64,
+    /// Whether there is somebody who does what the shell asks for with files.
+    pub has_files: bool,
+    /// What copies, moves or deletes.
+    pub work: Option<Work>,
+    /// The picture from a file that is shown in this frame.
+    pub photo: Option<Arc<Photo>>,
+    file_commands: Vec<(Asker, FileCommand)>,
+    file_answers: Vec<(Asker, FileAnswer)>,
+    asked: u64,
 }
 
 impl System {
@@ -310,6 +323,12 @@ impl System {
             wifi_commands: Vec::new(),
             watches_wifi: false,
             next_scan: 0.0,
+            has_files: false,
+            work: None,
+            photo: None,
+            file_commands: Vec::new(),
+            file_answers: Vec::new(),
+            asked: 0,
         }
     }
 
@@ -320,6 +339,35 @@ impl System {
     /// UTC, if the time is known.
     pub fn utc(&self) -> Option<i64> {
         self.wall.map(|wall| wall - self.zone * 60)
+    }
+
+    /// Asks for something to be done with files. The answer comes later, with this number.
+    pub fn ask_files(&mut self, app: usize, command: FileCommand) -> u64 {
+        self.asked += 1;
+        let number = self.asked;
+        self.file_commands.push((Asker { app, number }, command));
+        number
+    }
+
+    /// The next answer for an app, and the number of its question.
+    pub fn file_answer(&mut self, app: usize) -> Option<(u64, FileAnswer)> {
+        let answers = &mut self.file_answers;
+        let at = answers.iter().position(|(asker, _)| asker.app == app)?;
+        let (asker, answer) = answers.remove(at);
+        Some((asker.number, answer))
+    }
+
+    pub fn take_file_commands(&mut self) -> Vec<(Asker, FileCommand)> {
+        std::mem::take(&mut self.file_commands)
+    }
+
+    /// True if there is something new.
+    pub fn tell_files(&mut self, answers: Vec<(Asker, FileAnswer)>, work: Option<Work>) -> bool {
+        let new = !answers.is_empty() || self.work != work || !self.has_files;
+        self.has_files = true;
+        self.file_answers.extend(answers);
+        self.work = work;
+        new
     }
 
     /// How fast animations go.

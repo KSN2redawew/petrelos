@@ -3,6 +3,7 @@
 //!
 //! `MONKEY=5000 cargo test -p petrel-shell monkey` plays more rounds than usual.
 
+use crate::filing::Disk;
 use crate::system::{TIMES, Timer};
 use crate::tests::{BOTTOM, Phone};
 use crate::{Charge, HEIGHT, Phase, Request, WIDTH, apps::APPS, keyboard};
@@ -52,9 +53,12 @@ struct Monkey {
 impl Monkey {
     fn new(seed: u64) -> Self {
         let mut random = Random::new(seed);
-        let poses = ["home", "lock", "recents", "settings", "notes", "draw"];
+        let poses = [
+            "home", "lock", "recents", "settings", "notes", "draw", "files", "files",
+        ];
         let mut phone = Phone::new(poses[random.below(poses.len())]);
         phone.shell.set_can_vibrate();
+        phone.disk = Some(Disk::new());
         phone.shell.set_can_light();
         phone.shell.set_measurement("");
         if random.below(4) == 0 {

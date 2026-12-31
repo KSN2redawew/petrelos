@@ -1436,6 +1436,7 @@ impl Stage {
             "monitor" => Some(6),
             "glide" | "flying" => Some(7),
             "test" | "touch" => Some(8),
+            "files" => Some(9),
             _ => None,
         };
         let (mut lock, mut pull) = (1.0, 0.0);

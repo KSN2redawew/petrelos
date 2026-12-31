@@ -7,6 +7,7 @@
 
 mod apps;
 mod controls;
+mod files;
 mod home;
 mod icons;
 mod keyboard;
@@ -26,7 +27,13 @@ use stage::Stage;
 use system::{LANDS, System, Timer};
 use ui::Memory;
 
+pub use files::{
+    Asker, Contents, DOCUMENTS, DOWNLOADS, Details, Drawing, DrawnLine, FileAnswer, FileCommand,
+    FileEntry, FileKind, HOME, Listing, Opened, PICTURES, Sort, Space, Verb, View, Work, Zone,
+    bytes, label,
+};
 pub use meter::Meter;
+pub use petrel_render::Photo;
 pub use system::{Charge, Health, Link, Network, Problem, Request, Security, Wifi, WifiCommand};
 pub use ui::{Feel, Key};
 
@@ -199,6 +206,17 @@ impl Shell {
         self.system.take_wifi_commands()
     }
 
+    /// What shall be done with files since the last call.
+    pub fn file_commands(&mut self) -> Vec<(Asker, FileCommand)> {
+        self.system.take_file_commands()
+    }
+
+    /// What came of it, and what is still going on. Before the first call there are no files, and
+    /// nothing in the shell offers any. True if the picture changes with it.
+    pub fn set_files(&mut self, answers: Vec<(Asker, FileAnswer)>, work: Option<Work>) -> bool {
+        self.system.tell_files(answers, work)
+    }
+
     /// Tells that the phone has a motor that works.
     pub fn set_can_vibrate(&mut self) {
         self.system.can_vibrate = true;
@@ -308,6 +326,7 @@ impl Shell {
             "wifi",
             "wifi-password",
             "controls-wifi",
+            "files",
         ] {
             go(&mut new(pose));
         }
@@ -392,6 +411,7 @@ impl Shell {
         self.memory.begin(dt);
         self.system.wants_readings = false;
         self.system.wants_health = false;
+        self.system.photo = None;
         let watched = std::mem::take(&mut self.system.watches_wifi);
         self.dark.set_target(f64::from(u8::from(self.system.dark)));
         self.dark.advance(dt);
@@ -424,6 +444,7 @@ impl Shell {
             self.stage
                 .front(&mut p, &mut self.memory, &mut self.system, theme);
         }
+        scene.set_photo(self.system.photo.clone());
         if self.system.watches_wifi && !watched {
             self.system.next_scan = 0.0;
         }
@@ -452,6 +473,8 @@ impl Shell {
     }
 }
 
+#[cfg(test)]
+mod filing;
 #[cfg(test)]
 mod monkey;
 #[cfg(test)]
