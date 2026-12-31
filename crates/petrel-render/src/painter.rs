@@ -2,8 +2,8 @@
 //! Adds things to a scene, in points. Everything can be moved, scaled and faded as a group.
 
 use crate::scene::{
-    Color, FUSED, GLYPH, Item, KINDS, LINE, Light, Look, MEMBER, PICTURE, Rect, SHADOW, SHAPE,
-    Scene,
+    Color, FUSED, GLYPH, Item, KINDS, LINE, Light, Look, MEMBER, OF_PHOTO, PICTURE, PLATE, Photo,
+    Rect, SHADOW, SHAPE, Scene,
 };
 use crate::text::{Face, Icon, Slot, Text};
 
@@ -216,6 +216,21 @@ impl<'a> Painter<'a> {
         let r = self.pixels(rect);
         let look = [radius * self.place.scale, PICTURE, -1.0];
         self.push(r, tint, look, [1.0, 0.0, 0.0, 1.0]);
+    }
+
+    /// Shows a photo in a rectangle. It is the one that `Scene::set_photo` gets for this frame.
+    pub fn photo(&mut self, rect: Rect, photo: &Photo) {
+        // The renderer's copy is larger than the photo. All of it is laid out, and cut to the photo.
+        let whole = Rect::new(
+            rect.x,
+            rect.y,
+            rect.w * PLATE as f32 / photo.size.0 as f32,
+            rect.h * PLATE as f32 / photo.size.1 as f32,
+        );
+        let before = self.enter_clip(rect);
+        let r = self.pixels(whole);
+        self.push(r, [0.0; 4], [0.0, PICTURE, -1.0], [1.0, 0.0, 0.0, OF_PHOTO]);
+        self.leave(before);
     }
 
     pub fn shape(&mut self, rect: Rect, look: Look) {

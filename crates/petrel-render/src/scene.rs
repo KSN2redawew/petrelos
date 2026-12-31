@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What to draw. A frame is a list of items, rebuilt from the state of the interface each time.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use bytemuck::{Pod, Zeroable};
 
 use crate::paper::Paper;
@@ -135,18 +138,64 @@ impl Look {
     }
 }
 
+/// A picture from a file.
+#[derive(Debug)]
+pub struct Photo {
+    pub(crate) id: u64,
+    pub(crate) size: (u32, u32),
+    /// Red, green, blue and an unused byte for each pixel, row by row.
+    pub(crate) pixels: Vec<u8>,
+}
+
+impl Photo {
+    /// How wide and how tall one can be. There is room for one more pixel at the edges.
+    pub const MOST: u32 = PLATE - 1;
+
+    /// `None` if the pixels do not fit the size, or the size does not fit the renderer.
+    pub fn new(size: (u32, u32), pixels: Vec<u8>) -> Option<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let fits = (1..=Self::MOST).contains(&size.0) && (1..=Self::MOST).contains(&size.1);
+        let whole = pixels.len() == size.0 as usize * size.1 as usize * 4;
+        (fits && whole).then(|| Self {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            size,
+            pixels,
+        })
+    }
+
+    pub fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    pub fn pixels(&self) -> &[u8] {
+        &self.pixels
+    }
+}
+
+/// How wide and how tall the renderer's own copy of a photo is.
+pub(crate) const PLATE: u32 = 2048;
+/// In the last number of a picture's item: it shows the photo.
+pub(crate) const OF_PHOTO: f32 = 2.0;
+
 /// Two layers. When `over` has anything in it, `world` is drawn first and can be blurred behind it.
 #[derive(Clone, Default)]
 pub struct Scene {
     pub(crate) world: Vec<Item>,
     pub(crate) over: Vec<Item>,
     pub(crate) paper: Option<Paper>,
+    pub(crate) photo: Option<Arc<Photo>>,
 }
 
 impl Scene {
     /// The wallpaper. It is painted again only when it changes.
     pub fn set_paper(&mut self, paper: Paper) {
         self.paper = Some(paper);
+    }
+
+    /// The photo that `Painter::photo` shows. A new one takes a few frames to arrive on the GPU, and is
+    /// not drawn before.
+    pub fn set_photo(&mut self, photo: Option<Arc<Photo>>) {
+        self.photo = photo;
     }
 
     pub fn clear(&mut self) {
