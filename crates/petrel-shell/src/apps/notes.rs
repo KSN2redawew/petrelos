@@ -486,6 +486,35 @@ impl App for Notes {
         texts.collect::<Vec<_>>().join("|")
     }
 
+    fn find(&self, words: &str) -> Vec<(String, String, String)> {
+        let there = self.notes.iter().filter(|note| !note.gone);
+        let fits = there.filter(|note| {
+            let text = note.writing.text.to_lowercase();
+            words.split_whitespace().all(|word| text.contains(word))
+        });
+        let named = fits.map(|note| {
+            let lines = note.writing.text.lines();
+            let mut lines = lines
+                .map(|line| readable(line.trim(), 80))
+                .filter(|l| !l.is_empty());
+            let title = lines.next().unwrap_or_default();
+            let detail = lines.next().unwrap_or_else(|| "Note".to_owned());
+            (title, detail, note.key.to_string())
+        });
+        named.collect()
+    }
+
+    fn visit(&mut self, page: &str) {
+        let key = page.parse().ok();
+        let note = self
+            .notes
+            .iter()
+            .find(|note| Some(note.key) == key && !note.gone);
+        if let Some(note) = note {
+            self.pages.jump(&[Page::List, Page::Note(note.key)]);
+        }
+    }
+
     fn keep(&self) -> String {
         let notes = self.notes.iter().filter(|note| !note.gone);
         let lines = notes.map(|note| {

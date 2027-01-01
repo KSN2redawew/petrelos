@@ -16,7 +16,20 @@ use crate::folder::Folder;
 use crate::vulkan::{Context, host_buffer};
 
 const SIZE: (u32, u32) = (1440, 3168);
-const STATES: [&str; 65] = [
+const STATES: [&str; 78] = [
+    "looks",
+    "alarm",
+    "alarm-edit",
+    "alarm-rings",
+    "search",
+    "search-typed",
+    "told-home",
+    "told-lock",
+    "told-controls",
+    "styled-home",
+    "styled-lock",
+    "warm-home",
+    "photo-home",
     "lock",
     "asking",
     "unlocking",

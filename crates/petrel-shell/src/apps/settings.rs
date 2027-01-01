@@ -608,11 +608,7 @@ impl App for Settings {
 
     fn visit(&mut self, page: &str) {
         self.closed();
-        if page == "wifi" {
-            self.pages.jump(&[Page::Main, Page::Wifi]);
-        } else if page == "bluetooth" {
-            self.pages.jump(&[Page::Main, Page::Bluetooth]);
-        }
+        self.pose(page);
     }
 
     fn show(&mut self, ui: &mut Ui) {

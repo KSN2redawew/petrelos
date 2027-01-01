@@ -11,6 +11,7 @@ mod apps;
 mod bluetooth;
 mod controls;
 mod files;
+mod find;
 mod home;
 mod icons;
 mod keep;

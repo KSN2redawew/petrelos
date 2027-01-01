@@ -150,7 +150,7 @@ pub(super) fn home(ui: &mut Ui) {
         ui.system.taste.names = !on;
     }
     ui.space(6.0);
-    ui.note("Hold an icon to move it. At the side of the screen it goes to the next page.");
+    ui.note("Hold an icon to move it. At the side of the screen it goes to the next page. Swipe up on the home screen to see all apps and to search.");
 }
 
 /// How the time looks on the lock screen, and what is written below it.

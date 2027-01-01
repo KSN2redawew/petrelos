@@ -1776,3 +1776,50 @@ fn wrong_passcodes_have_to_wait() {
     phone.rest();
     assert_eq!(phone.showing(), "home");
 }
+
+#[test]
+fn searching_finds_opens_and_goes_away() {
+    let mut phone = Phone::new("home");
+    phone.rest();
+    let up = |phone: &mut Phone| {
+        phone.swipe((200.0, 420.0), (200.0, 120.0), 0.12);
+        phone.rest();
+        assert_eq!(phone.showing(), "search");
+        assert!(phone.shell.memory.focus.is_some());
+    };
+    let write = |phone: &mut Phone, text: &str| {
+        for c in text.chars() {
+            phone.shell.write(Key::Char(c));
+        }
+        phone.rest();
+    };
+    up(&mut phone);
+    write(&mut phone, "calen");
+    phone.shell.write(Key::Enter);
+    phone.rest();
+    assert_eq!(phone.showing(), "Calendar");
+    phone.close();
+    phone.rest();
+    // It begins with an empty line, and the bottom edge closes it.
+    up(&mut phone);
+    write(&mut phone, "2+3");
+    phone.tap((WIDTH / 2.0, 150.0));
+    phone.rest();
+    assert_eq!(phone.showing(), "Calculator");
+    assert_eq!(phone.shell.stage.text(5), "2+3");
+    phone.close();
+    phone.rest();
+    up(&mut phone);
+    phone.swipe((200.0, BOTTOM), (200.0, 500.0), 0.12);
+    phone.rest();
+    assert_eq!(phone.showing(), "home");
+    assert!(phone.shell.memory.focus.is_none());
+    // A swipe may begin on an icon, and a small one does nothing.
+    let (x, y) = phone.shell.stage.icon(8);
+    phone.swipe((x, y), (x, y - 300.0), 0.12);
+    phone.rest();
+    assert_eq!(phone.showing(), "search");
+    phone.shell.lock();
+    phone.rest();
+    assert_eq!(phone.showing(), "lock");
+}

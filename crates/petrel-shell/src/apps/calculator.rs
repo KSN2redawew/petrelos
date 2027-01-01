@@ -20,6 +20,29 @@ fn operator(c: char) -> bool {
     matches!(c, '+' | '−' | '×' | '÷')
 }
 
+/// As it is typed on a keyboard, with other signs than here.
+fn from_keyboard(text: &str) -> String {
+    let signs = text.chars().filter(|c| *c != ' ').map(|c| match c {
+        '*' | 'x' => '×',
+        '/' | ':' => '÷',
+        '-' => '−',
+        ',' => '.',
+        c => c,
+    });
+    signs.collect()
+}
+
+/// What something comes to that somebody searches for, if there is anything to work out.
+pub(crate) fn calculate(text: &str) -> Option<String> {
+    let typed = from_keyboard(text);
+    let sum = typed.len() <= LONGEST && typed.contains(|c: char| c.is_ascii_digit());
+    let sum = Calculator {
+        typed: if sum { typed } else { String::new() },
+        done: false,
+    };
+    sum.result()
+}
+
 impl Calculator {
     #[cfg(test)]
     fn typed(&self) -> &str {
@@ -211,6 +234,11 @@ const WIDE: f32 = (WIDTH - MARGIN * 2.0 - GAP * 3.0) / 4.0;
 impl App for Calculator {
     fn closed(&mut self) {
         *self = Self::default();
+    }
+
+    fn visit(&mut self, page: &str) {
+        self.typed = from_keyboard(page);
+        self.done = false;
     }
 
     #[cfg(test)]

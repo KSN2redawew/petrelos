@@ -155,3 +155,6 @@ pub const BELL: Icon =
 pub const BATTERY: Icon = line(
     "M5 7.500h11.500a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2zM21.300 10.500v3M6.500 11v2",
 );
+/// A magnifying glass.
+pub const SEARCH: Icon =
+    line("M10.800 4.300a6.500 6.500 0 1 0 0 13a6.500 6.500 0 1 0 0-13zM15.600 15.600l4.600 4.600");
