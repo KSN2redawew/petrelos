@@ -533,7 +533,10 @@ impl System {
 
     /// What rings, and since when.
     pub fn bell(&self) -> Option<(Bell, f64)> {
-        let alarm = || (self.alarms.rings).map(|(minute, since)| (Bell::Alarm(minute), since));
+        let alarm = || {
+            let ring = self.alarms.rings.as_ref()?;
+            Some((Bell::Alarm(ring.minute), ring.since))
+        };
         match self.timer {
             Timer::Rings { since } => Some((Bell::Timer, since)),
             _ => alarm(),

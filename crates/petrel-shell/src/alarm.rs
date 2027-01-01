@@ -106,8 +106,18 @@ pub(crate) fn until(from: i64, to: i64) -> String {
 #[derive(Default)]
 pub(crate) struct Alarms {
     pub list: Vec<Alarm>,
-    /// What rings: its minute, and since when on the clock that never jumps.
-    pub rings: Option<(u32, f64)>,
+    pub rings: Option<Ring>,
+}
+
+/// What rings.
+#[derive(Clone, Debug)]
+pub(crate) struct Ring {
+    /// What the newest one is set to.
+    pub minute: u32,
+    /// All that ring: another one can begin before the first one is stopped.
+    pub keys: Vec<u32>,
+    /// Since when, on the clock that never jumps.
+    pub since: f64,
 }
 
 /// What came of looking at the clock.
@@ -120,11 +130,23 @@ pub(crate) enum News {
 }
 
 impl Alarms {
+    /// The `i`th one rings, for tests.
+    #[cfg(test)]
+    pub fn ring(&mut self, i: usize, since: f64) {
+        let alarm = &self.list[i];
+        self.rings = Some(Ring {
+            minute: alarm.minute,
+            keys: vec![alarm.key],
+            since,
+        });
+    }
+
     /// The clock went on from `before` to `wall`. `now` is the time on the clock that never jumps.
     pub fn check(&mut self, before: Option<i64>, wall: Option<i64>, now: f64) -> News {
-        if let Some((minute, since)) = self.rings
-            && now - since > PATIENCE
+        if let Some(ring) = &self.rings
+            && now - ring.since > PATIENCE
         {
+            let minute = ring.minute;
             self.stop();
             return News::Missed(minute);
         }
@@ -138,7 +160,15 @@ impl Alarms {
         for alarm in &mut self.list {
             if alarm.next(before).is_some_and(|time| time <= wall) {
                 alarm.again = None;
-                self.rings = Some((alarm.minute, now));
+                let before = self.rings.take().map(|ring| ring.keys);
+                let mut keys = before.unwrap_or_default();
+                keys.retain(|&key| key != alarm.key);
+                keys.push(alarm.key);
+                self.rings = Some(Ring {
+                    minute: alarm.minute,
+                    keys,
+                    since: now,
+                });
                 news = News::Rings;
             }
         }
@@ -147,22 +177,24 @@ impl Alarms {
 
     /// Ends what rings. One that does not repeat is switched off.
     pub fn stop(&mut self) {
-        if let Some((minute, _)) = self.rings.take() {
-            for alarm in self.list.iter_mut().filter(|alarm| alarm.minute == minute) {
-                alarm.on &= alarm.repeats();
-                alarm.again = None;
-            }
+        for alarm in self.rang() {
+            alarm.on &= alarm.repeats();
+            alarm.again = None;
         }
     }
 
     /// Lets it ring again a little later.
     pub fn put_off(&mut self, wall: Option<i64>) {
-        if let Some((minute, _)) = self.rings.take() {
-            let mut rang = self.list.iter_mut().filter(|alarm| alarm.minute == minute);
-            if let Some(alarm) = rang.find(|alarm| alarm.on) {
-                alarm.again = wall.map(|wall| wall + SNOOZE);
-            }
+        for alarm in self.rang().filter(|alarm| alarm.on) {
+            alarm.again = wall.map(|wall| wall + SNOOZE);
         }
+    }
+
+    /// Those that rang. They do not any more.
+    fn rang(&mut self) -> impl Iterator<Item = &mut Alarm> {
+        let keys = self.rings.take().map_or(Vec::new(), |ring| ring.keys);
+        let all = self.list.iter_mut();
+        all.filter(move |alarm| keys.contains(&alarm.key))
     }
 
     /// The next time any of them rings.
@@ -213,6 +245,31 @@ mod tests {
         alarms.stop();
         assert!(!alarms.list[0].on);
         assert_eq!(look(&mut alarms, seven + DAY), News::Nothing);
+    }
+
+    #[test]
+    fn each_alarm_is_its_own() {
+        // Two at the same time on different days, and one a minute later.
+        let mut alarms = Alarms::default();
+        for (minute, day) in [(420, 4), (420, 3), (421, 3)] {
+            let mut alarm = Alarm::new(minute);
+            alarm.days[day] = true;
+            alarms.list.push(alarm);
+        }
+        alarms.list[2].days = [false; 7];
+        let seven = at(0, 7, 0);
+        assert_eq!(alarms.check(Some(seven - 1), Some(seven), 0.0), News::Rings);
+        alarms.put_off(Some(seven));
+        let again: Vec<bool> = alarms.list.iter().map(|own| own.again.is_some()).collect();
+        assert_eq!(again, [false, true, false], "only the one of today");
+        // The next one begins while this one still rings.
+        alarms.list[1].again = None;
+        alarms.list[1].days = [false; 7];
+        alarms.check(Some(seven - 1), Some(seven), 0.0);
+        alarms.check(Some(seven + 59), Some(seven + 60), 60.0);
+        alarms.stop();
+        let on: Vec<bool> = alarms.list.iter().map(|own| own.on).collect();
+        assert_eq!(on, [true, false, false], "both are over");
     }
 
     #[test]

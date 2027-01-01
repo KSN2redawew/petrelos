@@ -1523,7 +1523,9 @@ impl App for Files {
 
     fn show(&mut self, ui: &mut Ui) {
         self.listen(ui);
+        // A text that could not be saved comes back first.
         if !self.dialog.open
+            && self.step.is_none()
             && let Some(path) = self.wanted.take()
         {
             if std::mem::take(&mut self.wants_folder) {

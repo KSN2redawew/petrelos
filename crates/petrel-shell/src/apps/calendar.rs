@@ -379,7 +379,10 @@ impl App for Calendar {
     /// The number of a day.
     fn visit(&mut self, page: &str) {
         if let Ok(day) = page.parse::<i64>() {
-            *self = Self::new();
+            // What somebody is writing stays in front.
+            if self.pages.front() == Page::Months {
+                *self = Self::new();
+            }
             self.chosen = Some(day);
             let (_, month, year) = time::date(day * DAY);
             self.at.jump((year * 12 + month as i64 - 1) as f64);

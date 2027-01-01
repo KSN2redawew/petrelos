@@ -156,6 +156,11 @@ pub(super) fn home(ui: &mut Ui) {
 
 /// How the time looks on the lock screen, and what is written below it.
 pub(super) fn lock(ui: &mut Ui, message: &mut Writing) {
+    // The page may be new, or the line have come from an earlier shell.
+    if !ui.focused(id("message")) && message.text != ui.system.taste.message {
+        message.text.clone_from(&ui.system.taste.message);
+        message.cursor = message.text.len();
+    }
     let stage = Rect::new(MARGIN - 4.0, ui.y, WIDTH - MARGIN * 2.0 + 8.0, 148.0);
     let chosen = ui.system.taste.clock;
     ui.rounded(stage, 24.0, |ui| {

@@ -225,7 +225,10 @@ impl Monkey {
                 }
                 4 => {
                     let now = self.phone.now;
-                    self.phone.shell.system.alarms.rings = Some((400, now));
+                    let alarms = &mut self.phone.shell.system.alarms;
+                    alarms.list.truncate(3);
+                    alarms.list.push(crate::alarm::Alarm::new(400));
+                    alarms.ring(0, now);
                 }
                 _ => self.phone.shell.system.timeout = TIMES[self.random.below(4)].1,
             },
