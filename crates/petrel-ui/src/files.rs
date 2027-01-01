@@ -121,9 +121,9 @@ mod tests {
         shell.pose("files");
         let (mut scene, mut text) = (Scene::default(), Text::new());
         shell.frame(1.0 / 120.0, &mut scene, &mut text, (1440, 3168));
-        files.exchange(&mut shell);
-        // The part for Android apps rings the same bell, so the first time may be for that.
-        let (mut woke, mut news) = (true, false);
+        // The answer may be there at once. Otherwise the bell rings, but the part for Android apps has
+        // the same one, so the first time may be for that.
+        let (mut woke, mut news) = (true, files.exchange(&mut shell));
         while woke && !news {
             woke = wakes(&files, 10);
             news = files.exchange(&mut shell);
