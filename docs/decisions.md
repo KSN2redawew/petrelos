@@ -4,7 +4,7 @@ Newest first. Each entry says what was decided, why, and what it rests on.
 
 ## 2027-01-01: What the user set up outlives a restart of the interface
 
-The interface can be replaced and can fail while the phone goes on. So it writes settings, the passcode, alarms, events, timers, notes, icon places and installed apps to `/run/petrel/kept`, and the next one reads them (`keep.rs`). That file is in memory and only root can read it. Restarting the phone still forgets all of it, because nothing may be written to its storage. Drawings are not kept.
+The interface can be replaced and can fail while the phone goes on. So it writes settings, the passcode, alarms, events, timers, notes, drawings, icon places and installed apps to `/run/petrel/kept`, and the next one reads them (`keep.rs`). That file is in memory and only root can read it. Restarting the phone still forgets all of it, because nothing may be written to its storage.
 
 What rings goes on ringing. Times are kept by the wall clock, because the clock that never jumps begins anew. Everything read is checked: a damaged file costs what is damaged, and nothing else.
 

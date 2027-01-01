@@ -1947,7 +1947,7 @@ impl Stage {
             | "gadget" | "pairing" | "pairing-code" | "pairing-type" | "developer" | "about"
             | "power" => Some(3),
             "calendar" | "event" => Some(4),
-            "calculator" | "opening" | "lifting" | "covering" => Some(5),
+            "calculator" | "calculator-used" | "opening" | "lifting" | "covering" => Some(5),
             "monitor" => Some(6),
             "glide" | "flying" => Some(7),
             "test" | "touch" => Some(8),
