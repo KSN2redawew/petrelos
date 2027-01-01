@@ -879,6 +879,51 @@ impl App for Web {
         self.field.set("");
     }
 
+    fn visit(&mut self, page: &str) {
+        self.step = Some(Step::Open(page.to_owned(), false));
+    }
+
+    /// Only bookmarks: where somebody was is nobody's business.
+    fn find(&self, words: &str) -> Vec<(String, String, String)> {
+        let fits = |entry: &&Entry| {
+            let text = format!("{} {}", entry.title, entry.url).to_lowercase();
+            words.split_whitespace().all(|word| text.contains(word))
+        };
+        let found = self.marks.iter().filter(fits);
+        found
+            .map(|entry| (entry.title.clone(), host(&entry.url), entry.url.clone()))
+            .collect()
+    }
+
+    fn keep(&self) -> String {
+        let line = |sort, entry: &Entry| format!("{sort}\t{}\t{}\n", entry.url, entry.title);
+        let marks = self.marks.iter().map(|entry| line("mark", entry));
+        marks
+            .chain(self.past.iter().map(|entry| line("past", entry)))
+            .collect()
+    }
+
+    fn restore(&mut self, kept: &str) {
+        for line in kept.lines() {
+            let mut parts = line.splitn(3, '\t');
+            let (Some(sort), Some(url), Some(title)) = (parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            let (list, most) = match sort {
+                "mark" => (&mut self.marks, MOST_MARKS),
+                "past" => (&mut self.past, MOST_PAST),
+                _ => continue,
+            };
+            if list.len() < most && url.starts_with("http") {
+                list.push(Entry {
+                    title: title.to_owned(),
+                    url: url.to_owned(),
+                });
+            }
+        }
+    }
+
     fn pose(&mut self, name: &str) {
         poses::pose(self, name);
     }
@@ -908,3 +953,23 @@ impl App for Web {
 mod poses;
 #[cfg(test)]
 pub(crate) use poses::example;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bookmarks_and_history_are_taken_over() {
+        let mut web = Web::new();
+        web.pose("web");
+        let mut next = Web::new();
+        next.restore(&(web.keep() + "mark\tjavascript:x\ta\nmark\nodd\t\t\n"));
+        assert_eq!((next.marks.len(), next.past.len()), (2, 2));
+        assert_eq!(next.keep(), web.keep());
+        // Search finds a bookmark by any words of it, and leads there.
+        let found = next.find("sea example.com");
+        assert_eq!(found.len(), 1);
+        next.visit(&found[0].2);
+        assert!(matches!(next.step, Some(Step::Open(url, false)) if url == web.marks[0].url));
+    }
+}

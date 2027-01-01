@@ -9,6 +9,7 @@ use petrel_render::{Align, Behind, Glass, Look, Painter, Rect, Veil, mix, rgb};
 
 use crate::apps::{self, ALL, APPS, App, CLOCK, FILES, SETTINGS, WEATHER, WEB, time_left};
 use crate::controls::{self, Controls, Part};
+use crate::find::{Find, TRAVEL};
 use crate::home::Home;
 use crate::keyboard::Keyboard;
 use crate::notices::{Goal, IN_CONTROLS, ON_LOCK, Scene};
@@ -120,6 +121,11 @@ enum Grip {
     },
     /// From the bottom edge of the home screen.
     Rise,
+    /// The page that searches. `edge` is whether it was taken at the bottom edge.
+    Find {
+        from: f64,
+        edge: bool,
+    },
 }
 
 struct Touch {
@@ -166,6 +172,11 @@ pub(crate) struct Stage {
     barred: f64,
     /// What rings, or did last.
     bell: Bell,
+    /// How far the page is there that searches.
+    search: Spring,
+    find: Find,
+    /// It was just opened.
+    begins: bool,
     /// The small sign at the top that something still runs.
     pill: Spring,
     /// What the held power key offers.
@@ -270,6 +281,9 @@ impl Stage {
             wrong: 0,
             barred: 0.0,
             bell: Bell::Timer,
+            search: Spring::new(0.0, 0.36, 0.92),
+            find: Find::default(),
+            begins: false,
             pill: Spring::new(0.0, 0.36, 0.8),
             menu: Spring::new(0.0, 0.36, 1.0),
             wake: Spring::new(1.0, 0.34, 1.0),
@@ -342,6 +356,23 @@ impl Stage {
         }
     }
 
+    pub fn places(&self) -> impl Iterator<Item = usize> {
+        self.home.places()
+    }
+
+    /// What apps want to have back after the interface began anew.
+    pub fn kept(&self) -> impl Iterator<Item = (usize, String)> {
+        let apps = self.apps.iter().take(APPS.len()).enumerate();
+        apps.map(|(i, app)| (i, app.keep()))
+    }
+
+    pub fn restore(&mut self, places: &[(usize, usize)], kept: &[String]) {
+        self.home.restore(places);
+        for (app, kept) in self.apps.iter_mut().zip(kept) {
+            app.restore(kept);
+        }
+    }
+
     pub fn launch(&mut self, i: usize) {
         self.open(i);
     }
@@ -370,6 +401,8 @@ impl Stage {
             "power menu"
         } else if self.pull.target() == 1.0 {
             "controls"
+        } else if self.search.target() == 1.0 {
+            "search"
         } else if self.pad.target() == 1.0 {
             "passcode"
         } else if self.lock.target() == 0.0 {
@@ -417,6 +450,7 @@ impl Stage {
         self.pad.jump(0.0);
         self.rise.jump(0.0);
         self.pull.jump(0.0);
+        self.search.jump(0.0);
         self.menu.jump(0.0);
         self.then = None;
         self.typed.clear();
@@ -666,6 +700,7 @@ impl Stage {
             &mut self.pad,
             &mut self.rise,
             &mut self.pull,
+            &mut self.search,
             &mut self.alert,
             &mut self.pill,
             &mut self.menu,
@@ -736,6 +771,15 @@ impl Stage {
                     }
                 }
             }
+        } else if self.search.target() == 1.0 && y >= 52.0 {
+            let edge = y > HEIGHT - EDGE;
+            if !edge && memory.down(finger, x, y, time) {
+                return;
+            }
+            Grip::Find {
+                from: self.search.value(),
+                edge,
+            }
         } else if self.pad.target() == 1.0 {
             if memory.down(finger, x, y, time) {
                 return;
@@ -779,6 +823,7 @@ impl Stage {
             Grip::Lock { .. } if system.passcode.is_some() => {}
             Grip::Lock { from } => self.lock.hold(from),
             Grip::Pull { from, .. } => self.pull.hold(from),
+            Grip::Find { from, .. } => self.search.hold(from),
             Grip::App | Grip::Cards { .. } => {
                 memory.let_go(time);
                 let app = matches!(grip, Grip::App);
@@ -895,6 +940,16 @@ impl Stage {
                     part: None,
                 };
                 self.pull.hold(self.pull.value());
+            }
+            Grip::Home if -my > 14.0 && -my > mx.abs() => {
+                touch.y0 = y;
+                let from = self.search.value();
+                touch.grip = Grip::Find { from, edge: false };
+                self.search.hold(from);
+            }
+            Grip::Find { from, edge } => {
+                let way = if edge { -my.abs() } else { -my };
+                self.search.hold(past(from + way / TRAVEL, 0.1).max(0.0));
             }
             Grip::Home if mx.abs() > 12.0 && mx.abs() > my.abs() => {
                 touch.x0 = x;
@@ -1101,9 +1156,29 @@ impl Stage {
                 }
             }
             Grip::Rise => self.rise.release(0.0),
+            Grip::Find { .. } if tapped => {
+                self.search.release(0.0);
+                self.stop_search(memory);
+            }
+            Grip::Find { edge, .. } => {
+                let speed = if edge { -vy.abs() } else { -vy };
+                let was = self.search.target() == 1.0;
+                settle(&mut self.search, speed / TRAVEL);
+                if self.search.target() == 0.0 {
+                    self.stop_search(memory);
+                } else if !was {
+                    self.begins = true;
+                }
+            }
             Grip::Pages { from } => self.home.let_go(system, from, vx),
             Grip::Home => {}
         }
+    }
+
+    fn stop_search(&mut self, memory: &mut Memory) {
+        self.search.set_target(0.0);
+        self.begins = false;
+        memory.focus = None;
     }
 
     /// Takes the app as the front one that a flick would bring to the middle.
@@ -1248,7 +1323,8 @@ impl Stage {
         let blur = ui.system.blur;
         let lock = self.lock.value() as f32;
         let pad = self.pad.value() as f32;
-        let pull = (self.pull.value() as f32).clamp(0.0, 1.0);
+        // Both come in front of everything.
+        let pull = self.pull.value().max(self.search.value()).clamp(0.0, 1.0) as f32;
         let l = lock.clamp(0.0, 1.0);
         let shown = ease(part(lock, 0.30, 1.0));
         let a = self.most_open().clamp(0.0, 1.0) * shown;
@@ -1563,7 +1639,10 @@ impl Stage {
 
     /// Whether something is in front of everything else.
     pub fn has_front(&self) -> bool {
-        self.pull.value() > 0.001 || self.alert.value() > 0.002 || self.menu.value() > 0.002
+        self.pull.value() > 0.001
+            || self.search.value() > 0.001
+            || self.alert.value() > 0.002
+            || self.menu.value() > 0.002
     }
 
     /// The controls and messages, over a blurred picture of the rest.
@@ -1572,7 +1651,8 @@ impl Stage {
         self.held_tile(ui);
         let pull = self.pull.value() as f32;
         let menu = (self.menu.value() as f32).clamp(0.0, 1.0);
-        let q = pull.clamp(0.0, 1.0).max(menu);
+        let search = (self.search.value() as f32).clamp(0.0, 1.0);
+        let q = pull.clamp(0.0, 1.0).max(menu).max(search);
         // White pages need more shade than the wallpaper does.
         let shade = lerp(0.40, 0.66, self.covered());
         let shade = if ui.system.blur { shade } else { shade + 0.2 };
@@ -1582,6 +1662,9 @@ impl Stage {
             tint: rgb(0x04161E, near * shade),
         };
         ui.p.veil(Behind::Front, veil);
+        if search > 0.001 {
+            self.searching(ui, search, pull);
+        }
         if pull > 0.001 {
             let day = day(ui.system);
             self.controls.draw(ui.p, pull, &day);
@@ -1589,6 +1672,34 @@ impl Stage {
         self.status(ui);
         self.power_menu(ui, menu);
         self.ring(ui);
+    }
+
+    /// The page that searches comes from below, and makes way for the controls.
+    fn searching(&mut self, ui: &mut Ui, search: f32, pull: f32) {
+        let free = self.alert.target() == 0.0 && self.menu.target() == 0.0;
+        let open = self.search.target() == 1.0 && self.pull.target() == 0.0 && free;
+        let accent = ui.theme.accent;
+        let theme = std::mem::replace(&mut ui.theme, Theme::new(1.0, accent));
+        ui.deaf = !open || pull > 0.1;
+        ui.front = true;
+        if std::mem::take(&mut self.begins) {
+            self.find.open(ui);
+        }
+        let come = ease(part(search, 0.1, 0.9)) * (1.0 - part(pull, 0.0, 0.4));
+        let mut goal = None;
+        ui.group((0.0, (1.0 - search) * 120.0), 1.0, (0.0, 0.0), come, |ui| {
+            goal = self.find.show(ui, &self.apps);
+        });
+        if Keyboard::hides(ui) {
+            ui.unfocus();
+        }
+        self.keyboard.show(ui);
+        (ui.front, ui.deaf, ui.theme) = (false, false, theme);
+        if goal.is_some() {
+            ui.unfocus();
+            self.search.set_target(0.0);
+            ui.system.visit = goal;
+        }
     }
 
     /// The buttons come out of the edge where the power key is, one after the other.
@@ -1816,12 +1927,11 @@ impl Stage {
             "clock" | "stopwatch" | "timer" | "alarm" | "alarm-edit" => Some(0),
             "notes" | "writing" => Some(1),
             "draw" => Some(2),
-            "settings" | "display" | "look" | "looks" | "wallpaper" | "movement" | "locking"
-            | "passcode" | "time" | "wifi" | "wifi-password" | "bluetooth" | "gadget"
-            | "pairing" | "pairing-code" | "pairing-type" | "developer" | "about" | "power" => {
-                Some(3)
-            }
-            "calendar" => Some(4),
+            "settings" | "display" | "look" | "looks" | "tiles" | "wallpaper" | "movement"
+            | "locking" | "passcode" | "time" | "wifi" | "wifi-password" | "bluetooth"
+            | "gadget" | "pairing" | "pairing-code" | "pairing-type" | "developer" | "about"
+            | "power" => Some(3),
+            "calendar" | "event" => Some(4),
             "calculator" | "opening" | "lifting" | "covering" => Some(5),
             "monitor" => Some(6),
             "glide" | "flying" => Some(7),
@@ -1833,8 +1943,18 @@ impl Stage {
         };
         let (mut lock, mut pull) = (1.0, 0.0);
         self.pad.jump(0.0);
+        self.search.jump(0.0);
         match name {
             "lock" => lock = 0.0,
+            "search" | "search-typed" => {
+                self.search.jump(1.0);
+                self.begins = name == "search";
+                if name == "search-typed" {
+                    for c in "ca".chars() {
+                        self.find.typed.press(crate::Key::Char(c));
+                    }
+                }
+            }
             "asking" => {
                 lock = 0.0;
                 self.pad.jump(far.unwrap_or(1.0));

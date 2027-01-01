@@ -116,7 +116,7 @@ pub(crate) fn notice(answer: &NetAnswer) -> Option<Notice> {
         Err(why) => ("A download failed".to_owned(), plain(why), (WEB, None)),
     };
     Some(Notice {
-        about: "download",
+        about: "download".into(),
         icon: icons::SAVE,
         color: APPS[WEB].color,
         title,

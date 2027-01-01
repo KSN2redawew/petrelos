@@ -5,10 +5,12 @@ use std::sync::Arc;
 
 use petrel_render::{Color, Land, Photo, rgb};
 
+use crate::WALLPAPER;
 use crate::alarm::Alarms;
 use crate::android::Guests;
 use crate::bluetooth::Blue;
-use crate::files::{Asker, FileAnswer, FileCommand, Work};
+use crate::events::Events;
+use crate::files::{Asker, FileAnswer, FileCommand, View, Work};
 use crate::net::Net;
 use crate::taste::{Taste, hued};
 
@@ -264,6 +266,9 @@ pub(crate) struct System {
     pub passcode: Option<String>,
     pub timer: Timer,
     pub alarms: Alarms,
+    pub events: Events,
+    /// Something is worth a light screen.
+    pub lights_up: bool,
     pub stopwatch: Stopwatch,
     /// Seconds since 1970 in local time, if that is known.
     pub wall: Option<i64>,
@@ -334,6 +339,8 @@ impl System {
             passcode: None,
             timer: Timer::Off,
             alarms: Alarms::default(),
+            events: Events::default(),
+            lights_up: false,
             stopwatch: Stopwatch::default(),
             wall: None,
             readings: Vec::new(),
@@ -397,7 +404,16 @@ impl System {
     pub fn tell_files(&mut self, answers: Vec<(Asker, FileAnswer)>, work: Option<Work>) -> bool {
         let new = !answers.is_empty() || self.work != work || !self.has_files;
         self.has_files = true;
-        self.file_answers.extend(answers);
+        for (asker, answer) in answers {
+            match answer {
+                FileAnswer::Opened(Ok(opened)) if asker.app == WALLPAPER => {
+                    if let View::Picture { photo, .. } = opened.view {
+                        self.taste.picture = Some(photo);
+                    }
+                }
+                _ => self.file_answers.push((asker, answer)),
+            }
+        }
         self.work = work;
         new
     }

@@ -10,9 +10,12 @@ mod android;
 mod apps;
 mod bluetooth;
 mod controls;
+mod events;
 mod files;
+mod find;
 mod home;
 mod icons;
+mod keep;
 mod keyboard;
 mod meter;
 mod net;
@@ -55,6 +58,9 @@ pub use petrel_render::{Photo, Stamp};
 pub use reading::{Block, BlockKind, Found, Offer, Picture, Run, WebPage, WebPicture};
 pub use system::{Charge, Health, Link, Network, Problem, Request, Security, Wifi, WifiCommand};
 pub use ui::{Feel, Key};
+
+/// Who asks for the picture of the wallpaper.
+const WALLPAPER: usize = usize::MAX;
 
 /// The screen in points. The phone has 1440 x 3168 pixels.
 pub const WIDTH: f32 = 396.0;
@@ -152,7 +158,7 @@ impl Shell {
         if let alarm::News::Missed(minute) = alarms {
             let at = time::minute(i64::from(minute) * 60, self.system.long_hours);
             let notice = Notice {
-                about: "alarm",
+                about: "alarm".into(),
                 icon: icons::BELL,
                 color: 0xC8503A,
                 title: "Missed alarm".to_owned(),
@@ -161,6 +167,26 @@ impl Shell {
             };
             self.notices.post(notice, &self.system, false);
         }
+        for (event, day) in self.system.events.check(before, wall) {
+            let long = self.system.long_hours;
+            let today = wall.map_or(day, |wall| wall.div_euclid(86_400));
+            let when = match event.minute {
+                Some(minute) => format!("at {}", time::minute(i64::from(minute) * 60, long)),
+                None => "all day".to_owned(),
+            };
+            let day_name = if day == today { "Today" } else { "Tomorrow" };
+            let notice = Notice {
+                about: format!("event {} {day}", event.title).into(),
+                icon: icons::CALENDAR,
+                color: 0x9C4560,
+                title: event.title,
+                text: format!("{day_name}, {when}"),
+                goal: Some((apps::CALENDAR, Some(day.to_string()))),
+            };
+            self.notices.post(notice, &self.system, false);
+            self.memory.feels.push(Feel::Heavy);
+            self.system.lights_up = true;
+        }
         let rings = self.system.check_timer(now) | (alarms != alarm::News::Nothing);
         let (was, is) = (taste::is_night(before), taste::is_night(wall));
         if self.system.taste.follows_night && was != is {
@@ -168,6 +194,7 @@ impl Shell {
         }
         rings
             || answered
+            || self.system.lights_up
             || leaves
             || before != wall && (minute(before) != minute(wall) || self.memory.seconds)
     }
@@ -175,6 +202,11 @@ impl Shell {
     /// Something is over and says so, also if the screen is off.
     pub fn rings(&self) -> bool {
         self.system.bell().is_some()
+    }
+
+    /// Something happened for which the screen shall come on. True once.
+    pub fn lights_up(&mut self) -> bool {
+        std::mem::take(&mut self.system.lights_up)
     }
 
     /// Names and values for the page about this phone. True if the picture changes with them.
@@ -266,7 +298,7 @@ impl Shell {
             wifi.present && wifi.on && !self.system.watches_wifi,
         ) {
             let notice = Notice {
-                about: "wifi",
+                about: "wifi".into(),
                 icon: icons::WIFI,
                 color: apps::WIFI_COLOR,
                 title: crate::wifi::name(&name),
@@ -311,7 +343,7 @@ impl Shell {
             .or_else(|| Some((differs(&before, &after).filter(|_| on)?, "Disconnected")));
         if let Some((title, text)) = news {
             let notice = Notice {
-                about: "bluetooth",
+                about: "bluetooth".into(),
                 icon: icons::BLUETOOTH,
                 color: apps::BLUETOOTH_COLOR,
                 title,
@@ -343,7 +375,7 @@ impl Shell {
     pub fn shot_saved(&mut self, result: Result<PathBuf, String>) {
         if let Ok(path) = &result {
             let notice = Notice {
-                about: "shot",
+                about: "shot".into(),
                 icon: icons::PICTURE,
                 color: 0x2C7F86,
                 title: "Screenshot saved".to_owned(),
@@ -387,7 +419,7 @@ impl Shell {
                 Err(why) => (not, why),
             };
             let notice = Notice {
-                about: "files",
+                about: "files".into(),
                 icon: icons::FOLDER,
                 color: 0x3F6E9A,
                 title: title.to_owned(),
@@ -416,7 +448,7 @@ impl Shell {
         {
             let works = android.failed.is_none();
             let notice = Notice {
-                about: "install",
+                about: "install".into(),
                 icon: icons::PACKAGE,
                 color: 0x3B7350,
                 title: name,
@@ -675,6 +707,21 @@ impl Shell {
             self.pose_notices();
             return known;
         }
+        if name == "calendar" {
+            for (title, by, minute) in [
+                ("Ferry to the island", 0, Some(1250)),
+                ("Holidays", 0, None),
+                ("Dentist", 5, Some(600)),
+            ] {
+                self.system.events.list.push(events::Event {
+                    title: title.to_owned(),
+                    day: 20_818 + by,
+                    minute,
+                    reminds: 1,
+                    repeat: events::Repeat::Once,
+                });
+            }
+        }
         if name == "alarm-rings" {
             self.system.alarms.rings = Some((405, -0.6));
         }
@@ -683,8 +730,8 @@ impl Shell {
 
     /// Made up, for pictures.
     fn pose_notices(&mut self) {
-        let example = |about, icon, color, title: &str, text: &str| Notice {
-            about,
+        let example = |about: &'static str, icon, color, title: &str, text: &str| Notice {
+            about: about.into(),
             icon,
             color,
             title: title.to_owned(),

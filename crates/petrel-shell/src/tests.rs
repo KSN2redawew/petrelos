@@ -924,6 +924,13 @@ fn without_a_radio_there_is_no_wifi() {
         assert_eq!(without.scene.len(), told.scene.len(), "{pose}");
         told.shell.set_wifi(radio());
         told.rest();
+        if pose == "settings" {
+            // The list is longer than the screen, so it is the first row that tells.
+            told.tap((200.0, 177.0));
+            told.rest();
+            assert!(told.shell.system.watches_wifi);
+            continue;
+        }
         let more = told.scene.len() > without.scene.len();
         assert_eq!(more, pose != "home", "{pose}");
         told.shell.set_time(told.now + 60.0, None);
@@ -1776,4 +1783,120 @@ fn wrong_passcodes_have_to_wait() {
     phone.enter("2580");
     phone.rest();
     assert_eq!(phone.showing(), "home");
+}
+
+#[test]
+fn searching_finds_opens_and_goes_away() {
+    let mut phone = Phone::new("home");
+    phone.rest();
+    let up = |phone: &mut Phone| {
+        phone.swipe((200.0, 420.0), (200.0, 120.0), 0.12);
+        phone.rest();
+        assert_eq!(phone.showing(), "search");
+        assert!(phone.shell.memory.focus.is_some());
+    };
+    let write = |phone: &mut Phone, text: &str| {
+        for c in text.chars() {
+            phone.shell.write(Key::Char(c));
+        }
+        phone.rest();
+    };
+    up(&mut phone);
+    write(&mut phone, "calen");
+    phone.shell.write(Key::Enter);
+    phone.rest();
+    assert_eq!(phone.showing(), "Calendar");
+    phone.close();
+    phone.rest();
+    // It begins with an empty line, and the bottom edge closes it.
+    up(&mut phone);
+    write(&mut phone, "2+3");
+    phone.tap((WIDTH / 2.0, 150.0));
+    phone.rest();
+    assert_eq!(phone.showing(), "Calculator");
+    assert_eq!(phone.shell.stage.text(5), "2+3");
+    phone.close();
+    phone.rest();
+    up(&mut phone);
+    phone.swipe((200.0, BOTTOM), (200.0, 500.0), 0.12);
+    phone.rest();
+    assert_eq!(phone.showing(), "home");
+    assert!(phone.shell.memory.focus.is_none());
+    // A swipe may begin on an icon, and a small one does nothing.
+    let (x, y) = phone.shell.stage.icon(8);
+    phone.swipe((x, y), (x, y - 300.0), 0.12);
+    phone.rest();
+    assert_eq!(phone.showing(), "search");
+    phone.shell.lock();
+    phone.rest();
+    assert_eq!(phone.showing(), "lock");
+}
+
+#[test]
+fn tiles_can_be_others() {
+    let mut phone = Phone::new("tiles");
+    phone.rest();
+    // The second place, and then a kind that was not there. Later one that was.
+    let second = (WIDTH / 2.0 - 46.0, 200.0);
+    phone.tap(second);
+    phone.rest();
+    let before = phone.shell.system.taste.tiles;
+    let row = |i: usize| (WIDTH / 2.0, 148.0 + 196.0 + 14.0 + 29.0 + i as f32 * 58.0);
+    phone.tap(row(4));
+    phone.rest();
+    let after = phone.shell.system.taste.tiles;
+    assert_eq!((after[1], after[4]), (before[4], before[1]));
+    phone.shell.system.taste.tiles = [11, 12, 13, 0, 1, 2, 3, 4];
+    phone.swipe((200.0, 10.0), (200.0, 500.0), 0.2);
+    phone.rest();
+    for slot in 0..3 {
+        phone.tap(controls::tile(slot).center());
+        phone.rest();
+    }
+    let taste = &phone.shell.system.taste;
+    assert!(taste.quiet && taste.tone == 3 && taste.warm == taste::When::Always);
+    assert_eq!(phone.showing(), "controls");
+}
+
+#[test]
+fn an_event_is_written_and_reminds() {
+    let mut phone = Phone::new("home");
+    phone.rest();
+    phone.open(4);
+    phone.rest();
+    phone.tap((WIDTH - MARGIN - 38.0, 528.0 + 8.0 + 39.0));
+    phone.rest();
+    assert!(phone.shell.memory.focus.is_some());
+    for c in "Ferry".chars() {
+        phone.shell.write(Key::Char(c));
+    }
+    phone.shell.write(Key::Enter);
+    phone.rest();
+    // The page is longer than the screen.
+    phone.swipe((60.0, 560.0), (60.0, 200.0), 0.3);
+    phone.rest();
+    for y in (HEIGHT as usize / 2..HEIGHT as usize - 50)
+        .step_by(24)
+        .rev()
+    {
+        if phone.shell.system.events.list.is_empty() {
+            phone.tap((WIDTH / 2.0, y as f32));
+            phone.rest();
+        }
+    }
+    let event = phone.shell.system.events.list[0].clone();
+    assert_eq!((event.title.as_str(), event.day), ("Ferry", 20_818));
+    assert_eq!(phone.shell.stage.text(4), "");
+    phone.shell.system.events.list[0].minute = Some(19 * 60 + 27);
+    phone.shell.lock();
+    phone.shell.feels();
+    for _ in 0..130 {
+        phone.now += 1.0;
+        phone
+            .shell
+            .set_time(phone.now, Some(1_798_744_500 + phone.now as i64));
+    }
+    assert_eq!(phone.shell.notices.titles(), ["Ferry"]);
+    assert!(phone.shell.lights_up() && !phone.shell.lights_up());
+    assert!(phone.shell.feels().contains(&Feel::Heavy));
 }

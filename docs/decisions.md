@@ -2,6 +2,18 @@
 
 Newest first. Each entry says what was decided, why, and what it rests on.
 
+## 2027-01-01: Web pages are read, not run
+
+A browser engine is millions of lines, and none fits here. So `Web` shows what a page says and not how it looks: headings, text, lists, links, pictures, and files to save. It runs no scripts, keeps no cookies and sends no forms, and says so on pages that need them.
+
+- **Reading.** `petrel-net/src/tags.rs` cuts the page into tags once from start to end, and `html.rs` turns them into blocks with a stack of limited height. There is no tree and no recursion. The worst 4 MB that we could think of take 3 seconds on a thread of their own, and a long article a tenth of one without optimizations. Menus go behind the text if the page marks them, or if many links stand before the first paragraph.
+- **Addresses.** `https` comes first. Without encryption only if somebody asks for it, and then the bar says so. Pages from the internet cannot load pictures from the network at home. What is no address is searched for with the script-free page of DuckDuckGo.
+- **Pictures.** PNG, JPEG and WebP, with decoders in Rust (`zune-jpeg`, `image-webp`). They are asked for when they come near the screen.
+- **Downloads.** Files are in memory, so the free memory is checked before and every 4 MB, and 512 MB of it are never taken. Up to two go at once, and a stopped one leaves nothing behind.
+- **Letters.** The font has only Latin ones. A page with others says that they are missing.
+
+Tested on the PC with real pages and with made-up hostile ones. Not tested on the phone.
+
 ## 2027-01-01: The internet has one door, and no C behind it
 
 `crates/petrel-net` is the only part that asks servers for anything. The shell queues questions, threads answer them, and a wake-up tells the main loop, as with files. Every question has limits for time and size and can be given up. It sends no cookies, no referrer, and `PetrelOS/0.1` as its name.

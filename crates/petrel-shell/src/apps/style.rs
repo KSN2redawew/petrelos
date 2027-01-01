@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The pages of the settings about how everything looks.
 
-use petrel_render::{Align, Look, Rect, rgb};
+use petrel_render::{Align, Look, Rect, mix, rgb};
 
 use super::notes::Writing;
 use super::{APPS, FILES, line};
+use crate::controls::{self, KINDS, SLOTS};
 use crate::files::PICTURES;
 use crate::system::{ACCENTS, LANDS, LIGHTS};
 use crate::taste::{CLOCKS, PAINTS, SHAPES, SIZES, TONES, WHENS, hued, is_night};
 use crate::ui::{Feel, ROW, Style, Ui, id, nth};
-use crate::{FOAM, HEAVY, HEIGHT, MARGIN, MEDIUM, WIDTH, apps, faded, icons, time};
+use crate::{FOAM, HEAVY, HEIGHT, INK, MARGIN, MEDIUM, WIDTH, apps, faded, icons, time};
 
 /// The most that fits on the lock screen in one line.
 const MESSAGE: usize = 60;
@@ -150,7 +151,7 @@ pub(super) fn home(ui: &mut Ui) {
         ui.system.taste.names = !on;
     }
     ui.space(6.0);
-    ui.note("Hold an icon to move it. At the side of the screen it goes to the next page.");
+    ui.note("Hold an icon to move it. At the side of the screen it goes to the next page. Swipe up on the home screen to see all apps and to search.");
 }
 
 /// How the time looks on the lock screen, and what is written below it.
@@ -285,4 +286,61 @@ pub(super) fn wallpaper(ui: &mut Ui) {
         });
         ui.y = before + tall;
     }
+}
+
+/// Which tiles the controls have. One is chosen above, and what it shall be below.
+pub(super) fn tiles(ui: &mut Ui, chosen: &mut usize) {
+    let lights = ui.system.can_light;
+    let stage = Rect::new(MARGIN - 4.0, ui.y, WIDTH - MARGIN * 2.0 + 8.0, 196.0);
+    ui.rounded(stage, 24.0, |ui| {
+        paper(ui, stage);
+        let step = (stage.w - 16.0) / 4.0;
+        for slot in 0..SLOTS {
+            let (column, row) = ((slot % 4) as f32, (slot / 4) as f32);
+            let x = stage.x + 8.0 + (column + 0.5) * step;
+            let y = stage.y + 8.0 + (row + 0.5) * 90.0;
+            let r = Rect::new(x - step / 2.0 + 4.0, y - 41.0, step - 8.0, 82.0);
+            let key = nth(id("slot"), slot);
+            if ui.tap(key, r) {
+                *chosen = slot;
+                ui.feel(Feel::Tick);
+            }
+            let lit = ui.to(nth(key, 1), f32::from(u8::from(*chosen == slot)), 0.28, 0.9);
+            let lit = lit.clamp(0.0, 1.0);
+            let dark = rgb(0x123A47, 0.9);
+            let ink = mix(FOAM, INK, lit);
+            ui.p.shape(r, Look::paint(mix(dark, FOAM, lit), 22.0));
+            let (name, icon) = controls::face(ui.system.taste.tiles[slot], lights);
+            ui.p.icon(x, y - 9.0, icon, 27.0, ink);
+            ui.p.text(x, y + 26.0, name, 12.5, MEDIUM, ink, Align::Center);
+        }
+    });
+    ui.y += stage.h + 14.0;
+    let there: Vec<usize> = KINDS
+        .into_iter()
+        .filter(|&kind| controls::is_useful(kind, lights))
+        .collect();
+    ui.card(there.len());
+    for kind in there {
+        let (name, icon) = controls::face(kind, lights);
+        let tiles = &ui.system.taste.tiles;
+        let place = tiles.iter().position(|&own| own == kind);
+        let value = match place {
+            Some(slot) if slot == *chosen => "Here",
+            Some(_) => "Shown",
+            None => "",
+        };
+        let sign = Some((icon, rgb(0x2C7F86, 1.0)));
+        if ui.link(nth(id("kind"), kind), sign, name, value) {
+            let tiles = &mut ui.system.taste.tiles;
+            // One that is shown elsewhere changes places with it.
+            if let Some(slot) = place {
+                tiles[slot] = tiles[*chosen];
+            }
+            tiles[*chosen] = kind;
+            ui.feel(Feel::Click);
+        }
+    }
+    ui.space(6.0);
+    ui.note("Choose a place at the top, and then what shall be there.");
 }

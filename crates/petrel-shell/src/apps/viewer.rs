@@ -246,6 +246,7 @@ impl Viewer {
     }
 
     fn picture(&mut self, ui: &mut Ui, title: &str) -> bool {
+        let path = &self.path;
         let Inside::Picture { photo, size, zoom } = &mut self.inside else {
             return false;
         };
@@ -286,6 +287,7 @@ impl Viewer {
         let style = if is_wall { Style::Quiet } else { Style::Accent };
         if ui.button(nth(page, 3), r, label, style) && !is_wall {
             ui.system.taste.picture = Some(Arc::clone(photo));
+            ui.system.taste.picture_path = Some(path.clone());
             ui.feel(Feel::Click);
         }
         went

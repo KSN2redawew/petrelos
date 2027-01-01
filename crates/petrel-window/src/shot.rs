@@ -19,7 +19,22 @@ use crate::utc;
 use crate::vulkan::{Context, host_buffer};
 
 const SIZE: (u32, u32) = (1440, 3168);
-const STATES: [&str; 82] = [
+const STATES: [&str; 97] = [
+    "event",
+    "tiles",
+    "looks",
+    "alarm",
+    "alarm-edit",
+    "alarm-rings",
+    "search",
+    "search-typed",
+    "told-home",
+    "told-lock",
+    "told-controls",
+    "styled-home",
+    "styled-lock",
+    "warm-home",
+    "photo-home",
     "lock",
     "asking",
     "unlocking",

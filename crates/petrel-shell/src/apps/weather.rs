@@ -909,6 +909,62 @@ impl App for Weather {
         }
     }
 
+    fn visit(&mut self, page: &str) {
+        let key = page.parse().ok();
+        let mut there = self.places.iter().filter(|place| !place.gone);
+        if let Some(place) = there.find(|place| Some(place.key) == key) {
+            self.pages.jump(&[Page::List, Page::Place(place.key)]);
+        }
+    }
+
+    fn find(&self, words: &str) -> Vec<(String, String, String)> {
+        let fits = |place: &&Place| {
+            let name = place.spot.name.to_lowercase();
+            !place.gone && words.split_whitespace().all(|word| name.contains(word))
+        };
+        let found = self.places.iter().filter(fits);
+        found
+            .map(|place| (place.name(), "Weather".to_owned(), place.key.to_string()))
+            .collect()
+    }
+
+    fn keep(&self) -> String {
+        let mut kept = format!("fahrenheit\t{}\n", self.fahrenheit);
+        for place in self.places.iter().filter(|place| !place.gone) {
+            let spot = &place.spot;
+            let (name, region) = (plain(&spot.name), plain(&spot.region));
+            let line = format!(
+                "place\t{}\t{}\t{name}\t{region}\n",
+                spot.latitude, spot.longitude
+            );
+            kept += &line;
+        }
+        kept
+    }
+
+    fn restore(&mut self, kept: &str) {
+        for line in kept.lines() {
+            let parts: Vec<&str> = line.split('\t').collect();
+            match parts[..] {
+                ["fahrenheit", is] => self.fahrenheit = is == "true",
+                ["place", latitude, longitude, name, region] if self.places.len() < MOST_PLACES => {
+                    let number =
+                        |text: &str, most: f64| text.parse().ok().filter(|v: &f64| v.abs() <= most);
+                    let place = number(latitude, 90.0).zip(number(longitude, 180.0));
+                    if let Some((latitude, longitude)) = place {
+                        self.add(Spot {
+                            name: name.to_owned(),
+                            region: region.to_owned(),
+                            latitude,
+                            longitude,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn pose(&mut self, name: &str) {
         *self = Self::new();
         let spot = |name: &str, region: &str| Spot {
@@ -1033,6 +1089,32 @@ mod tests {
             ["12 AM", "12 PM", "11 PM"]
         );
         assert_eq!(warmth(f32::MAX), rgb(0xD9502F, 1.0));
+    }
+
+    #[test]
+    fn places_and_units_are_taken_over() {
+        let mut weather = Weather::new();
+        weather.pose("weather-places");
+        weather.fahrenheit = true;
+        weather.places[1].gone = true;
+        let mut next = Weather::new();
+        next.restore(&weather.keep());
+        let names = |weather: &Weather| {
+            weather
+                .places
+                .iter()
+                .map(|p| p.spot.clone())
+                .collect::<Vec<_>>()
+        };
+        weather.places.remove(1);
+        assert_eq!(names(&next), names(&weather));
+        assert!(next.fahrenheit);
+        next.restore("place\tNaN\t1\ta\tb\nplace\t91\t0\ta\tb\nplace\t1\nrubbish\n\t\n");
+        assert_eq!(next.places.len(), 3);
+        // Search finds them, and leads there.
+        let found = next.find("island name");
+        next.visit(&found[0].2);
+        assert!(next.pages.front() == Page::Place(next.places[1].key));
     }
 
     #[test]

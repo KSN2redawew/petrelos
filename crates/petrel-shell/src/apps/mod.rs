@@ -13,7 +13,7 @@ mod files;
 mod glide;
 pub(crate) mod line;
 mod monitor;
-mod notes;
+pub(crate) mod notes;
 mod package;
 mod reader;
 mod settings;
@@ -57,6 +57,18 @@ pub(crate) trait App {
 
     /// Goes to one of its pages, because something outside of it leads there.
     fn visit(&mut self, _page: &str) {}
+
+    /// What in it has these words: a title, a detail, and how `visit` knows it.
+    fn find(&self, _words: &str) -> Vec<(String, String, String)> {
+        Vec::new()
+    }
+
+    /// What was written in it, in lines, for the same app after the interface began anew.
+    fn keep(&self) -> String {
+        String::new()
+    }
+
+    fn restore(&mut self, _kept: &str) {}
 
     /// Goes to a state for pictures.
     fn pose(&mut self, _name: &str) {}
@@ -171,9 +183,13 @@ pub(crate) const CLOCK: usize = 0;
 pub(crate) const NOTES: usize = 1;
 pub(crate) const DRAW: usize = 2;
 pub(crate) const SETTINGS: usize = 3;
+pub(crate) const CALENDAR: usize = 4;
+pub(crate) const CALCULATOR: usize = 5;
 pub(crate) const FILES: usize = 9;
 pub(crate) const WEATHER: usize = 10;
 pub(crate) const WEB: usize = 11;
+
+pub(crate) use calculator::calculate;
 
 pub(crate) fn all() -> Vec<Box<dyn App>> {
     let mut all: Vec<Box<dyn App>> = vec![
