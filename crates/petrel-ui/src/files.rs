@@ -62,7 +62,13 @@ impl Files {
 
 /// An empty folder, which is all that an Android app's process has of the files.
 fn nothing() -> std::io::Result<PathBuf> {
-    let empty = std::env::temp_dir().join("petrel-nothing");
+    nothing_in(&std::env::temp_dir())
+}
+
+fn nothing_in(folder: &Path) -> std::io::Result<PathBuf> {
+    // The phone starts without a folder for temporary files.
+    std::fs::create_dir_all(folder)?;
+    let empty = folder.join("petrel-nothing");
     match std::fs::DirBuilder::new().mode(0o555).create(&empty) {
         Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => Err(error),
         _ => Ok(empty),
@@ -107,6 +113,17 @@ mod tests {
         };
         let mut sources = [PollFd::new(files, PollFlags::IN)];
         poll(&mut sources, Some(&wait)).unwrap() > 0
+    }
+
+    #[test]
+    fn the_empty_folder_needs_no_other_folder() {
+        let name = format!("petrel-ui-nothing-{}", std::process::id());
+        let missing = std::env::temp_dir().join(name);
+        for _ in 0..2 {
+            let empty = nothing_in(&missing.join("tmp")).unwrap();
+            assert_eq!(empty.read_dir().unwrap().count(), 0);
+        }
+        std::fs::remove_dir_all(&missing).unwrap();
     }
 
     #[test]
