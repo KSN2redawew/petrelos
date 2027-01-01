@@ -4,6 +4,7 @@
 - Sources: the commits in PINS instead of each branch's latest.
 - Room: a file of ROOM MiB of noise joins the files that are built into the kernel. PetrelOS puts its
   own files in their place later, and `petrel-image empty` takes the noise out before.
+- Process namespaces, so that an Android system can run in a box with processes of its own.
 - No AVB footer and no limit of 96 MB: this image is for `fastboot boot`, never for a partition.
 """
 
@@ -14,7 +15,7 @@ kernel, pins, room = Path(sys.argv[1]), Path(sys.argv[2]).resolve(), int(sys.arg
 
 
 def change(name, edits):
-    path = kernel / "scripts" / name
+    path = kernel / name
     text = path.read_text()
     for old, new in edits:
         if text.count(old) != 1:
@@ -23,14 +24,16 @@ def change(name, edits):
     path.write_text(text)
 
 
-change("fetch.sh", [(
+change("scripts/fetch.sh", [(
     "\tsha=$(resolve \"$2\" \"$3\" \"$4\")\n",
     f"\tsha=$(awk -v path=\"$1\" '$1 == path {{print $2}}' '{pins}')\n"
     "\t[ -n \"$sha\" ] || sha=$(resolve \"$2\" \"$3\" \"$4\")\n",
 )])
 layer = '(cd "$T/rd-full" && find lib k618_umh | sort'
-change("build_bootimg.sh", [
+change("scripts/build_bootimg.sh", [
     (layer, f'head -c {room}M /dev/urandom > "$T/rd-full/lib/petrel-room"\n{layer}'),
     ("BOOT_PART=$((96 * 1024 * 1024))", "BOOT_PART=$((256 * 1024 * 1024))"),
     ('avb_footer "$B/boot-full.img"\n', ""),
 ])
+# Nothing the drivers see changes with it: `Module.symvers` stays the same.
+change("tools/config_gki.sh", [("\t-d HWMON -d CORESIGHT ", "\t-e PID_NS -d HWMON -d CORESIGHT ")])
