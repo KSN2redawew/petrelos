@@ -11,6 +11,7 @@ use crate::android::Guests;
 use crate::bluetooth::Blue;
 use crate::events::Events;
 use crate::files::{Asker, FileAnswer, FileCommand, View, Work};
+use crate::net::Net;
 use crate::taste::{Taste, hued};
 
 /// The colours to choose from for what stands out.
@@ -141,6 +142,8 @@ pub struct Wifi {
     pub scanning: bool,
     pub networks: Vec<Network>,
     pub link: Link,
+    /// The clock was set by the internet since the start.
+    pub timed: bool,
 }
 
 /// What the shell asks the radio to do.
@@ -301,6 +304,7 @@ pub(crate) struct System {
     /// The picture from a file that is shown in this frame.
     pub photo: Option<Arc<Photo>>,
     pub android: Guests,
+    pub net: Net,
     file_commands: Vec<(Asker, FileCommand)>,
     file_answers: Vec<(Asker, FileAnswer)>,
     asked: u64,
@@ -359,6 +363,7 @@ impl System {
             work: None,
             photo: None,
             android: Guests::default(),
+            net: Net::default(),
             file_commands: Vec::new(),
             file_answers: Vec::new(),
             asked: 0,
@@ -467,7 +472,7 @@ impl System {
         let old = std::mem::replace(&mut self.wifi, new);
         let new = &self.wifi;
         let looks = |wifi: &Wifi| wifi.networks.is_empty() && wifi.scanning;
-        let state = |wifi: &Wifi| (wifi.present, wifi.on);
+        let state = |wifi: &Wifi| (wifi.present, wifi.on, wifi.timed);
         state(&old) != state(new)
             || old.link != new.link
             || self.watches_wifi && (old.networks != new.networks || looks(&old) != looks(new))
@@ -516,6 +521,7 @@ impl System {
                 bars: 3,
                 address: "192.0.2.17".to_owned(),
             },
+            timed: true,
         };
         self.told = self.wifi.clone();
     }

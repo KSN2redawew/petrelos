@@ -2,9 +2,31 @@
 
 Newest first. Each entry says what was decided, why, and what it rests on.
 
+## 2027-01-01: Web pages are read, not run
+
+A browser engine is millions of lines, and none fits here. So `Web` shows what a page says and not how it looks: headings, text, lists, links, pictures, and files to save. It runs no scripts, keeps no cookies and sends no forms, and says so on pages that need them.
+
+- **Reading.** `petrel-net/src/tags.rs` cuts the page into tags once from start to end, and `html.rs` turns them into blocks with a stack of limited height. There is no tree and no recursion. The worst 4 MB that we could think of take 3 seconds on a thread of their own, and a long article a tenth of one without optimizations. Menus go behind the text if the page marks them, or if many links stand before the first paragraph.
+- **Addresses.** `https` comes first. Without encryption only if somebody asks for it, and then the bar says so. Pages from the internet cannot load pictures from the network at home. What is no address is searched for with the script-free page of DuckDuckGo.
+- **Pictures.** PNG, JPEG and WebP, with decoders in Rust (`zune-jpeg`, `image-webp`). They are asked for when they come near the screen.
+- **Downloads.** Files are in memory, so the free memory is checked before and every 4 MB, and 512 MB of it are never taken. Up to two go at once, and a stopped one leaves nothing behind.
+- **Letters.** The font has only Latin ones. A page with others says that they are missing.
+
+Tested on the PC with real pages and with made-up hostile ones. Not tested on the phone.
+
+## 2027-01-01: The internet has one door, and no C behind it
+
+`crates/petrel-net` is the only part that asks servers for anything. The shell queues questions, threads answer them, and a wake-up tells the main loop, as with files. Every question has limits for time and size and can be given up. It sends no cookies, no referrer, and `PetrelOS/0.1` as its name.
+
+- **TLS.** `rustls` with `rustls-graviola`: there is no C cross compiler for the phone, and the usual providers need one. Graviola is by the author of rustls and uses the formally verified assembler of s2n-bignum. `rustls-rustcrypto` still says of itself that it is an alpha. Root certificates are Mozilla's, compiled in (`webpki-roots`).
+- **Time.** Certificates need a clock that is right. `petrel-wifi` asks a time server after it joined; an encrypted question waits for that for up to 8 seconds and then tries anyway. The chip that keeps the time without power is not written.
+- **Weather.** From Open-Meteo.com: free, without a key or an account. Nothing is asked before somebody chose a place.
+
+Tested on the PC with real servers, and with a server of the tests' own. Not tested on the phone.
+
 ## 2027-01-01: What the user set up outlives a restart of the interface
 
-The interface can be replaced and can fail while the phone goes on. So it writes settings, the passcode, alarms, events, timers, notes, drawings, icon places and installed apps to `/run/petrel/kept`, and the next one reads them (`keep.rs`). That file is in memory and only root can read it. Restarting the phone still forgets all of it, because nothing may be written to its storage.
+The interface can be replaced and can fail while the phone goes on. So it writes settings, the passcode, alarms, events, timers, notes, drawings, places for the weather, bookmarks and the history of Web, icon places and installed apps to `/run/petrel/kept`, and the next one reads them (`keep.rs`). That file is in memory and only root can read it. Restarting the phone still forgets all of it, because nothing may be written to its storage.
 
 What rings goes on ringing. Times are kept by the wall clock, because the clock that never jumps begins anew. Everything read is checked: a damaged file costs what is damaged, and nothing else.
 
