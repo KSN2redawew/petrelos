@@ -53,6 +53,13 @@ pub(crate) trait App {
     /// Goes to one of its pages, because something outside of it leads there.
     fn visit(&mut self, _page: &str) {}
 
+    /// What was written in it, in lines, for the same app after the interface began anew.
+    fn keep(&self) -> String {
+        String::new()
+    }
+
+    fn restore(&mut self, _kept: &str) {}
+
     /// Goes to a state for pictures.
     fn pose(&mut self, _name: &str) {}
 

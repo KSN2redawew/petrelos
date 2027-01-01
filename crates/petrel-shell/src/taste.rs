@@ -2,6 +2,7 @@
 //! How somebody likes their phone to look. Everything here is a matter of taste: the phone works the
 //! same with any of it.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use petrel_render::{Color, Face, Photo, Tone, rgb};
@@ -98,6 +99,8 @@ pub(crate) struct Taste {
     pub follows_night: bool,
     /// The wallpaper from a file.
     pub picture: Option<Arc<Photo>>,
+    /// Where it is, as far as that is known.
+    pub picture_path: Option<PathBuf>,
     /// No notice comes in at the top.
     pub quiet: bool,
     /// Whether the lock screen shows them.
@@ -120,6 +123,7 @@ impl Taste {
             warm: When::Never,
             follows_night: false,
             picture: None,
+            picture_path: None,
             quiet: false,
             tells_locked: true,
         }

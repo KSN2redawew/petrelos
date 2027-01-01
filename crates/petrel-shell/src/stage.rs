@@ -342,6 +342,23 @@ impl Stage {
         }
     }
 
+    pub fn places(&self) -> impl Iterator<Item = usize> {
+        self.home.places()
+    }
+
+    /// What apps want to have back after the interface began anew.
+    pub fn kept(&self) -> impl Iterator<Item = (usize, String)> {
+        let apps = self.apps.iter().take(APPS.len()).enumerate();
+        apps.map(|(i, app)| (i, app.keep()))
+    }
+
+    pub fn restore(&mut self, places: &[(usize, usize)], kept: &[String]) {
+        self.home.restore(places);
+        for (app, kept) in self.apps.iter_mut().zip(kept) {
+            app.restore(kept);
+        }
+    }
+
     pub fn launch(&mut self, i: usize) {
         self.open(i);
     }

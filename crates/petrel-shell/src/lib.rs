@@ -13,6 +13,7 @@ mod controls;
 mod files;
 mod home;
 mod icons;
+mod keep;
 mod keyboard;
 mod meter;
 mod notices;
@@ -51,6 +52,9 @@ pub use meter::Meter;
 pub use petrel_render::{Photo, Stamp};
 pub use system::{Charge, Health, Link, Network, Problem, Request, Security, Wifi, WifiCommand};
 pub use ui::{Feel, Key};
+
+/// Who asks for the picture of the wallpaper.
+const WALLPAPER: usize = usize::MAX;
 
 /// The screen in points. The phone has 1440 x 3168 pixels.
 pub const WIDTH: f32 = 396.0;

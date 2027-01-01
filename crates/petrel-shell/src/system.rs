@@ -5,10 +5,11 @@ use std::sync::Arc;
 
 use petrel_render::{Color, Land, Photo, rgb};
 
+use crate::WALLPAPER;
 use crate::alarm::Alarms;
 use crate::android::Guests;
 use crate::bluetooth::Blue;
-use crate::files::{Asker, FileAnswer, FileCommand, Work};
+use crate::files::{Asker, FileAnswer, FileCommand, View, Work};
 use crate::taste::{Taste, hued};
 
 /// The colours to choose from for what stands out.
@@ -392,7 +393,16 @@ impl System {
     pub fn tell_files(&mut self, answers: Vec<(Asker, FileAnswer)>, work: Option<Work>) -> bool {
         let new = !answers.is_empty() || self.work != work || !self.has_files;
         self.has_files = true;
-        self.file_answers.extend(answers);
+        for (asker, answer) in answers {
+            match answer {
+                FileAnswer::Opened(Ok(opened)) if asker.app == WALLPAPER => {
+                    if let View::Picture { photo, .. } = opened.view {
+                        self.taste.picture = Some(photo);
+                    }
+                }
+                _ => self.file_answers.push((asker, answer)),
+            }
+        }
         self.work = work;
         new
     }

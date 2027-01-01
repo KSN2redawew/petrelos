@@ -95,6 +95,39 @@ impl Home {
         }
     }
 
+    pub fn places(&self) -> impl Iterator<Item = usize> {
+        self.places.iter().copied()
+    }
+
+    /// Puts apps into places. All others keep theirs, or get free ones.
+    pub fn restore(&mut self, wanted: &[(usize, usize)]) {
+        let mut taken = [false; PLACES];
+        let mut places = vec![None; self.places.len()];
+        for &(app, place) in wanted {
+            if place < PLACES && places[app].is_none() && !taken[place] {
+                (places[app], taken[place]) = (Some(place), true);
+            }
+        }
+        for (app, place) in places.iter_mut().enumerate() {
+            let own = self.places[app];
+            if place.is_none() {
+                let free = || (COLUMNS..PLACES).chain(0..COLUMNS).find(|&p| !taken[p]);
+                let new = Some(own).filter(|&own| !taken[own]).or_else(free);
+                let new = new.expect("there are more places than apps");
+                (*place, taken[new]) = (Some(new), true);
+            }
+        }
+        self.places = places.into_iter().flatten().collect();
+        for (app, &place) in self.places.iter().enumerate() {
+            let (x, y) = middle_of_all(place);
+            self.at[app].0.jump(f64::from(x));
+            self.at[app].1.jump(f64::from(y));
+            self.still_on_screen[app] = page_of(place).is_none();
+        }
+        (self.held, self.still, self.side) = (None, None, None);
+        self.page.jump(0.0);
+    }
+
     /// Where an app's icon is on the screen, which may be beside it.
     pub fn icon(&self, app: usize, size: f32) -> Rect {
         let (x, y) = self.middle_now(app);

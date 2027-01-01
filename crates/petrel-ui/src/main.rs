@@ -16,6 +16,7 @@ mod feel;
 mod files;
 mod frame;
 mod hand;
+mod kept;
 mod mouse;
 mod phone;
 mod radio;
@@ -40,6 +41,7 @@ use feel::{Found, Hardware};
 use files::Files;
 use frame::Painter;
 use hand::Hand;
+use kept::Kept;
 use mouse::Mouse;
 use phone::{Backlight, Phone, Speed};
 use radio::Radio;
@@ -130,6 +132,7 @@ struct Ui<'a> {
     torch: bool,
     times: Times,
     began: Instant,
+    kept: Kept,
     /// Something changed that is not on the screen yet.
     stale: bool,
     /// Since when the power key is down.
@@ -234,6 +237,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     shell.set_measurement("");
     shell.set_zone(arguments.zone);
     shell.set_refresh_rate(hertz);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let now = now.map_or(0, |time| time.as_secs() as i64);
+    shell.set_time(0.0, (now > EARLIEST).then_some(now));
+    let kept = Kept::restore("/run/petrel/kept".into(), &mut shell);
     if let Some(level) = Backlight::find().and_then(|light| light.get()) {
         shell.set_brightness(level);
     }
@@ -258,6 +265,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         files: Files::new("/".into())?,
         times: Times::new(hertz),
         began: Instant::now(),
+        kept,
         stale: false,
         held: None,
         used: false,
@@ -308,6 +316,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             end => break end,
         }
     };
+    ui.stop_measuring();
+    ui.kept.save(&ui.shell);
     println!("{}", ui.times.summary());
     if let Some(rest) = ui.times.rest() {
         println!("at rest for {:.1} s", rest.as_secs_f64());
@@ -350,6 +360,7 @@ impl Ui<'_> {
                 return Ok(false);
             }
             tell_alive();
+            self.keep();
             self.desk.look();
             let second = Timespec {
                 tv_sec: 1,
@@ -492,6 +503,14 @@ impl Ui<'_> {
         self.stale = true;
     }
 
+    fn keep(&mut self) {
+        let shell = match &self.measuring {
+            Some(measuring) => &measuring.shell,
+            None => &self.shell,
+        };
+        self.kept.look(shell);
+    }
+
     /// The user's own shell, which waits elsewhere while smoothness is measured.
     fn own_shell(&mut self) -> &mut Shell {
         match &mut self.measuring {
@@ -552,6 +571,7 @@ impl Ui<'_> {
             if now >= second {
                 second = now + Duration::from_secs(1);
                 tell_alive();
+                self.keep();
                 self.desk.look();
                 if self.over() {
                     return Ok(End::Finished);
