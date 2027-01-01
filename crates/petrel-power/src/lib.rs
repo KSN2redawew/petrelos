@@ -71,24 +71,46 @@ fn gauge(supplies: &Path) -> Option<Battery> {
     let percent = number(&battery.join("capacity"))
         .and_then(|level| u8::try_from(level).ok())
         .filter(|level| *level <= 100);
+    let mut saw_online = false;
+    let mut plugged = false;
+    for supply in entries(supplies) {
+        if text(&supply.join("type")).as_deref() != Some("Battery")
+            && let Some(online) = number(&supply.join("online"))
+        {
+            saw_online = true;
+            plugged |= online == 1;
+        }
+    }
     let charge_milliamps = number(&battery.join("current_now")).and_then(milli);
-    let state = match charge_milliamps {
-        Some(..0) => Some(State::Discharging),
-        Some(1..) => Some(State::Charging),
-        Some(0) => {
+    let state = if saw_online {
+        if plugged {
             if percent == Some(100) {
                 Some(State::Full)
             } else {
-                Some(State::NotCharging)
+                Some(State::Charging)
             }
+        } else {
+            Some(State::Discharging)
         }
-        None => match text(&battery.join("status")).as_deref() {
-            Some("Charging") => Some(State::Charging),
-            Some("Discharging") => Some(State::Discharging),
-            Some("Not charging") => Some(State::NotCharging),
-            Some("Full") => Some(State::Full),
-            _ => None,
-        },
+    } else {
+        match charge_milliamps {
+            Some(..0) => Some(State::Discharging),
+            Some(1..) => Some(State::Charging),
+            Some(0) => {
+                if percent == Some(100) {
+                    Some(State::Full)
+                } else {
+                    Some(State::NotCharging)
+                }
+            }
+            None => match text(&battery.join("status")).as_deref() {
+                Some("Charging") => Some(State::Charging),
+                Some("Discharging") => Some(State::Discharging),
+                Some("Not charging") => Some(State::NotCharging),
+                Some("Full") => Some(State::Full),
+                _ => None,
+            },
+        }
     };
     let celsius = number(&battery.join("temp"))
         .map(|value| value as f32 / 10.0)
@@ -263,6 +285,33 @@ mod tests {
             ..Battery::default()
         };
         assert_eq!(battery_in(&sys.0), Some(expected));
+    }
+
+    #[test]
+    fn usb_online_determines_charging_state() {
+        let on = [
+            ("class/power_supply/battery/type", "Battery"),
+            ("class/power_supply/battery/capacity", "19"),
+            ("class/power_supply/battery/status", "Discharging"),
+            ("class/power_supply/battery/current_now", "-334000"),
+            ("class/power_supply/usb/type", "USB"),
+            ("class/power_supply/usb/online", "1"),
+        ];
+        let sys_on = Sys::new("usb_on", &on);
+        assert_eq!(battery_in(&sys_on.0).unwrap().state, Some(State::Charging));
+
+        let off = [
+            ("class/power_supply/battery/type", "Battery"),
+            ("class/power_supply/battery/capacity", "50"),
+            ("class/power_supply/battery/status", "Charging"),
+            ("class/power_supply/usb/type", "USB"),
+            ("class/power_supply/usb/online", "0"),
+        ];
+        let sys_off = Sys::new("usb_off", &off);
+        assert_eq!(
+            battery_in(&sys_off.0).unwrap().state,
+            Some(State::Discharging)
+        );
     }
 
     #[test]

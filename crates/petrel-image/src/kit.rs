@@ -57,7 +57,7 @@ const EXTRAS: [Extra; 3] = [
             },
             Want {
                 from: "/odm/etc/wifi/kiwi",
-                names: "bdwlan.elf regdb.bin",
+                names: "bdwlan.* regdb.bin",
                 to: "kiwi/",
                 must: &["bdwlan.elf", "regdb.bin"],
             },

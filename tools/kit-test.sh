@@ -17,7 +17,7 @@ make() { # make <folder> <file>...
 make vendor/firmware gen70900_{sqe.fw,zap.mbn,aqe.fw} gmu_gen70900.bin not-wanted.bin
 make vendor/firmware_mnt/image adsp.mdt adsp.b{00,01,54} adsp_dtb.mdt adsp_dtb.b00 modem.mdt
 make vendor/firmware_mnt/image/kiwi amss20.bin phy_ucode20.elf qdss_trace_config_v2.cfg Data20.msc kiwi_sec.dat
-make odm/etc/wifi/kiwi bdwlan.elf regdb.bin
+make odm/etc/wifi/kiwi bdwlan.elf bdwlan.b0i regdb.bin
 make vendor/etc/wifi/kiwi_v2 WCNSS_qcom_cfg.ini
 make vendor/bt_firmware/image hmtbtfw20.tlv hmtnv20.bin hmtnv20.b20
 mkdir -p "$phone/proc/device-tree" "$phone/sys/class/rtc/rtc0"
@@ -48,7 +48,7 @@ size, = struct.unpack_from("<I", image, 8)
 open(sys.argv[1] + "/Image", "wb").write(image[4096:4096 + size])
 END
 "$tool" inspect --kernel "$work/Image" > "$work/list"
-for file in petrel-ui gen70900_zap.mbn gmu_gen70900.bin adsp.b54 kiwi/amss20.bin kiwi/bdwlan.elf wlan/WCNSS_qcom_cfg.ini bt/hmtnv20.b20; do
+for file in petrel-ui gen70900_zap.mbn gmu_gen70900.bin adsp.b54 kiwi/amss20.bin kiwi/bdwlan.elf kiwi/bdwlan.b0i wlan/WCNSS_qcom_cfg.ini bt/hmtnv20.b20; do
 	grep -q " petrel/system/$file\$" "$work/list" || { echo "$file is not in the image" >&2; exit 1; }
 done
 # Nothing that was not asked for.
