@@ -11,7 +11,7 @@ use crate::apps::{self, ALL, APPS, App, CLOCK, FILES, SETTINGS, time_left};
 use crate::controls::{self, Controls, Part};
 use crate::home::Home;
 use crate::keyboard::Keyboard;
-use crate::system::{Charge, LIGHTS, Link, Request, System, Timer};
+use crate::system::{Bell, Charge, LIGHTS, Link, Request, System, Timer};
 use crate::taste::CLOCKS;
 use crate::ui::{Feel, Kind, Memory, Style, Theme, Ui, id, nth};
 use crate::wifi::fit;
@@ -158,6 +158,8 @@ pub(crate) struct Stage {
     keyboard: Keyboard,
     /// The message at the top that something is over.
     alert: Spring,
+    /// What rings, or did last.
+    bell: Bell,
     /// The small sign at the top that something still runs.
     pill: Spring,
     /// What the held power key offers.
@@ -255,6 +257,7 @@ impl Stage {
             controls: Controls::new(),
             keyboard: Keyboard::new(),
             alert: Spring::new(0.0, 0.42, 0.78),
+            bell: Bell::Timer,
             pill: Spring::new(0.0, 0.36, 0.8),
             menu: Spring::new(0.0, 0.36, 1.0),
             wake: Spring::new(1.0, 0.34, 1.0),
@@ -581,7 +584,11 @@ impl Stage {
     pub fn advance(&mut self, dt: f64, system: &System) -> bool {
         let wide = system.taste.tile();
         self.tile = (wide, system.taste.radius(wide));
-        let rings = matches!(system.timer, Timer::Rings { .. });
+        let bell = system.bell();
+        let rings = bell.is_some();
+        if let Some((bell, _)) = bell {
+            self.bell = bell;
+        }
         self.alert.set_target(f64::from(u8::from(rings)));
         let runs = system.stopwatch.since.is_some() || matches!(system.timer, Timer::Runs { .. });
         let in_clock = self.opened() && self.front == CLOCK && !self.overview();
@@ -1312,6 +1319,15 @@ impl Stage {
             |ui| {
                 let color = faded(FOAM, clear);
                 ui.p.text(34.0, 252.0, &day, 21.0, MEDIUM, color, Align::Left);
+                // The alarm that comes within a day.
+                let wall = ui.system.wall.unwrap_or(0);
+                let next = ui.system.alarms.next(wall);
+                if let Some(next) = next.filter(|next| next - wall < 86_400) {
+                    let x = 34.0 + ui.p.width(&day, 21.0, MEDIUM) + 26.0;
+                    ui.p.icon(x, 245.0, icons::BELL, 19.0, color);
+                    let text = time::minute(next, ui.system.long_hours);
+                    ui.p.text(x + 14.0, 252.0, &text, 21.0, MEDIUM, color, Align::Left);
+                }
                 let message = fit(ui.p, &ui.system.taste.message, 17.0, MEDIUM, WIDTH - 68.0);
                 let soft = faded(FOAM, 0.85 * clear);
                 ui.p.text(34.0, 280.0, &message, 17.0, MEDIUM, soft, Align::Left);
@@ -1535,51 +1551,58 @@ impl Stage {
         ui.deaf = false;
     }
 
-    /// The timer is over.
+    /// The timer is over, or it is time to get up.
     fn ring(&mut self, ui: &mut Ui) {
         let come = self.alert.value() as f32;
         if come < 0.002 {
             return;
         }
-        let Timer::Rings { since } = ui.system.timer else {
-            let r = Rect::new(MARGIN - 6.0, 14.0 - (1.0 - come) * 190.0, 0.0, 0.0);
-            self.ring_card(ui, r.y, 0.0);
-            return;
-        };
-        let time = (ui.now() - since) as f32;
-        // The bell swings twice a second, and rests in between.
-        let beat = (time * 1.1).fract();
-        let swing = (beat * 30.0).sin() * (1.0 - part(beat, 0.0, 0.55));
-        if (time * 1.1).fract() < (ui.dt() * 1.1) as f32 {
-            ui.feel(Feel::Heavy);
+        let mut swing = 0.0;
+        let bell = ui.system.bell();
+        if let Some((_, since)) = bell {
+            let time = (ui.now() - since) as f32;
+            // The bell swings about once a second, and rests in between.
+            let beat = (time * 1.1).fract();
+            swing = (beat * 30.0).sin() * (1.0 - part(beat, 0.0, 0.55));
+            if beat < (ui.dt() * 1.1) as f32 {
+                ui.feel(Feel::Heavy);
+            }
         }
-        self.ring_card(ui, 14.0 - (1.0 - come) * 190.0, swing);
-    }
-
-    fn ring_card(&mut self, ui: &mut Ui, y: f32, swing: f32) {
+        let y = 14.0 - (1.0 - come) * 190.0;
         let r = Rect::new(MARGIN - 6.0, y, WIDTH - MARGIN * 2.0 + 12.0, 132.0);
         ui.p.shadow(r, 34.0, 26.0, rgb(0x02090D, 0.45));
         ui.p.shape(r, Look::glass(rgb(0x0C2933, 0.72), 34.0, Glass::Own(5.0)));
-        let key = id("stop");
-        ui.p.icon(
-            r.x + 40.0 + swing * 4.0,
-            r.y + 40.0,
-            icons::HOURGLASS,
-            30.0,
-            crate::ALERT,
-        );
-        ui.p.text(
-            r.x + 68.0,
-            r.y + 47.0,
-            "The timer is over",
-            20.0,
-            BOLD,
-            FOAM,
-            Align::Left,
-        );
+        let (icon, title) = match self.bell {
+            Bell::Timer => (icons::HOURGLASS, "The timer is over".to_owned()),
+            Bell::Alarm(minute) => {
+                let (time, long) = (i64::from(minute) * 60, ui.system.long_hours);
+                let half = if long { "" } else { time::half(time) };
+                let text = format!("It is {}{half}", time::minute(time, long));
+                (icons::BELL, text)
+            }
+        };
+        let (x, y) = (r.x + 40.0 + swing * 4.0, r.y + 40.0);
+        ui.p.icon(x, y, icon, 30.0, crate::ALERT);
+        let (x, y) = (r.x + 68.0, r.y + 47.0);
+        ui.p.text(x, y, &title, 20.0, BOLD, FOAM, Align::Left);
         let button = Rect::new(r.x + 14.0, r.y + 70.0, r.w - 28.0, 48.0);
-        if ui.button(key, button, "Stop", Style::Accent) {
-            ui.system.timer = Timer::Off;
+        if self.bell == Bell::Timer {
+            if ui.button(id("stop"), button, "Stop", Style::Accent) && bell.is_some() {
+                ui.system.timer = Timer::Off;
+            }
+            return;
+        }
+        let half = (button.w - 10.0) / 2.0;
+        let left = Rect::new(button.x, button.y, half, button.h);
+        let right = Rect::new(button.x + half + 10.0, button.y, half, button.h);
+        let dark = Theme::new(1.0, ui.theme.accent);
+        let theme = std::mem::replace(&mut ui.theme, dark);
+        if ui.button(id("later"), left, "In 10 minutes", Style::Quiet) {
+            ui.system.alarms.put_off(ui.system.wall);
+        }
+        ui.theme = theme;
+        if ui.button(id("stop"), right, "Stop", Style::Accent) {
+            ui.system.alarms.stop();
         }
     }
 
@@ -1705,7 +1728,7 @@ impl Stage {
             None => (name, None),
         };
         let app = match name {
-            "clock" | "stopwatch" | "timer" => Some(0),
+            "clock" | "stopwatch" | "timer" | "alarm" | "alarm-edit" => Some(0),
             "notes" | "writing" => Some(1),
             "draw" => Some(2),
             "settings" | "display" | "look" | "looks" | "wallpaper" | "movement" | "locking"
@@ -1731,7 +1754,7 @@ impl Stage {
                 self.typed = "12".to_owned();
             }
             "unlocking" => lock = far.unwrap_or(0.55),
-            "home" | "alert" | "beside" | "recents" | "rising" => {}
+            "home" | "alert" | "alarm-rings" | "beside" | "recents" | "rising" => {}
             "menu" => {
                 self.show_menu(memory);
                 self.menu.jump(far.unwrap_or(1.0));
@@ -1806,7 +1829,7 @@ impl Stage {
             memory.board.jump(1.0);
             memory.focus = Some(id("wifi password") ^ nth(id("app"), SETTINGS));
         }
-        if name == "alert" {
+        if name == "alert" || name == "alarm-rings" {
             self.alert.jump(1.0);
         }
         self.controls.set_brightness(system.brightness);

@@ -148,3 +148,6 @@ pub const ARROW_EDGE: Icon = line("M5 3l13.500 11.300-6.300.700L8.800 20.500z");
 pub const HOME: Icon = line(
     "M4 11.200 12 4.200l8 7M6.200 9.500v8.300a2 2 0 0 0 2 2h7.600a2 2 0 0 0 2-2V9.500M10 19.500v-5h4v5",
 );
+/// A bell.
+pub const BELL: Icon =
+    line("M6.500 16.500v-6a5.500 5.500 0 0 1 11 0v6l1.800 2H4.700zM10.300 21.200h3.400");

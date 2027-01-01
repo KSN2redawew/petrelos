@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use petrel_render::{Color, Land, Photo, rgb};
 
+use crate::alarm::Alarms;
 use crate::android::Guests;
 use crate::bluetooth::Blue;
 use crate::files::{Asker, FileAnswer, FileCommand, Work};
@@ -192,6 +193,14 @@ pub(crate) enum Timer {
     },
 }
 
+/// What can ring.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Bell {
+    Timer,
+    /// Set to this many minutes after midnight.
+    Alarm(u32),
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Stopwatch {
     pub since: Option<f64>,
@@ -251,6 +260,7 @@ pub(crate) struct System {
     pub torch: bool,
     pub passcode: Option<String>,
     pub timer: Timer,
+    pub alarms: Alarms,
     pub stopwatch: Stopwatch,
     /// Seconds since 1970 in local time, if that is known.
     pub wall: Option<i64>,
@@ -319,6 +329,7 @@ impl System {
             torch: false,
             passcode: None,
             timer: Timer::Off,
+            alarms: Alarms::default(),
             stopwatch: Stopwatch::default(),
             wall: None,
             readings: Vec::new(),
@@ -501,6 +512,15 @@ impl System {
                 true
             }
             _ => false,
+        }
+    }
+
+    /// What rings, and since when.
+    pub fn bell(&self) -> Option<(Bell, f64)> {
+        let alarm = || (self.alarms.rings).map(|(minute, since)| (Bell::Alarm(minute), since));
+        match self.timer {
+            Timer::Rings { since } => Some((Bell::Timer, since)),
+            _ => alarm(),
         }
     }
 

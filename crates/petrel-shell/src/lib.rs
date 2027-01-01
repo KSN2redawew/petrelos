@@ -5,6 +5,7 @@
 //! speed. Drawing only reads them, so every movement can be caught and turned around at any point, and
 //! any number of them can run at the same time.
 
+mod alarm;
 mod android;
 mod apps;
 mod bluetooth;
@@ -30,7 +31,7 @@ use petrel_render::{Color, Face, Look, Painter, Paper, Rect, Scene, Text, rgb};
 
 use shot::{Shot, Tap};
 use stage::Stage;
-use system::{LANDS, System, Timer};
+use system::{Bell, LANDS, System, Timer};
 use ui::Memory;
 
 pub use android::{
@@ -139,7 +140,8 @@ impl Shell {
         let answered = self.system.check_wifi() | self.system.blue.check(now);
         let leaves = self.shot.check(now);
         let minute = |time: Option<i64>| time.map(|time| time.div_euclid(60));
-        let rings = self.system.check_timer(now);
+        let rings = self.system.check_timer(now)
+            | (self.system.alarms.check(before, wall, now) != alarm::News::Nothing);
         let (was, is) = (taste::is_night(before), taste::is_night(wall));
         if self.system.taste.follows_night && was != is {
             self.system.dark = is;
@@ -152,7 +154,7 @@ impl Shell {
 
     /// Something is over and says so, also if the screen is off.
     pub fn rings(&self) -> bool {
-        matches!(self.system.timer, Timer::Rings { .. })
+        self.system.bell().is_some()
     }
 
     /// Names and values for the page about this phone. True if the picture changes with them.
@@ -321,11 +323,14 @@ impl Shell {
         changed
     }
 
-    /// Ends the message that something is over. False if there is none.
+    /// Ends the message that something is over. An alarm comes back later: a key is pressed half asleep.
+    /// False if there is none.
     pub fn stop_ringing(&mut self) -> bool {
         let rings = self.rings();
-        if rings {
-            self.system.timer = Timer::Off;
+        match self.system.bell() {
+            Some((Bell::Timer, _)) => self.system.timer = Timer::Off,
+            Some((Bell::Alarm(_), _)) => self.system.alarms.put_off(self.system.wall),
+            None => {}
         }
         rings
     }
@@ -497,6 +502,17 @@ impl Shell {
         self.dark.jump(f64::from(u8::from(dark)));
         if name == "alert" {
             self.system.timer = Timer::Rings { since: -0.6 };
+        }
+        if name.contains("alarm") {
+            for (minute, days) in [(405, 0..5), (570, 5..7), (1290, 0..0)] {
+                let mut alarm = alarm::Alarm::new(minute);
+                alarm.days[days].fill(true);
+                alarm.on = minute != 1290;
+                self.system.alarms.list.push(alarm);
+            }
+        }
+        if name == "alarm-rings" {
+            self.system.alarms.rings = Some((405, -0.6));
         }
         self.stage.pose(name, &mut self.memory, &mut self.system)
     }

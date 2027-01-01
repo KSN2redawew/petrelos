@@ -18,6 +18,7 @@ mod settings;
 mod sheet;
 mod style;
 mod viewer;
+mod wheel;
 mod wifi;
 
 use std::sync::Arc;

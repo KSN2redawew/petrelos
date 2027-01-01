@@ -69,6 +69,11 @@ impl Phone {
         );
     }
 
+    /// What rings never rests.
+    pub fn rest_while_ringing(&mut self) {
+        self.frames(150);
+    }
+
     /// The same, unless the game goes on by itself.
     pub fn rest_or_fly(&mut self) {
         if self.showing() == "Glide" {
@@ -1614,4 +1619,37 @@ fn controls_come_down_from_an_icon_too() {
     phone.swipe((x, y), (x, y + 300.0), 0.2);
     phone.rest();
     assert_eq!(phone.showing(), "controls");
+}
+
+#[test]
+fn an_alarm_is_set_rings_and_comes_back() {
+    let mut phone = Phone::new("alarm");
+    phone.rest();
+    phone.shell.system.alarms.list.clear();
+    phone.rest();
+    // It is 19:15, so the new one is for 20:00.
+    phone.tap((WIDTH / 2.0, 658.0));
+    phone.rest();
+    let minute = |phone: &Phone| phone.shell.system.alarms.list[0].minute;
+    assert_eq!(minute(&phone), 20 * 60);
+    // The wheel with the minutes goes on by three, and the one with the hours back by one.
+    phone.swipe((280.0, 260.0), (280.0, 260.0 - 46.0 * 3.0), 1.2);
+    phone.rest();
+    phone.tap((110.0, 180.0));
+    phone.rest();
+    let now = minute(&phone);
+    assert!(now / 60 == 19 && (2..8).contains(&(now % 60)), "{now}");
+    phone.shell.system.alarms.list[0].minute = 19 * 60 + 16;
+    phone.shell.lock();
+    phone.frames(70 * 120);
+    assert!(phone.shell.rings());
+    assert!(phone.shell.feels().contains(&Feel::Heavy));
+    // Any key lets it come back later, and the button ends it.
+    assert!(phone.shell.stop_ringing() && !phone.shell.rings());
+    assert!(phone.shell.system.alarms.list[0].again.is_some());
+    phone.shell.system.alarms.rings = Some((19 * 60 + 16, phone.now));
+    phone.rest_while_ringing();
+    phone.tap((WIDTH - 90.0, 108.0));
+    phone.rest();
+    assert!(!phone.shell.rings() && !phone.shell.system.alarms.list[0].on);
 }
