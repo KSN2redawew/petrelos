@@ -205,6 +205,8 @@ impl Monkey {
             }
             10 if self.random.below(4) == 0 => {
                 self.phone.shell.system.shortcuts.taps ^= true;
+                let app = self.random.below(APPS.len());
+                self.phone.shell.system.private[app] ^= true;
                 self.phone.shell.system.shortcuts.of[0] =
                     Shortcut::App(self.random.below(APPS.len()));
                 self.phone.shell.press_twice();

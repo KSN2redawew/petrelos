@@ -3,12 +3,12 @@
 
 use petrel_render::{Align, Look, Rect, rgb};
 
-use crate::apps::App;
 use crate::apps::battery;
 use crate::apps::bluetooth::{self, BluetoothPages, Way};
 use crate::apps::notes::Writing;
 use crate::apps::style;
 use crate::apps::wifi::{COLOR, FIELD, WifiPages};
+use crate::apps::{APPS, App, CALENDAR, CLOCK, FILES, SETTINGS};
 use crate::bluetooth::BluetoothCommand;
 use crate::keyboard::LAYOUTS;
 use crate::shortcuts::{CORNERS, PLACES, Shortcut};
@@ -34,6 +34,8 @@ enum Page {
     Movement,
     Gestures,
     Shortcut,
+    Private,
+    Telling,
     Lock,
     Passcode,
     Time,
@@ -46,6 +48,8 @@ enum Page {
 
 pub(crate) struct Settings {
     pages: Stack<Page>,
+    /// How many digits the new passcode shall have.
+    digits: usize,
     /// The place that a shortcut is chosen for.
     place: usize,
     /// The passcode that is being typed, and the first try once it has to be repeated.
@@ -76,6 +80,7 @@ impl Settings {
     pub fn new() -> Self {
         Self {
             pages: Stack::new(Page::Main),
+            digits: 4,
             place: 0,
             typed: String::new(),
             first: None,
@@ -109,6 +114,8 @@ impl Settings {
             Page::Lock => ("Lock screen", Self::lock),
             Page::Gestures => ("Gestures", Self::gestures),
             Page::Shortcut => ("Shortcut", Self::shortcut),
+            Page::Private => ("Locked apps", Self::private),
+            Page::Telling => ("Notices", Self::telling),
             Page::Passcode => ("Passcode", Self::passcode),
             Page::Time => ("Date and time", Self::time),
             Page::Keyboard => ("Keyboard", Self::keyboard),
@@ -482,12 +489,58 @@ impl Settings {
             self.go(Page::Passcode);
         }
         ui.space(14.0);
+        ui.card(if on { 2 } else { 1 });
+        if on {
+            let count = ui.system.private.iter().filter(|&&on| on).count();
+            let count = if count == 0 {
+                String::new()
+            } else {
+                count.to_string()
+            };
+            if ui.link(id("private"), None, "Locked apps", &count) {
+                self.go(Page::Private);
+            }
+        }
+        if ui.link(id("telling"), None, "Notices from apps", "") {
+            self.go(Page::Telling);
+        }
+        ui.space(14.0);
         ui.card(1);
         if ui.link(id("lock now"), None, "Lock now", "") {
             ui.system.requests.push(Request::Lock);
         }
         ui.space(6.0);
         ui.note("The passcode is forgotten when PetrelOS restarts. It keeps curious hands away, and does not encrypt anything.");
+    }
+
+    fn private(&mut self, ui: &mut Ui) {
+        ui.card(APPS.len());
+        for (i, app) in APPS.iter().enumerate() {
+            let on = ui.system.is_private(i);
+            let clicked = ui.switch(nth(id("private app"), i), app.name, "", on);
+            if clicked && (i != SETTINGS || !on) {
+                ui.system.private[i] = !on;
+            } else if clicked {
+                // It stays locked as long as another app is.
+                ui.system.private[i] = false;
+            }
+        }
+        ui.space(6.0);
+        ui.note("These ask for the passcode when they are opened. Their cards, their notices and what search finds in them stay hidden. If one is locked, so are the settings.");
+    }
+
+    /// Only those are here that tell something at all.
+    fn telling(&mut self, ui: &mut Ui) {
+        const TELL: [usize; 4] = [CLOCK, CALENDAR, FILES, SETTINGS];
+        ui.card(TELL.len());
+        for app in TELL {
+            let on = !ui.system.silent[app];
+            if ui.switch(nth(id("telling app"), app), APPS[app].name, "", on) {
+                ui.system.silent[app] = on;
+            }
+        }
+        ui.space(6.0);
+        ui.note("Alarms and timers still ring. Notices of the settings are about the battery, Wi-Fi and Bluetooth.");
     }
 
     fn gestures(&mut self, ui: &mut Ui) {
@@ -562,12 +615,24 @@ impl Settings {
         let text = match (self.differs, &self.first) {
             (true, _) => "Those two were different. Choose again",
             (_, Some(_)) => "Once more, to be sure",
-            _ => "Choose four digits",
+            _ => [
+                "Choose 4 digits",
+                "Choose 5 digits",
+                "Choose 6 digits",
+                "Choose 7 digits",
+                "Choose 8 digits",
+            ][self.digits - 4],
         };
         let soft = ui.theme.soft;
         ui.p.text(WIDTH / 2.0, 208.0, text, 17.0, MEDIUM, soft, Align::Center);
         let ink = ui.theme.ink;
-        controls::dots(ui, id("dots"), (WIDTH / 2.0, 256.0), self.typed.len(), ink);
+        controls::dots(
+            ui,
+            id("dots"),
+            (WIDTH / 2.0, 256.0),
+            (self.typed.len(), self.digits),
+            ink,
+        );
         let fill = faded(ink, 0.08);
         for key in controls::pad(ui, id("pad"), 310.0, fill, ink) {
             self.differs = false;
@@ -575,10 +640,10 @@ impl Settings {
                 '<' => {
                     self.typed.pop();
                 }
-                digit if self.typed.len() < 4 => self.typed.push(digit),
+                digit if self.typed.len() < self.digits => self.typed.push(digit),
                 _ => {}
             }
-            if self.typed.len() == 4 {
+            if self.typed.len() == self.digits {
                 let typed = std::mem::take(&mut self.typed);
                 match self.first.take() {
                     None => self.first = Some(typed),
@@ -595,7 +660,20 @@ impl Settings {
                 }
             }
         }
-        ui.y = 740.0;
+        // How long it shall be, as long as nothing is typed.
+        let free = self.first.is_none() && self.typed.is_empty();
+        let come = ui.to(id("digits"), f32::from(u8::from(free)), 0.24, 1.0);
+        let deaf = ui.deaf;
+        ui.deaf |= !free;
+        ui.group((0.0, 0.0), 1.0, (0.0, 0.0), come, |ui| {
+            let bar = Rect::new(MARGIN + 20.0, 722.0, WIDTH - MARGIN * 2.0 - 40.0, 44.0);
+            let names = ["4", "5", "6", "7", "8"];
+            if let Some(i) = ui.segments(id("how long"), bar, &names, self.digits - 4) {
+                self.digits = 4 + i;
+            }
+        });
+        ui.deaf = deaf;
+        ui.y = 790.0;
     }
 
     fn time(&mut self, ui: &mut Ui) {
@@ -842,6 +920,8 @@ impl App for Settings {
             "tiles" => Page::Tiles,
             "wallpaper" => Page::Wallpaper,
             "movement" => Page::Movement,
+            "private" => Page::Private,
+            "telling" => Page::Telling,
             "gestures" => Page::Gestures,
             "shortcut" => Page::Shortcut,
             "locking" => Page::Lock,

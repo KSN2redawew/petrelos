@@ -10,7 +10,7 @@ use std::borrow::Cow;
 use petrel_motion::Spring;
 use petrel_render::{Align, Color, Glass, Icon, Look, Painter, Rect, rgb};
 
-use crate::apps::SETTINGS;
+use crate::apps::{APPS, SETTINGS};
 use crate::system::{Charge, System};
 use crate::wifi::fit;
 use crate::{BOLD, FOAM, MARGIN, MEDIUM, WIDTH, ease, faded, icons, lerp, part, time};
@@ -135,7 +135,16 @@ impl Notices {
     }
 
     /// Keeps one. It also comes in at the top, unless it is `quiet`.
-    pub fn post(&mut self, notice: Notice, system: &System, quiet: bool) {
+    pub fn post(&mut self, mut notice: Notice, system: &System, quiet: bool) {
+        let app = notice.goal.as_ref().map(|goal| goal.0);
+        if app.and_then(|app| system.silent.get(app)) == Some(&true) {
+            return;
+        }
+        // The settings have no secrets in theirs.
+        if let Some(app) = app.filter(|&app| app != SETTINGS && system.is_private(app)) {
+            APPS[app].name.clone_into(&mut notice.title);
+            "Open it to see what is new".clone_into(&mut notice.text);
+        }
         self.let_go();
         self.kept.retain(|kept| kept.notice.about != notice.about);
         if !quiet && !system.taste.quiet {

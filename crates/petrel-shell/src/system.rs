@@ -8,6 +8,7 @@ use petrel_render::{Color, Land, Photo, rgb};
 use crate::WALLPAPER;
 use crate::alarm::Alarms;
 use crate::android::Guests;
+use crate::apps::{APPS, SETTINGS};
 use crate::battery::{Cell, DIM, Log, REST, Saver};
 use crate::bluetooth::Blue;
 use crate::events::Events;
@@ -266,6 +267,10 @@ pub(crate) struct System {
     pub rush: String,
     pub torch: bool,
     pub shortcuts: Shortcuts,
+    /// Apps that ask for the passcode.
+    pub private: [bool; APPS.len()],
+    /// Apps whose notices are not shown.
+    pub silent: [bool; APPS.len()],
     pub passcode: Option<String>,
     pub timer: Timer,
     pub alarms: Alarms,
@@ -347,6 +352,8 @@ impl System {
             rush: String::new(),
             torch: false,
             shortcuts: Shortcuts::default(),
+            private: [false; APPS.len()],
+            silent: [false; APPS.len()],
             passcode: None,
             timer: Timer::Off,
             alarms: Alarms::default(),
@@ -394,6 +401,14 @@ impl System {
     // The battery saver lowers what was chosen, as long as nobody chooses anew.
 
     /// How many pictures a second.
+    /// Whether an app asks for the passcode. The settings do as soon as another one does, or anybody
+    /// could switch it off there.
+    pub fn is_private(&self, app: usize) -> bool {
+        let chosen = self.private.get(app).is_some_and(|&on| on);
+        let any = app == SETTINGS && self.private.contains(&true);
+        self.passcode.is_some() && (chosen || any)
+    }
+
     pub fn rate(&self) -> u32 {
         match self.saver.on && !self.saver.freed[0] {
             true => self.hertz.min(60),

@@ -2,6 +2,17 @@
 
 Newest first. Each entry says what was decided, why, and what it rests on.
 
+## 2027-01-01: Apps can ask for the passcode, each on its own
+
+With a passcode, the page "Lock screen" in the settings has a list of apps that ask for it when they are opened. Such an app is not drawn at all before that, neither open nor as a card among the recent apps, so nothing of it can be seen for a moment. Its notices only say its name, search finds nothing in it, and a locked calendar tells no events on the home and lock screens. It is locked again as soon as somebody leaves it or the phone is locked. Typed on the lock screen, the passcode counts for the app that is in front then.
+
+- **The settings.** They are locked as soon as another app is, or anybody could take the lock away there.
+- **Length.** A passcode has 4 to 8 digits. The dots show how many, and the last one is enough: no key to confirm. The wait after wrong ones is the same as on the lock screen and counts for both.
+- **Notices.** They can be switched off for each app that has some. Alarms and timers still ring.
+- **What it is not.** Nothing is encrypted, and a locked Notes can still have been saved to Files.
+
+Tested on the PC.
+
 ## 2027-01-01: Shortcuts are chosen, and the lock still counts
 
 A page "Gestures" in the settings says what quick presses do: two taps on an empty part of the home or lock screen switch the screen off (off at first), the power key pressed twice does nothing, lights the torch or opens an app, and so do two round buttons at the bottom of the lock screen. An app that is opened from there asks for the passcode first; the torch does not.

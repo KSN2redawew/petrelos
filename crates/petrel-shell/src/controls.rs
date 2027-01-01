@@ -554,13 +554,19 @@ impl Controls {
     }
 }
 
-/// Four dots for a passcode. They shake if `kick` pushes the spring called 99.
-pub(crate) fn dots(ui: &mut Ui, key: Id, (x, y): (f32, f32), count: usize, color: Color) {
+/// A dot for each digit of a passcode: how many are typed, and how many there are. They shake if `kick` pushes the spring called 99.
+pub(crate) fn dots(
+    ui: &mut Ui,
+    key: Id,
+    (x, y): (f32, f32),
+    (count, all): (usize, usize),
+    color: Color,
+) {
     let shake = ui.to(nth(key, 99), 0.0, 0.14, 0.22);
-    for i in 0..4 {
+    for i in 0..all {
         let on = f32::from(u8::from(i < count));
         let on = ui.to(nth(key, i), on, 0.22, 0.55);
-        let x = x + (i as f32 - 1.5) * 30.0 + shake;
+        let x = x + (i as f32 - (all as f32 - 1.0) / 2.0) * 30.0 + shake;
         let half = 5.0 + on * 3.0;
         let r = Rect::new(x - half, y - half, half * 2.0, half * 2.0);
         ui.p.shape(r, Look::paint(faded(color, lerp(0.28, 1.0, on)), half));

@@ -127,6 +127,14 @@ fn system(s: &System, page: &mut Page) {
     page.put("full-stop", taste.full_stop);
     page.put("quiet", taste.quiet);
     page.put("double-tap", s.shortcuts.taps);
+    for (i, app) in APPS.iter().enumerate() {
+        if s.private[i] {
+            page.put("private", app.name);
+        }
+        if s.silent[i] {
+            page.put("silent", app.name);
+        }
+    }
     for (i, (_, place)) in PLACES.iter().enumerate() {
         page.put(&format!("shortcut-{place}"), s.shortcuts.of[i].name());
     }
@@ -232,7 +240,8 @@ fn take(s: &mut System, name: &str, value: &str) {
         "battery" => s.battery.restore_points(value, now),
         "screen-on" => s.battery.restore_lit(value, now),
         "passcode" => {
-            let whole = value.len() == 4 && value.bytes().all(|digit| digit.is_ascii_digit());
+            let whole =
+                (4..=8).contains(&value.len()) && value.bytes().all(|digit| digit.is_ascii_digit());
             s.passcode = whole.then(|| value.to_owned());
         }
         "shape" => set(&mut taste.shape, choice(value, SHAPES.len())),
@@ -278,6 +287,16 @@ fn take(s: &mut System, name: &str, value: &str) {
         }
         "full-stop" => set(&mut taste.full_stop, flag(value)),
         "quiet" => set(&mut taste.quiet, flag(value)),
+        "private" | "silent" => {
+            if let Some(app) = APPS.iter().position(|app| app.name == value) {
+                let all = if name == "private" {
+                    &mut s.private
+                } else {
+                    &mut s.silent
+                };
+                all[app] = true;
+            }
+        }
         "double-tap" => set(&mut s.shortcuts.taps, flag(value)),
         name if let Some(place) = name.strip_prefix("shortcut-") => {
             let i = PLACES.iter().position(|own| own.1 == place);
@@ -563,6 +582,7 @@ mod tests {
         s.taste.switch_layout(0);
         s.taste.full_stop = false;
         s.shortcuts.taps = true;
+        (s.private[1], s.silent[9]) = (true, true);
         s.shortcuts.of = [Shortcut::App(2), Shortcut::Nothing, Shortcut::Torch];
         s.taste.tiles = [11, 12, 13, 0, 1, 2, 3, 4];
         s.saver.at = 2;
@@ -580,6 +600,7 @@ mod tests {
         assert!(t.dark && t.accent == 3 && t.zone == 180 && t.timeout == 300);
         assert_eq!(t.taste.hue, Some(0.25));
         assert_eq!(t.events.list, phone.shell.system.events.list);
+        assert!(t.private[1] && t.silent[9] && !t.private[2] && !t.silent[1]);
         assert_eq!(t.shortcuts, phone.shell.system.shortcuts);
         let keys = |taste: &crate::taste::Taste| (taste.layouts, taste.layout, taste.full_stop);
         assert_eq!(keys(&t.taste), keys(&phone.shell.system.taste));

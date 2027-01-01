@@ -483,7 +483,7 @@ fn a_cancelled_touch_is_not_a_tap() {
     assert_eq!(phone.showing(), "home");
 }
 
-const POSES: [&str; 47] = [
+const POSES: [&str; 50] = [
     "lock",
     "asking",
     "unlocking",
@@ -512,6 +512,9 @@ const POSES: [&str; 47] = [
     "look",
     "wallpaper",
     "movement",
+    "private",
+    "locked-app",
+    "telling",
     "gestures",
     "shortcut",
     "locking",
@@ -2400,4 +2403,34 @@ fn the_corners_of_the_lock_screen() {
     phone.shell.press_twice();
     phone.rest();
     assert_eq!(phone.showing(), "Clock");
+}
+
+#[test]
+fn a_locked_app_shows_nothing_before_the_passcode() {
+    let mut phone = Phone::new("writing");
+    phone.close();
+    phone.rest();
+    phone.shell.system.passcode = Some("258025".to_owned());
+    phone.shell.system.private[apps::NOTES] = true;
+    phone.open(apps::NOTES);
+    phone.rest();
+    let covered = phone.scene.len();
+    // A wrong one, then the right one.
+    for (code, opens) in [("111111", false), ("258025", true)] {
+        phone.enter(code);
+        phone.rest();
+        assert_eq!(phone.shell.stage.is_cleared(apps::NOTES), opens, "{code}");
+    }
+    assert_ne!(phone.scene.len(), covered);
+    // Whoever leaves it has to type it again.
+    phone.close();
+    phone.rest();
+    phone.open(apps::NOTES);
+    phone.rest();
+    assert!(!phone.shell.stage.is_cleared(apps::NOTES));
+    // The settings could switch it off.
+    assert!(phone.shell.system.is_private(apps::SETTINGS));
+    assert!(!phone.shell.system.is_private(apps::CLOCK));
+    phone.shell.system.passcode = None;
+    assert!(!phone.shell.system.is_private(apps::NOTES));
 }

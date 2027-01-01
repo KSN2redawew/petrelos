@@ -169,6 +169,10 @@ pub(crate) struct Stage {
     names_folder: bool,
     /// The message at the top that something is over.
     alert: Spring,
+    /// The app whose passcode was typed. It is asked for again once that app is left.
+    cleared: Option<usize>,
+    /// The app that the passcode of the lock screen was typed for.
+    passed: Option<usize>,
     /// When and where the last tap was that hit nothing.
     tapped: Option<(f64, f32, f32)>,
     /// Where a notice leads that was tapped before the passcode was typed.
@@ -295,6 +299,8 @@ impl Stage {
             names_folder: false,
             alert: Spring::new(0.0, 0.42, 0.78),
             then: None,
+            cleared: None,
+            passed: None,
             tapped: None,
             wrong: 0,
             barred: 0.0,
@@ -579,6 +585,8 @@ impl Stage {
             }
         }
         self.front = i;
+        self.typed.clear();
+        self.cleared = self.passed.take().filter(|&app| app == i);
         self.apps[i].opened();
         self.row.retain(|&app| app != i);
         self.row.push(i);
@@ -721,6 +729,9 @@ impl Stage {
             self.open(i);
             memory.wake();
         }
+        // Whoever leaves an app has to type its passcode again.
+        let stays = self.opened() && !self.overview() && self.lock.target() == 1.0;
+        self.cleared.take_if(|app| !stays || *app != self.front);
         if let Some((i, page)) = system.visit.take() {
             if let Some(page) = page {
                 self.apps[i].visit(&page);
@@ -1600,8 +1611,9 @@ impl Stage {
                 ui.p.text(34.0, 280.0, &message, 17.0, MEDIUM, soft, Align::Left);
                 // What comes next is private in the same way as notices.
                 let long = ui.system.long_hours;
+                let tells = ui.system.taste.tells_locked && !ui.system.is_private(apps::CALENDAR);
                 let next = ui.system.events.next_text(wall, long);
-                if let Some((text, _)) = next.filter(|_| ui.system.taste.tells_locked) {
+                if let Some((text, _)) = next.filter(|_| tells) {
                     let y = if message.is_empty() { 280.0 } else { 306.0 };
                     ui.p.icon(43.0, y - 6.0, icons::CALENDAR, 18.0, soft);
                     let text = fit(ui.p, &text, 17.0, MEDIUM, WIDTH - 98.0);
@@ -1657,52 +1669,92 @@ impl Stage {
         let deaf = ui.deaf;
         ui.deaf |= self.pad.target() == 0.0;
         ui.group((0.0, (1.0 - pad) * 130.0), 1.0, (0.0, 0.0), come, |ui| {
-            let x = WIDTH / 2.0;
-            let key = nth(controls::PAD, 1);
-            ui.p.text(x, 296.0, "Passcode", 19.0, MEDIUM, FOAM, Align::Center);
-            controls::dots(ui, key, (x, 334.0), self.typed.len(), FOAM);
-            let wait = self.barred - ui.now();
-            if wait > 0.0 {
-                ui.each_second();
-                let text = format!("Too many tries. Wait {}", time_left(wait));
-                let soft = faded(FOAM, 0.8);
-                ui.p.text(x, 366.0, &text, 15.0, MEDIUM, soft, Align::Center);
-            }
-            let free = ui.to(nth(key, 98), f32::from(u8::from(wait <= 0.0)), 0.3, 1.0);
-            let mut pressed = Vec::new();
-            ui.group((0.0, 0.0), 1.0, (0.0, 0.0), lerp(0.55, 1.0, free), |ui| {
-                pressed = controls::pad(ui, controls::PAD, 382.0, faded(FOAM, 0.16), FOAM);
-            });
-            // Its keys still catch fingers, which would put it away otherwise.
-            for key in pressed.into_iter().filter(|_| wait <= 0.0) {
-                match key {
-                    '<' => {
-                        self.typed.pop();
-                    }
-                    digit if self.typed.len() < 4 => self.typed.push(digit),
-                    _ => {}
-                }
-            }
-            if self.typed.len() == 4 {
-                if ui.system.passcode.as_ref() == Some(&self.typed) {
-                    self.pad.set_target(0.0);
-                    self.lock.set_target(1.0);
-                    (self.wrong, self.barred) = (0, 0.0);
-                    ui.system.visit = self.then.take();
-                } else {
-                    self.wrong += 1;
-                    if self.wrong >= TRIES {
-                        // Half a minute, and twice as long after every other wrong one.
-                        let more = (self.wrong - TRIES).min(5);
-                        self.barred = ui.now() + 30.0 * f64::from(1 << more);
-                    }
-                    ui.feel(Feel::Heavy);
-                    ui.kick(nth(key, 99), 1100.0);
-                }
-                self.typed.clear();
+            if self.passcode(ui, FOAM, 0.16) {
+                self.pad.set_target(0.0);
+                self.lock.set_target(1.0);
+                // It counts for what comes next, too.
+                self.cleared = self.opened().then_some(self.front);
+                self.passed = self.then.as_ref().map(|then| then.0);
+                ui.system.visit = self.then.take();
             }
         });
         ui.deaf = deaf;
+    }
+
+    /// Dots and keys for the passcode. True once it was typed.
+    fn passcode(&mut self, ui: &mut Ui, ink: petrel_render::Color, fill: f32) -> bool {
+        let x = WIDTH / 2.0;
+        let key = nth(controls::PAD, 1);
+        let long = ui.system.passcode.as_ref().map_or(4, String::len);
+        ui.p.text(x, 296.0, "Passcode", 19.0, MEDIUM, ink, Align::Center);
+        controls::dots(ui, key, (x, 334.0), (self.typed.len(), long), ink);
+        let wait = self.barred - ui.now();
+        if wait > 0.0 {
+            ui.each_second();
+            let text = format!("Too many tries. Wait {}", time_left(wait));
+            let soft = faded(ink, 0.8);
+            ui.p.text(x, 366.0, &text, 15.0, MEDIUM, soft, Align::Center);
+        }
+        let free = ui.to(nth(key, 98), f32::from(u8::from(wait <= 0.0)), 0.3, 1.0);
+        let mut pressed = Vec::new();
+        ui.group((0.0, 0.0), 1.0, (0.0, 0.0), lerp(0.55, 1.0, free), |ui| {
+            pressed = controls::pad(ui, controls::PAD, 382.0, faded(ink, fill), ink);
+        });
+        // Its keys still catch fingers, which would put it away otherwise.
+        for key in pressed.into_iter().filter(|_| wait <= 0.0) {
+            match key {
+                '<' => {
+                    self.typed.pop();
+                }
+                digit if self.typed.len() < long => self.typed.push(digit),
+                _ => {}
+            }
+        }
+        if self.typed.len() < long {
+            return false;
+        }
+        let typed = std::mem::take(&mut self.typed);
+        if ui.system.passcode.as_ref() == Some(&typed) {
+            (self.wrong, self.barred) = (0, 0.0);
+            return true;
+        }
+        self.wrong += 1;
+        if self.wrong >= TRIES {
+            // Half a minute, and twice as long after every other wrong one.
+            let more = (self.wrong - TRIES).min(5);
+            self.barred = ui.now() + 30.0 * f64::from(1 << more);
+        }
+        ui.feel(Feel::Heavy);
+        ui.kick(nth(key, 99), 1100.0);
+        false
+    }
+
+    /// What an app that asks for the passcode shows until it was typed, also as a card.
+    fn locked_app(&mut self, ui: &mut Ui, i: usize, info: &apps::Face) {
+        let t = ui.theme;
+        let all = Rect::new(0.0, 0.0, WIDTH, HEIGHT);
+        ui.p.shape(all, Look::paint(t.paper, 0.0));
+        ui.hot(id("cover"), all, Kind::Wall);
+        let (x, y) = (WIDTH / 2.0, 176.0);
+        let tile = Rect::new(x - 32.0, y - 32.0, 64.0, 64.0);
+        let skin = apps::skin(ui.system, info, tile.w, false);
+        apps::tile(ui.p, info, tile, skin, 1.0);
+        let text = format!("{} is locked", info.name);
+        let text = fit(ui.p, &text, 19.0, MEDIUM, WIDTH - 60.0);
+        ui.p.text(x, 248.0, &text, 19.0, MEDIUM, t.soft, Align::Center);
+        let asks = i == self.front && !self.overview();
+        let come = ui.to(id("cover pad"), f32::from(u8::from(asks)), 0.24, 1.0);
+        ui.group((0.0, 0.0), 1.0, (0.0, 0.0), come, |ui| {
+            if self.passcode(ui, t.ink, 0.08) {
+                self.cleared = Some(i);
+                ui.feel(Feel::Click);
+            }
+        });
+    }
+
+    #[cfg(test)]
+    pub fn is_cleared(&self, app: usize) -> bool {
+        self.cleared == Some(app)
     }
 
     /// An open app is its icon, only larger.
@@ -1753,7 +1805,19 @@ impl Stage {
         ui.rounded(frame, radius, |ui| {
             let size = frame.w / WIDTH;
             ui.group((frame.x, frame.y), size, (0.0, 0.0), page, |ui| {
-                self.apps[i].show(ui);
+                let hides = ui.system.is_private(i) && self.cleared != Some(i);
+                let covers = ui.to(id("covers"), f32::from(u8::from(hides)), 0.24, 1.0);
+                if hides && front {
+                    ui.memory.focus = None;
+                }
+                if covers < 0.998 && !hides {
+                    self.apps[i].show(ui);
+                }
+                if covers > 0.002 {
+                    ui.group((0.0, 0.0), 1.0, (0.0, 0.0), covers, |ui| {
+                        self.locked_app(ui, i, &info)
+                    });
+                }
                 if front {
                     if Keyboard::hides(ui) {
                         ui.unfocus();
@@ -2095,11 +2159,11 @@ impl Stage {
         };
         let app = match name {
             "clock" | "stopwatch" | "timer" | "alarm" | "alarm-edit" => Some(0),
-            "notes" | "writing" => Some(1),
+            "notes" | "writing" | "locked-app" => Some(1),
             "draw" => Some(2),
             "settings" | "display" | "look" | "looks" | "tiles" | "wallpaper" | "movement"
-            | "gestures" | "shortcut" | "locking" | "passcode" | "time" | "wifi"
-            | "wifi-password" | "bluetooth" | "gadget" | "pairing" | "pairing-code"
+            | "private" | "telling" | "gestures" | "shortcut" | "locking" | "passcode" | "time"
+            | "wifi" | "wifi-password" | "bluetooth" | "gadget" | "pairing" | "pairing-code"
             | "pairing-type" | "developer" | "about" | "power" | "battery" => Some(3),
             "calendar" | "event" => Some(4),
             "calculator" | "calculator-used" | "opening" | "lifting" | "covering" => Some(5),
@@ -2207,6 +2271,10 @@ impl Stage {
                 let aside = if cards { 0.0 } else { 0.35 };
                 window.place.jump(at as f64 - 1.0 + aside);
             }
+        }
+        if name == "locked-app" {
+            system.passcode = Some("258025".to_owned());
+            system.private[apps::NOTES] = true;
         }
         if name == "writing" {
             memory.board.jump(1.0);
