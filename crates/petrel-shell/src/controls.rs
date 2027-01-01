@@ -495,10 +495,10 @@ pub(crate) fn dots(ui: &mut Ui, key: Id, (x, y): (f32, f32), count: usize, color
     }
 }
 
-/// Keys for a passcode, from `top` on. '<' takes the last one back.
-pub(crate) fn pad(ui: &mut Ui, key: Id, top: f32, fill: Color, ink: Color) -> Option<char> {
+/// Keys for a passcode, from `top` on. '<' takes the last one back. Returns what was pressed, in order.
+pub(crate) fn pad(ui: &mut Ui, key: Id, top: f32, fill: Color, ink: Color) -> Vec<char> {
     const SIZE: f32 = 82.0;
-    let mut pressed = None;
+    let mut keys = Vec::new();
     for (i, c) in "123456789 0<".chars().enumerate() {
         if c == ' ' {
             continue;
@@ -508,10 +508,7 @@ pub(crate) fn pad(ui: &mut Ui, key: Id, top: f32, fill: Color, ink: Color) -> Op
         let r = Rect::new(x - SIZE / 2.0, y - SIZE / 2.0, SIZE, SIZE);
         let key = nth(key, i);
         ui.hot(key, r.grow(6.0), Kind::Key);
-        if ui.tapped(key).is_some() {
-            pressed = Some(c);
-            ui.feel(Feel::Tick);
-        }
+        keys.push((key, c));
         let down = ui.pressed(key);
         ui.group((0.0, 0.0), 1.0 - down * 0.06, (x, y), 1.0, |ui| {
             if c == '<' {
@@ -532,6 +529,8 @@ pub(crate) fn pad(ui: &mut Ui, key: Id, top: f32, fill: Color, ink: Color) -> Op
             );
         });
     }
+    let pressed = ui.pressed_keys(&keys);
+    pressed.iter().for_each(|_| ui.feel(Feel::Tick));
     pressed
 }
 

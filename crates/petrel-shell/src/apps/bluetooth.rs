@@ -246,13 +246,14 @@ impl BluetoothPages {
         ui.p.text(middle, y, &self.code, size, BOLD, t.ink, Align::Center);
         let line = Rect::new(middle - 90.0, y + 16.0, 180.0, 2.0);
         ui.p.shape(line, Look::paint(t.line, 1.0));
-        match controls::pad(ui, PAD, y + 36.0, t.card, t.ink) {
-            Some('<') => {
-                self.code.pop();
+        for key in controls::pad(ui, PAD, y + 36.0, t.card, t.ink) {
+            match key {
+                '<' => {
+                    self.code.pop();
+                }
+                _ if self.code.len() >= most => ui.feel(Feel::Heavy),
+                digit => self.code.push(digit),
             }
-            Some(_) if self.code.len() >= most => ui.feel(Feel::Heavy),
-            Some(digit) => self.code.push(digit),
-            None => {}
         }
         let ready = !self.code.is_empty();
         let lit = ui.to(nth(PAD, 20), f32::from(u8::from(ready)), 0.24, 1.0);

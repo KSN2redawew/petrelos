@@ -448,7 +448,7 @@ impl Settings {
         let ink = ui.theme.ink;
         controls::dots(ui, id("dots"), (WIDTH / 2.0, 256.0), self.typed.len(), ink);
         let fill = faded(ink, 0.08);
-        if let Some(key) = controls::pad(ui, id("pad"), 310.0, fill, ink) {
+        for key in controls::pad(ui, id("pad"), 310.0, fill, ink) {
             self.differs = false;
             match key {
                 '<' => {

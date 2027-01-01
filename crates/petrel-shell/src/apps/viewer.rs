@@ -101,6 +101,11 @@ impl Viewer {
         };
     }
 
+    /// Whether it is being saved.
+    pub fn saves(&self) -> bool {
+        self.saves.is_some()
+    }
+
     /// Whether this answer was for saving it. What went wrong, if anything.
     pub fn saved(&mut self, number: u64, result: &Result<PathBuf, String>) -> Option<String> {
         if self.saves != Some(number) {

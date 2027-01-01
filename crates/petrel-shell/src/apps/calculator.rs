@@ -213,10 +213,16 @@ impl App for Calculator {
         *self = Self::default();
     }
 
+    #[cfg(test)]
+    fn text(&self) -> String {
+        self.typed.clone()
+    }
+
     fn show(&mut self, ui: &mut Ui) {
         let t = ui.theme;
         let all = Rect::new(0.0, 0.0, WIDTH, HEIGHT);
         ui.p.shape(all, Look::paint(t.paper, 0.0));
+        let mut keys = Vec::new();
         for (i, c) in KEYS.into_iter().flatten().enumerate() {
             let r = Rect::new(
                 MARGIN + (i % 4) as f32 * (WIDE + GAP),
@@ -227,10 +233,7 @@ impl App for Calculator {
             let key = nth(KEY, i);
             let kind = if c == '<' { Kind::Repeat } else { Kind::Key };
             ui.hot(key, r.grow(GAP / 2.0), kind);
-            while ui.tapped(key).is_some() {
-                self.press(c);
-                ui.feel(Feel::Tick);
-            }
+            keys.push((key, c));
             let down = ui.pressed(key);
             let (fill, tone) = match c {
                 '=' => (t.accent, t.on_accent),
@@ -250,6 +253,10 @@ impl App for Calculator {
                     ui.p.text(x, y + 10.0, &label, 30.0, MEDIUM, tone, Align::Center);
                 }
             });
+        }
+        for c in ui.pressed_keys(&keys) {
+            self.press(c);
+            ui.feel(Feel::Tick);
         }
         // What is typed shrinks smoothly to fit, and the result moves up when it becomes the line.
         let result = self.result();
