@@ -85,7 +85,7 @@ impl Android {
                     self.forget();
                     ui.system.android.over = true;
                 }
-                AndroidNews::Looked { .. } => {}
+                AndroidNews::Installed(_) | AndroidNews::Looked { .. } => {}
             }
         }
     }

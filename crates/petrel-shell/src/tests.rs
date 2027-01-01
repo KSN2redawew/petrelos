@@ -1444,3 +1444,36 @@ fn without_blur_it_only_gets_darker() {
     phone.frame();
     assert!(phone.blur_passes() > 0);
 }
+
+#[test]
+fn an_app_whose_card_was_thrown_away_begins_at_the_top() {
+    let mut phone = Phone::new("home");
+    let scrolled = |phone: &Phone| phone.shell.memory.scrolled();
+    phone.open(0);
+    phone.rest();
+    phone.swipe((200.0, 700.0), (200.0, 300.0), 0.2);
+    phone.rest();
+    let before = scrolled(&phone);
+    assert!(before > 100.0, "{before}");
+    // Only leaving it keeps the place.
+    phone.close();
+    phone.rest();
+    phone.open(0);
+    phone.rest();
+    assert_eq!(scrolled(&phone), before);
+    phone.shell.stage.cards();
+    phone.rest();
+    assert_eq!(phone.showing(), "recents");
+    phone.swipe((200.0, 450.0), (200.0, 60.0), 0.08);
+    phone.frame();
+    assert_eq!(
+        scrolled(&phone),
+        before,
+        "the card does not jump on its way out"
+    );
+    phone.rest();
+    assert_eq!(phone.showing(), "home");
+    phone.open(0);
+    phone.rest();
+    assert_eq!(scrolled(&phone), 0.0);
+}

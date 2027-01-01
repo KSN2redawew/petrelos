@@ -63,6 +63,8 @@ struct Window {
     aside: Spring,
     /// It moves out at the side, because the app in front goes home.
     leaves: bool,
+    /// Its app shall begin anew as soon as the card is out of sight.
+    ends: bool,
 }
 
 impl Window {
@@ -182,6 +184,11 @@ fn past(v: f64, room: f64) -> f64 {
 }
 
 /// A small battery and its level, ending at `right`. Returns where it begins.
+/// Whose touches and pages are whose.
+fn scope(i: usize) -> crate::ui::Id {
+    nth(id("app"), i)
+}
+
 fn battery(ui: &mut Ui, right: f32, charge: Charge, color: petrel_render::Color) -> f32 {
     let body = Rect::new(right - 27.0, 22.5, 24.0, 13.0);
     let level = f32::from(charge.percent.min(100)) / 100.0;
@@ -212,6 +219,7 @@ impl Stage {
             gone: false,
             aside: Spring::new(0.0, 0.34, 1.0),
             leaves: false,
+            ends: false,
         };
         Self {
             apps: crate::apps::all(),
@@ -458,8 +466,8 @@ impl Stage {
         window.y.release(velocity.min(-900.0));
         window.y.set_target(-f64::from(HEIGHT));
         window.gone = true;
+        window.ends = true;
         self.row.remove(at);
-        self.apps[i].closed();
         if i == self.front {
             match self.row.get(at.min(self.row.len().saturating_sub(1))) {
                 Some(&next) => self.front = next,
@@ -467,6 +475,18 @@ impl Stage {
             }
         }
         self.arrange();
+    }
+
+    /// Apps whose cards were thrown away begin anew. Not before the card is out of sight, or opened
+    /// again: on the way out it still shows what was there.
+    pub fn end_closed(&mut self, memory: &mut Memory) {
+        for (i, window) in self.windows.iter_mut().enumerate() {
+            if window.ends && !window.gone {
+                window.ends = false;
+                self.apps[i].closed();
+                memory.back_to_top(scope(i));
+            }
+        }
     }
 
     /// The screen goes off, and with it all apps out of sight.
@@ -491,6 +511,11 @@ impl Stage {
             self.forget(i);
             memory.wake();
         }
+        let about = system.android.about.take();
+        if let Some(guest) = about.and_then(|slot| system.guest(slot)) {
+            self.show_file(&guest.path);
+            memory.wake();
+        }
         if let Some(i) = system.android.opens.take() {
             self.open(i);
             memory.wake();
@@ -512,7 +537,7 @@ impl Stage {
     fn forget(&mut self, i: usize) {
         if let Some(at) = self.position(i) {
             self.row.remove(at);
-            self.apps[i].closed();
+            self.windows[i].ends = true;
             self.windows[i].open.jump(0.0);
             self.arrange();
         }
@@ -1315,7 +1340,7 @@ impl Stage {
                 None => ui.p.icon(x, y, info.icon, 32.0, FOAM),
             },
         );
-        ui.scope = nth(id("app"), i);
+        ui.scope = scope(i);
         ui.deaf = !ready || pull > 0.05 || locked;
         ui.front = front;
         ui.rounded(frame, radius, |ui| {

@@ -522,6 +522,7 @@ impl Shell {
             }
         }
         moving |= self.stage.advance(dt, &self.system);
+        self.stage.end_closed(&mut self.memory);
 
         scene.clear();
         text.begin();

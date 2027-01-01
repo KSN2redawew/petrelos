@@ -124,6 +124,8 @@ struct Scroll {
     most: f64,
     view: f64,
     frame: u64,
+    /// The scope it was drawn in.
+    of: Id,
 }
 
 /// A flick loses this share of its speed each second, as a power of e.
@@ -132,8 +134,9 @@ const SLOP: f32 = 8.0;
 const LONG: f64 = 0.38;
 
 impl Scroll {
-    fn new() -> Self {
+    fn new(of: Id) -> Self {
         Self {
+            of,
             offset: 0.0,
             velocity: 0.0,
             edge: Spring::new(0.0, 0.42, 1.0),
@@ -279,6 +282,11 @@ impl Memory {
             moving: false,
             seconds: false,
         }
+    }
+
+    /// All pages in this scope are at their tops again.
+    pub fn back_to_top(&mut self, scope: Id) {
+        self.scrolls.retain(|_, scroll| scroll.of != scope);
     }
 
     /// What was tapped since the last frame, in order.
@@ -554,6 +562,13 @@ impl Memory {
 
 #[cfg(test)]
 impl Memory {
+    /// How far the page that is farthest from its top is from there.
+    #[cfg(test)]
+    pub fn scrolled(&self) -> f64 {
+        let all = self.scrolls.values().map(|scroll| scroll.offset);
+        all.fold(0.0, f64::max)
+    }
+
     /// Whether all numbers are numbers: what moves, what scrolls and what can be touched.
     pub fn is_sound(&self) -> bool {
         let springs = self.springs.values().map(|moving| moving.spring.value());
@@ -907,7 +922,8 @@ impl<'a, 'p> Ui<'a, 'p> {
         self.hot(id, area, Kind::Scroll);
         let own = self.own(id);
         let (frame, dt) = (self.memory.frame, self.memory.dt);
-        let scroll = self.memory.scrolls.entry(own).or_insert_with(Scroll::new);
+        let of = self.scope;
+        let scroll = (self.memory.scrolls.entry(own)).or_insert_with(|| Scroll::new(of));
         if scroll.frame != frame {
             scroll.advance(dt);
             scroll.frame = frame;

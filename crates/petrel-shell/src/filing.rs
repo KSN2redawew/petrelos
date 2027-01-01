@@ -57,6 +57,12 @@ impl Disk {
         }
     }
 
+    /// As if `petrel-android` had installed an app.
+    pub fn install(&mut self, path: &str) {
+        self.files.insert("/apps".into(), None);
+        self.files.insert(path.into(), Some("PK".to_owned()));
+    }
+
     fn zone(path: &Path) -> Zone {
         if path.starts_with(HOME) {
             Zone::Home

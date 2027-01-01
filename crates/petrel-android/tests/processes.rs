@@ -141,6 +141,68 @@ fn an_app_runs_saves_and_goes_on() {
     text(&mut android, "Count 2");
 }
 
+#[test]
+fn an_installed_app_does_not_need_its_file_and_leaves_nothing() {
+    let place = Place::new("install");
+    place.put("Counter.apk");
+    let mut android = place.android();
+    let installed = |android: &mut Android, path: &str, package: &str| {
+        android.pass(vec![AndroidCommand::Install {
+            slot: 2,
+            path: path.into(),
+            package: package.to_owned(),
+        }]);
+        wait(android, |news| match news {
+            AndroidNews::Installed(result) => Some(result),
+            _ => None,
+        })
+    };
+    android.pass(vec![AndroidCommand::Look("/home/Counter.apk".into())]);
+    let package = wait(&mut android, |news| match news {
+        AndroidNews::Looked { info, .. } => Some(info.unwrap().package),
+        _ => None,
+    });
+    let copy = installed(&mut android, "/home/Counter.apk", &package).unwrap();
+    std::fs::remove_file(place.0.join("root/home/Counter.apk")).unwrap();
+    let start = || {
+        vec![AndroidCommand::Start {
+            slot: 2,
+            path: copy.clone(),
+            dark: false,
+        }]
+    };
+    android.pass(start());
+    text(&mut android, "Count 0");
+    let button = text_of_button(&mut android, &place);
+    android.pass(tap(button));
+    text(&mut android, "Count 1");
+    // A file that is gone does not harm the copy.
+    assert!(installed(&mut android, "/home/Counter.apk", &package).is_err());
+    let apps = place.0.join("root/apps");
+    assert_eq!(apps.read_dir().unwrap().count(), 1);
+
+    android.pass(vec![AndroidCommand::Uninstall {
+        slot: 2,
+        package: package.clone(),
+    }]);
+    assert_eq!(apps.read_dir().unwrap().count(), 0);
+    std::thread::sleep(Duration::from_millis(400));
+    place.put("Counter.apk");
+    assert_eq!(
+        installed(&mut android, "/home/Counter.apk", &package).unwrap(),
+        copy
+    );
+    android.pass(start());
+    text(&mut android, "Count 0");
+    // No name leads out of the folder.
+    for name in ["", "../home/evil", ".hidden", "a/b", "a b"] {
+        assert!(
+            installed(&mut android, "/home/Counter.apk", name).is_err(),
+            "{name:?}"
+        );
+    }
+}
+
 /// The button of the counter: where the README of `petrel-apk` says it is.
 fn text_of_button(_: &mut Android, _: &Place) -> (f32, f32) {
     (118.0, 48.0)

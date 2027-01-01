@@ -3,7 +3,10 @@
 //! runs from: `/home` is a folder of the root file system. Nothing here opens a block device or mounts
 //! anything.
 
+use std::ffi::OsStr;
+use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, BorrowedFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,6 +14,7 @@ use std::sync::Arc;
 use petrel_android::Android;
 use petrel_shell::{DOWNLOADS, Shell};
 use rustix::event::{EventfdFlags, eventfd};
+use rustix::fs::inotify;
 use rustix::io::{read, write};
 
 pub struct Files {
@@ -36,7 +40,9 @@ impl Files {
         let files = petrel_files::Files::start(root.clone(), ring());
         let android = match nothing().and_then(|empty| Ok((empty, std::env::current_exe()?))) {
             Ok((empty, program)) => {
-                bring_apps(&program, &root);
+                if let Some(beside) = program.parent() {
+                    bring_apps(beside, &root);
+                }
                 Some(Android::new(root, empty, program, ring()))
             }
             Err(error) => {
@@ -75,20 +81,53 @@ fn nothing_in(folder: &Path) -> std::io::Result<PathBuf> {
     }
 }
 
-/// Apps that came with the image lie beside this program. In Downloads somebody finds them.
-fn bring_apps(program: &Path, root: &Path) {
+/// Apps that came with the image lie beside this program, and a PC puts more there over the cable. In
+/// Downloads somebody finds them.
+fn bring_apps(beside: &Path, root: &Path) {
     let downloads = root.join(DOWNLOADS.trim_start_matches('/'));
-    let beside = program.parent().and_then(|folder| folder.read_dir().ok());
-    for entry in beside.into_iter().flatten().flatten() {
-        let from = entry.path();
-        if from.extension().is_none_or(|end| end != "apk") {
-            continue;
+    // It listens before it looks, so that none is missed.
+    let arrivals = inotify::init(inotify::CreateFlags::CLOEXEC).and_then(|arrivals| {
+        inotify::add_watch(&arrivals, beside, inotify::WatchFlags::MOVED_TO)?;
+        Ok(arrivals)
+    });
+    for entry in beside.read_dir().into_iter().flatten().flatten() {
+        bring(&entry.path(), &downloads);
+    }
+    let arrivals = match arrivals {
+        Ok(arrivals) => arrivals,
+        Err(error) => return println!("apps from a PC will not be seen: {error}"),
+    };
+    let beside = beside.to_owned();
+    std::thread::spawn(move || {
+        let mut buffer = [const { MaybeUninit::uninit() }; 4096];
+        let mut arrivals = inotify::Reader::new(arrivals, &mut buffer);
+        loop {
+            match arrivals.next() {
+                Ok(event) => {
+                    if let Some(name) = event.file_name() {
+                        bring(&beside.join(OsStr::from_bytes(name.to_bytes())), &downloads);
+                    }
+                }
+                Err(rustix::io::Errno::INTR) => {}
+                Err(error) => return println!("apps from a PC are not seen any more: {error}"),
+            }
         }
-        let copied = std::fs::create_dir_all(&downloads)
-            .and_then(|()| std::fs::copy(&from, downloads.join(entry.file_name())));
-        if let Err(error) = copied {
-            println!("{} is not in Downloads: {error}", from.display());
-        }
+    });
+}
+
+/// Copies an app to Downloads. It appears there when it is complete.
+fn bring(from: &Path, downloads: &Path) {
+    let Some(name) = from.file_name() else { return };
+    if from.extension().is_none_or(|end| end != "apk") {
+        return;
+    }
+    let partial = downloads.join(Path::new(name).with_extension("part"));
+    let copied = std::fs::create_dir_all(downloads)
+        .and_then(|()| std::fs::copy(from, &partial))
+        .and_then(|_| std::fs::rename(&partial, downloads.join(name)));
+    match copied {
+        Ok(()) => println!("{} is in Downloads", name.display()),
+        Err(error) => println!("{} is not in Downloads: {error}", name.display()),
     }
 }
 
@@ -124,6 +163,33 @@ mod tests {
             assert_eq!(empty.read_dir().unwrap().count(), 0);
         }
         std::fs::remove_dir_all(&missing).unwrap();
+    }
+
+    #[test]
+    fn apps_come_to_downloads_also_later() {
+        let name = format!("petrel-ui-apps-{}", std::process::id());
+        let place = std::env::temp_dir().join(name);
+        let beside = place.join("beside");
+        let downloads = place.join(DOWNLOADS.trim_start_matches('/'));
+        std::fs::create_dir_all(&beside).unwrap();
+        std::fs::write(beside.join("Early.apk"), "early").unwrap();
+        std::fs::write(beside.join("library.so"), "no app").unwrap();
+        bring_apps(&beside, &place);
+        assert_eq!(
+            std::fs::read(downloads.join("Early.apk")).unwrap(),
+            b"early"
+        );
+        // As the development channel does it: written under another name, then renamed.
+        std::fs::write(beside.join("Late.part"), "late").unwrap();
+        std::fs::rename(beside.join("Late.part"), beside.join("Late.apk")).unwrap();
+        let there = (0..500).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            downloads.join("Late.apk").exists()
+        });
+        assert!(there);
+        assert_eq!(std::fs::read(downloads.join("Late.apk")).unwrap(), b"late");
+        assert_eq!(downloads.read_dir().unwrap().count(), 2);
+        std::fs::remove_dir_all(&place).unwrap();
     }
 
     #[test]

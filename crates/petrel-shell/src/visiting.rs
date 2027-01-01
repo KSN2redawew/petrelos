@@ -125,6 +125,11 @@ impl Runner {
                     let slot = *slot;
                     self.news.push(AndroidNews::Over { slot, why: None });
                 }
+                AndroidCommand::Install { package, .. } => {
+                    let copy = format!("/apps/{package}.apk").into();
+                    self.news.push(AndroidNews::Installed(Ok(copy)));
+                }
+                AndroidCommand::Uninstall { slot, .. } => self.runs[*slot] = None,
                 AndroidCommand::Stop(slot) => self.runs[*slot] = None,
                 AndroidCommand::Delete(_) | AndroidCommand::Show { .. } => {}
             }
@@ -145,7 +150,10 @@ pub(crate) fn invite(phone: &mut Phone, name: &str) {
         ..AndroidInfo::default()
     };
     let android = &mut phone.shell.system.android;
-    assert!(android.add("/home/Taps.apk".into(), info).is_some());
+    android.install("/home/Taps.apk".into(), info);
+    phone.rest();
+    assert!(phone.shell.system.android.find(name).is_some());
+    log(phone);
 }
 
 /// A phone with the app on the home screen, open.
@@ -257,7 +265,7 @@ fn back_ends_it_and_a_thrown_card_stops_it() {
 }
 
 #[test]
-fn files_offers_to_open_and_to_remove_it() {
+fn files_installs_opens_and_uninstalls_it() {
     let mut phone = Phone::new("home");
     phone.disk = Some(crate::filing::Disk::new());
     phone.android = Some(Runner::new());
@@ -269,26 +277,56 @@ fn files_offers_to_open_and_to_remove_it() {
         phone.frames(4);
         phone.rest();
     }
+    assert!(
+        phone.shell.system.guest(0).is_none(),
+        "looking is not installing"
+    );
     let button = (WIDTH / 2.0, 287.0);
     phone.tap(button);
     phone.rest();
-    assert_eq!(
-        phone.showing(),
-        "Android",
-        "{}",
-        phone.shell.stage.text(FILES)
-    );
+    assert_eq!(phone.showing(), "Files", "it does not open by itself");
+    let guest = phone.shell.system.guest(0).expect("it is installed");
+    assert_eq!(guest.path.to_str(), Some("/apps/org.example.taps.apk"));
+    phone.tap(button);
+    phone.rest();
+    assert_eq!(phone.showing(), "Android");
     phone.close();
     phone.rest();
     phone.open(FILES);
     phone.rest();
-    phone.tap((WIDTH / 2.0, 370.0));
+    let uninstall = (WIDTH / 2.0, 370.0);
+    phone.tap(uninstall);
+    phone.rest();
+    assert!(
+        phone.shell.system.guest(0).is_some(),
+        "one tap is not enough"
+    );
+    phone.tap(uninstall);
     phone.rest();
     assert!(phone.shell.system.guest(0).is_none());
-    assert!(log(&mut phone).contains(&AndroidCommand::Stop(0)));
+    let went =
+        |command: &AndroidCommand| matches!(command, AndroidCommand::Uninstall { slot: 0, .. });
+    assert!(log(&mut phone).iter().any(went));
     phone.close();
     phone.rest();
     phone.open(FIRST);
     phone.rest();
     assert_eq!(phone.showing(), "home", "nothing is left in its place");
+}
+
+#[test]
+fn an_icon_that_is_held_shows_what_the_app_is() {
+    let mut phone = Phone::new("home");
+    let mut disk = crate::filing::Disk::new();
+    disk.install("/apps/Taps.apk");
+    phone.disk = Some(disk);
+    invite(&mut phone, "Taps");
+    phone.rest();
+    let (x, y) = phone.shell.stage.icon(FIRST);
+    phone.shell.touch(0, Phase::Down, x, y, phone.now);
+    phone.frames(90);
+    phone.shell.touch(0, Phase::Up, x, y, phone.now);
+    phone.rest();
+    assert_eq!(phone.showing(), "Files");
+    assert!(log(&mut phone).contains(&AndroidCommand::Look("/apps/Taps.apk".into())));
 }

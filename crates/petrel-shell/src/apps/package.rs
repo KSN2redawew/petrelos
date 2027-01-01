@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! What an .apk file is, and the way to run it. A part of the page with a file's details.
+//! What an .apk file is, and the ways to install, open and uninstall it.
+//! A part of the page with a file's details.
 
 use std::path::Path;
 
@@ -13,6 +14,11 @@ use crate::{HEAVY, MARGIN, MEDIUM, WIDTH, faded, icons};
 
 /// Shows it from `ui.y` on, and leaves `ui.y` below it.
 pub(super) fn show(ui: &mut Ui, path: &Path) {
+    if ui.system.android.gone.as_deref() == Some(path) {
+        ui.note("It is uninstalled.");
+        ui.space(12.0);
+        return;
+    }
     let looked = ui.system.android.looked.as_ref();
     let info = match looked {
         Some((of, info)) if of == path => info.clone(),
@@ -32,7 +38,6 @@ pub(super) fn show(ui: &mut Ui, path: &Path) {
 }
 
 const CARD: f32 = 178.0;
-const RUN: Style = Style::Accent;
 
 fn app(ui: &mut Ui, path: &Path, info: &AndroidInfo) {
     let (ink, top) = (ui.theme.ink, ui.y);
@@ -59,29 +64,56 @@ fn app(ui: &mut Ui, path: &Path, info: &AndroidInfo) {
     );
     ui.p.text(x, top + 67.0, &version, 14.0, MEDIUM, soft, Align::Left);
 
-    let there = ui.system.android.find(&info.package);
+    let android = &ui.system.android;
+    let there = android.find(&info.package);
     let button = Rect::new(r.x + 18.0, top + 104.0, r.w - 36.0, 54.0);
-    let full = there.is_none() && ui.system.android.all.iter().all(Option::is_some);
-    if full {
+    let full = there.is_none() && android.all.iter().all(Option::is_some);
+    let same = there
+        .and_then(|slot| android.all[slot].as_ref())
+        .is_some_and(|guest| guest.info.version == info.version);
+    let note = if android.installs.is_some() {
+        Some("Installing…")
+    } else if full {
+        Some("The home screen is full. Uninstall an app first.")
+    } else {
+        None
+    };
+    if let Some(note) = note {
         let y = button.center().1 + 5.0;
-        let text = "The home screen is full. Remove an app first.";
-        ui.p.text(button.x, y, text, 14.0, MEDIUM, soft, Align::Left);
-    } else if ui.button(id("open package"), button, "Open", RUN) {
-        let slot = ui.system.android.add(path.to_owned(), info.clone());
-        ui.system.android.opens = slot.map(|slot| APPS.len() + slot);
+        ui.p.text(button.x, y, note, 14.0, MEDIUM, soft, Align::Left);
+    } else if let Some(slot) = there.filter(|_| same) {
+        if ui.button(id("open package"), button, "Open", Style::Accent) {
+            ui.system.android.opens = Some(APPS.len() + slot);
+        }
+    } else {
+        let word = if there.is_some() { "Update" } else { "Install" };
+        if ui.button(id("install package"), button, word, Style::Accent) {
+            ui.system.android.install(path.to_owned(), info.clone());
+        }
     }
     ui.y = top + CARD + 6.0;
-    if let Some(slot) = there {
+    let failed = ui.system.android.failed.as_ref();
+    if let Some((_, why)) = failed.filter(|(of, _)| of == path) {
+        let text = format!("It is not installed: {}.", readable(why, 200));
+        ui.space(4.0);
+        ui.note(&text);
+    }
+    if let Some(slot) = there.filter(|_| note.is_none()) {
         ui.space(6.0);
         let r = Rect::new(MARGIN, ui.y, WIDTH - MARGIN * 2.0, 50.0);
-        if ui.button(
-            id("remove package"),
-            r,
-            "Remove from home screen",
-            Style::Quiet,
-        ) {
-            ui.system.android.remove(slot);
-            ui.system.android.leaves = Some(APPS.len() + slot);
+        // What it saved goes too, so one tap is not enough.
+        let sure = ui.system.android.doubted == Some(slot);
+        let (word, style) = if sure {
+            ("Tap again to delete it and its data", Style::Alert)
+        } else {
+            ("Uninstall", Style::Quiet)
+        };
+        if ui.button(id("remove package"), r, word, style) {
+            if sure {
+                ui.system.android.uninstall(slot);
+            } else {
+                ui.system.android.doubted = Some(slot);
+            }
         }
         ui.y += 56.0;
     }

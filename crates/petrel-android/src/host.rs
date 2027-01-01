@@ -59,6 +59,8 @@ struct State {
     seen: AtomicBool,
     /// It was told to end, and nothing that it says matters any more, except for what it saves.
     ends: AtomicBool,
+    /// It is uninstalled, so what it saves does not matter either.
+    gone: AtomicBool,
 }
 
 impl Running {
@@ -130,7 +132,9 @@ impl Android {
         let mut told = Vec::new();
         for (number, news) in news {
             let of = |running: &Running| running.number == number;
-            if self.looks.as_ref().is_some_and(of) {
+            if number == INSTALLER {
+                told.push(news);
+            } else if self.looks.as_ref().is_some_and(of) {
                 self.looks = None;
                 told.push(news);
             } else if let Some(slot) = self
@@ -158,6 +162,27 @@ impl Android {
     fn obey(&mut self, command: AndroidCommand) {
         match command {
             AndroidCommand::Look(path) => self.looks = Some(self.start(path, Aim::Look)),
+            AndroidCommand::Install { path, package, .. } => {
+                let shared = Arc::clone(&self.shared);
+                thread::spawn(move || {
+                    let result = install(&shared.root, &path, &package);
+                    let result = result.map_err(|error| error.to_string());
+                    lock(&shared.news).push((INSTALLER, AndroidNews::Installed(result)));
+                    (shared.wake)();
+                });
+            }
+            AndroidCommand::Uninstall { slot, package } => {
+                let running = self.running.remove(&slot);
+                let mut saved = lock(&self.shared.saved);
+                if let Some(running) = &running {
+                    running.state.gone.store(true, Relaxed);
+                }
+                saved.remove(&package);
+                // If there is no copy, there is nothing to remove.
+                if let Ok(copy) = copy_of(&package) {
+                    let _ = std::fs::remove_file(below(&self.shared.root, &copy));
+                }
+            }
             AndroidCommand::Start { slot, path, dark } => {
                 // The old one goes first.
                 self.running.remove(&slot);
@@ -195,6 +220,7 @@ impl Android {
         let state = Arc::new(State {
             seen: AtomicBool::new(true),
             ends: AtomicBool::new(false),
+            gone: AtomicBool::new(false),
         });
         let teller = Teller {
             number: self.started,
@@ -433,7 +459,10 @@ impl Teller {
             }),
             from::SAVED if !self.package.is_empty() => {
                 let bytes = parts.bytes()?.to_vec();
-                lock(&self.shared.saved).insert(self.package.clone(), bytes);
+                let mut saved = lock(&self.shared.saved);
+                if !self.state.gone.load(Relaxed) {
+                    saved.insert(self.package.clone(), bytes);
+                }
             }
             from::PONG => {}
             from::OVER => {
@@ -591,6 +620,43 @@ fn clean(text: &str) -> String {
 fn wish(permission: &str) -> String {
     let name = permission.rsplit('.').next().unwrap_or(permission);
     clean(name).replace('_', " ").to_lowercase()
+}
+
+/// The folder of the copies of installed apps, as the shell sees it.
+const APPS: &str = "/apps";
+/// In the place of a process's number. Processes count from 1.
+const INSTALLER: u64 = 0;
+
+/// Where the copy of an app is. An app chooses its package name itself, so that is not trusted.
+fn copy_of(package: &str) -> io::Result<PathBuf> {
+    let fits = |c: u8| c.is_ascii_alphanumeric() || c == b'.' || c == b'_';
+    let start = package.as_bytes().first();
+    if package.len() > 200
+        || !start.is_some_and(u8::is_ascii_alphabetic)
+        || !package.bytes().all(fits)
+    {
+        return Err(io::Error::other("its package name is not allowed"));
+    }
+    Ok(Path::new(APPS).join(format!("{package}.apk")))
+}
+
+fn below(root: &Path, path: &Path) -> PathBuf {
+    root.join(path.strip_prefix("/").unwrap_or(path))
+}
+
+/// Keeps a copy of an app. The old one is there until the new one is complete.
+fn install(root: &Path, path: &Path, package: &str) -> io::Result<PathBuf> {
+    let copy = copy_of(package)?;
+    let bytes = read(root, path)?;
+    let place = below(root, &copy);
+    let partial = place.with_extension("part");
+    std::fs::create_dir_all(below(root, Path::new(APPS)))?;
+    let written = std::fs::write(&partial, bytes).and_then(|()| std::fs::rename(&partial, &place));
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&partial);
+        return Err(error);
+    }
+    Ok(copy)
 }
 
 /// Reads a file that must be below `root`, wherever links lead.

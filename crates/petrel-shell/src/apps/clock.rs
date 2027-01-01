@@ -422,6 +422,10 @@ fn face(ui: &mut Ui, wall: i64) {
 }
 
 impl App for Clock {
+    fn closed(&mut self) {
+        (self.tab, self.pull) = (0, 0.0);
+    }
+
     fn show(&mut self, ui: &mut Ui) {
         let t = ui.theme;
         let all = Rect::new(0.0, 0.0, WIDTH, HEIGHT);

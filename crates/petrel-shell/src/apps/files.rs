@@ -425,6 +425,7 @@ impl Files {
     /// Every way to open a file that ends in .apk leads here. It shows what the app is, and offers to
     /// run it.
     fn open_apk(&mut self, ui: &mut Ui, path: &Path) {
+        ui.system.android.doubted = None;
         if ui.system.android.can_run {
             let look = AndroidCommand::Look(path.to_owned());
             ui.system.android.commands.push(look);

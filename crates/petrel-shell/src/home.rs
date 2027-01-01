@@ -24,6 +24,8 @@ pub(crate) struct Home {
     at: Vec<(Spring, Spring)>,
     /// The icon in a finger's hand, and how far its middle is from the finger.
     held: Option<(usize, f32, f32)>,
+    /// Where the finger took it, as long as it was not moved from there.
+    still: Option<(f32, f32)>,
 }
 
 /// The middle of the icon in a place. The first four are in the dock, the rest go up from there.
@@ -48,6 +50,7 @@ impl Home {
             at: at.collect(),
             places,
             held: None,
+            still: None,
         }
     }
 
@@ -138,7 +141,10 @@ impl Home {
                     if s.phase == Phase::Down {
                         let (x, y) = middle(self.places[i]);
                         self.held = Some((i, x - s.x, y - s.y));
+                        self.still = Some((s.x, s.y));
                     }
+                    let near = |&(x, y): &(f32, f32)| (s.x - x).hypot(s.y - y) < 12.0;
+                    self.still = self.still.filter(near);
                     let (_, dx, dy) = self.held.unwrap_or((i, 0.0, 0.0));
                     let (x, y) = (s.x + dx, s.y + dy);
                     self.at[i].0.hold(f64::from(x));
@@ -151,6 +157,9 @@ impl Home {
                     self.held = None;
                     self.arrange();
                     ui.feel(Feel::Tick);
+                    // An Android app that was held and not moved shows what it is, and can go.
+                    let still = self.still.take().is_some() && s.phase == Phase::Up;
+                    ui.system.android.about = apps::slot(i).filter(|_| still);
                 }
             }
         }

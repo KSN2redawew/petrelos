@@ -209,6 +209,10 @@ const GAP: f32 = 10.0;
 const WIDE: f32 = (WIDTH - MARGIN * 2.0 - GAP * 3.0) / 4.0;
 
 impl App for Calculator {
+    fn closed(&mut self) {
+        *self = Self::default();
+    }
+
     fn show(&mut self, ui: &mut Ui) {
         let t = ui.theme;
         let all = Rect::new(0.0, 0.0, WIDTH, HEIGHT);

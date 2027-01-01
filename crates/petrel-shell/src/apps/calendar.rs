@@ -96,6 +96,10 @@ impl Calendar {
 }
 
 impl App for Calendar {
+    fn closed(&mut self) {
+        *self = Self::new();
+    }
+
     fn show(&mut self, ui: &mut Ui) {
         let t = ui.theme;
         let all = Rect::new(0.0, 0.0, WIDTH, HEIGHT);

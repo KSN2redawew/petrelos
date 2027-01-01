@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use petrel_render::{Color, Face, Stamp};
 
+use crate::apps::APPS;
 use crate::system::System;
 use crate::{BOLD, HEIGHT, Phase, REGULAR, WIDTH};
 
@@ -96,6 +97,17 @@ pub struct AndroidFrame {
 pub enum AndroidCommand {
     /// Reads what an .apk file says about itself.
     Look(PathBuf),
+    /// Keeps a copy of an .apk file as an app of the phone, so that the file is not needed any more.
+    Install {
+        slot: usize,
+        path: PathBuf,
+        package: String,
+    },
+    /// Ends an app, and removes its copy and everything it saved.
+    Uninstall {
+        slot: usize,
+        package: String,
+    },
     /// Runs one in a place on the home screen, instead of what ran there.
     Start {
         slot: usize,
@@ -128,6 +140,8 @@ pub enum AndroidNews {
         path: PathBuf,
         info: Result<AndroidInfo, String>,
     },
+    /// Where the copy is that the phone keeps of an app, or why there is none.
+    Installed(Result<PathBuf, String>),
     Frame {
         slot: usize,
         frame: Arc<AndroidFrame>,
@@ -151,7 +165,7 @@ pub enum AndroidNews {
 impl AndroidNews {
     fn slot(&self) -> Option<usize> {
         match self {
-            Self::Looked { .. } => None,
+            Self::Looked { .. } | Self::Installed(_) => None,
             Self::Frame { slot, .. }
             | Self::Says { slot, .. }
             | Self::Vibrates { slot, .. }
@@ -160,9 +174,10 @@ impl AndroidNews {
     }
 }
 
-/// An Android app that is on the home screen.
+/// An Android app that is installed.
 #[derive(Clone, Debug)]
 pub(crate) struct Guest {
+    /// The copy that the phone keeps.
     pub path: PathBuf,
     pub info: AndroidInfo,
 }
@@ -175,11 +190,21 @@ pub(crate) struct Guests {
     pub all: [Option<Guest>; GUESTS],
     /// The .apk file that was looked at last.
     pub looked: Option<(PathBuf, Result<AndroidInfo, String>)>,
+    /// The app that is being installed, its place, and the file it comes from.
+    pub installs: Option<(usize, Guest)>,
+    /// The file that could not be installed, and why.
+    pub failed: Option<(PathBuf, String)>,
+    /// The app that is uninstalled with one more tap.
+    pub doubted: Option<usize>,
+    /// The copy of an app that was uninstalled last.
+    pub gone: Option<PathBuf>,
     pub commands: Vec<AndroidCommand>,
     news: Vec<AndroidNews>,
     /// The app that shall be opened, or taken from the home screen, by its place among all.
     pub opens: Option<usize>,
     pub leaves: Option<usize>,
+    /// The app whose page in the files shall be shown.
+    pub about: Option<usize>,
     /// The app in front has ended by itself.
     pub over: bool,
 }
@@ -192,6 +217,14 @@ impl Guests {
         for news in news {
             match news {
                 AndroidNews::Looked { path, info } => self.looked = Some((path, info)),
+                AndroidNews::Installed(result) => {
+                    if let Some((slot, guest)) = self.installs.take() {
+                        match result {
+                            Ok(path) => self.all[slot] = Some(Guest { path, ..guest }),
+                            Err(why) => self.failed = Some((guest.path, why)),
+                        }
+                    }
+                }
                 // Only the newest picture counts.
                 AndroidNews::Frame { slot, .. } => {
                     let old = |news: &AndroidNews| matches!(news, AndroidNews::Frame { slot: of, .. } if *of == slot);
@@ -220,18 +253,40 @@ impl Guests {
         self.all.iter().position(same)
     }
 
-    /// Puts an app on the home screen, or the newer one in the place of the old. `None` if there is no
+    /// Installs an app, in the place of an older one if there is one. Nothing happens if there is no
     /// room.
-    pub fn add(&mut self, path: PathBuf, info: AndroidInfo) -> Option<usize> {
+    pub fn install(&mut self, path: PathBuf, info: AndroidInfo) {
         let free = || self.all.iter().position(Option::is_none);
-        let slot = self.find(&info.package).or_else(free)?;
-        self.all[slot] = Some(Guest { path, info });
-        Some(slot)
+        let old = self.find(&info.package);
+        let Some(slot) = old.or_else(free).filter(|_| self.installs.is_none()) else {
+            return;
+        };
+        if old.is_some() {
+            self.commands.push(AndroidCommand::Stop(slot));
+            self.news(slot);
+            self.leaves = Some(APPS.len() + slot);
+        }
+        self.failed = None;
+        self.gone = None;
+        self.commands.push(AndroidCommand::Install {
+            slot,
+            path: path.clone(),
+            package: info.package.clone(),
+        });
+        self.installs = Some((slot, Guest { path, info }));
     }
 
-    pub fn remove(&mut self, slot: usize) {
-        self.all[slot] = None;
-        self.commands.push(AndroidCommand::Stop(slot));
+    pub fn uninstall(&mut self, slot: usize) {
+        let Some(guest) = self.all[slot].take() else {
+            return;
+        };
+        self.doubted = None;
+        self.gone = Some(guest.path);
+        self.leaves = Some(APPS.len() + slot);
+        self.commands.push(AndroidCommand::Uninstall {
+            slot,
+            package: guest.info.package,
+        });
         self.news(slot);
     }
 }
@@ -256,16 +311,28 @@ mod tests {
     #[test]
     fn an_app_has_one_place_and_the_newest_frame_counts() {
         let mut guests = Guests::default();
-        assert_eq!(guests.add("/a.apk".into(), info("a")), Some(0));
-        assert_eq!(guests.add("/b.apk".into(), info("b")), Some(1));
-        assert_eq!(guests.add("/a2.apk".into(), info("a")), Some(0));
+        let add = |guests: &mut Guests, name: &str| {
+            guests.install("/home/a.apk".into(), info(name));
+            guests.tell(vec![AndroidNews::Installed(Ok("/apps/a.apk".into()))]);
+            guests.find(name)
+        };
+        assert_eq!(add(&mut guests, "a"), Some(0));
+        assert_eq!(add(&mut guests, "b"), Some(1));
+        assert_eq!(add(&mut guests, "a"), Some(0));
         for i in 2..GUESTS {
-            let name = format!("c{i}");
-            assert_eq!(guests.add("/c.apk".into(), info(&name)), Some(i));
+            assert_eq!(add(&mut guests, &format!("c{i}")), Some(i));
         }
-        assert_eq!(guests.add("/d.apk".into(), info("d")), None);
-        guests.remove(1);
-        assert_eq!(guests.add("/d.apk".into(), info("d")), Some(1));
+        assert_eq!(add(&mut guests, "d"), None);
+        guests.uninstall(1);
+        assert_eq!(add(&mut guests, "d"), Some(1));
+        // What fails leaves the older one as it was.
+        guests.install("/home/new.apk".into(), info("a"));
+        guests.tell(vec![AndroidNews::Installed(Err("no room".into()))]);
+        assert_eq!(guests.find("a"), Some(0));
+        assert_eq!(
+            guests.failed,
+            Some(("/home/new.apk".into(), "no room".into()))
+        );
 
         let frame = |slot, types| AndroidNews::Frame {
             slot,
