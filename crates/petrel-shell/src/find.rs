@@ -25,7 +25,7 @@ const FIELD: Id = id("find field");
 
 /// The pages of the settings: what they are called, what else somebody may call them, and how the
 /// settings know them.
-const PAGES: [(&str, &str, &str, Icon, u32); 15] = [
+const PAGES: [(&str, &str, &str, Icon, u32); 16] = [
     (
         "Controls",
         "tiles quick settings torch silence",
@@ -109,6 +109,13 @@ const PAGES: [(&str, &str, &str, Icon, u32); 15] = [
         "time",
         icons::GLOBE,
         0x3A6DA8,
+    ),
+    (
+        "Keyboard",
+        "language letters layout typing qwerty qwertz azerty accents",
+        "keyboard",
+        icons::KEYBOARD,
+        0x5A7340,
     ),
     (
         "Developer tools",

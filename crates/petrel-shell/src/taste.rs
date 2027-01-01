@@ -9,6 +9,7 @@ use petrel_render::{Color, Face, Photo, Tone, rgb};
 
 use crate::HEAVY;
 use crate::controls::{self, SLOTS};
+use crate::keyboard::LAYOUTS;
 
 /// How round an icon's tile is, as a part of its width.
 pub(crate) const SHAPES: [(&str, f32); 4] = [
@@ -104,6 +105,11 @@ pub(crate) struct Taste {
     pub picture_path: Option<PathBuf>,
     /// What the tiles of the controls are.
     pub tiles: [usize; SLOTS],
+    /// Which keyboards there are, and the one that is used.
+    pub layouts: [bool; LAYOUTS.len()],
+    pub layout: usize,
+    /// Two spaces write a full stop.
+    pub full_stop: bool,
     /// No notice comes in at the top.
     pub quiet: bool,
     /// Whether the lock screen shows them.
@@ -128,8 +134,31 @@ impl Taste {
             picture: None,
             picture_path: None,
             tiles: controls::DEFAULT,
+            layouts: std::array::from_fn(|i| i == 0),
+            layout: 0,
+            full_stop: true,
             quiet: false,
             tells_locked: true,
+        }
+    }
+
+    /// The keyboard after this one, if there are several.
+    pub fn next_layout(&self) -> Option<usize> {
+        let count = LAYOUTS.len();
+        let others = (1..count).map(|by| (self.layout + by) % count);
+        others.into_iter().find(|&i| self.layouts[i])
+    }
+
+    /// Adds a keyboard or takes it away. One always stays.
+    pub fn switch_layout(&mut self, i: usize) {
+        self.layouts[i] = !self.layouts[i];
+        if self.layouts == [false; LAYOUTS.len()] {
+            self.layouts[i] = true;
+        }
+        if self.layouts[i] {
+            self.layout = i;
+        } else if self.layout == i {
+            self.layout = self.next_layout().unwrap_or(0);
         }
     }
 

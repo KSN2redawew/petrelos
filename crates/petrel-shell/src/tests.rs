@@ -1665,7 +1665,8 @@ fn an_alarm_is_set_rings_and_comes_back() {
     // Any key lets it come back later, and the button ends it.
     assert!(phone.shell.stop_ringing() && !phone.shell.rings());
     assert!(phone.shell.system.alarms.list[0].again.is_some());
-    phone.shell.system.alarms.rings = Some((19 * 60 + 16, phone.now));
+    let now = phone.now;
+    phone.shell.system.alarms.ring(0, now);
     phone.rest_while_ringing();
     phone.tap((WIDTH - 90.0, 108.0));
     phone.rest();
@@ -1899,4 +1900,135 @@ fn an_event_is_written_and_reminds() {
     assert_eq!(phone.shell.notices.titles(), ["Ferry"]);
     assert!(phone.shell.lights_up() && !phone.shell.lights_up());
     assert!(phone.shell.feels().contains(&Feel::Heavy));
+}
+
+#[test]
+fn a_held_key_offers_accents_and_the_globe_changes_the_language() {
+    let mut phone = Phone::new("home");
+    phone.open(1);
+    phone.rest();
+    phone.tap((WIDTH - 62.0, HEIGHT - 86.0));
+    phone.rest();
+    let top = HEIGHT - keyboard::TALL + 10.0;
+    let e = (100.0, top + 29.0);
+    // It lifts where it is, and then one further on.
+    for by in [0.0, 42.0] {
+        phone.shell.touch(0, Phase::Down, e.0, e.1, phone.now);
+        phone.frames(60);
+        phone
+            .shell
+            .touch(0, Phase::Move, e.0 + by, e.1 - 20.0, phone.now);
+        phone.frames(10);
+        phone
+            .shell
+            .touch(0, Phase::Up, e.0 + by, e.1 - 20.0, phone.now);
+        phone.rest();
+    }
+    // Two spaces.
+    let space = (210.0, top + 3.0 * 58.0 + 26.0);
+    phone.tap(space);
+    phone.tap(space);
+    phone.rest();
+    phone.shell.system.taste.switch_layout(9);
+    phone.shell.system.taste.layout = 0;
+    phone.rest();
+    phone.tap((94.0, top + 3.0 * 58.0 + 26.0));
+    phone.rest();
+    assert_eq!(phone.shell.system.taste.layout, 9);
+    // The i with a dot, large at the start of a sentence, and the last key of the first row.
+    phone.tap((WIDTH - 20.0, top + 29.0 + 58.0));
+    phone.tap((WIDTH - 15.0, top + 29.0));
+    phone.rest();
+    phone.swipe((6.0, 300.0), (260.0, 300.0), 0.12);
+    phone.rest();
+    assert_eq!(phone.shell.stage.text(1), "Éè. İü");
+}
+
+/// Somebody who cannot unlock it must not read what a search finds.
+#[test]
+fn the_lock_tile_closes_the_search() {
+    let mut phone = Phone::new("search-typed");
+    phone.rest();
+    phone.shell.system.passcode = Some("2580".to_owned());
+    assert_eq!(phone.showing(), "search");
+    phone.swipe((300.0, 4.0), (300.0, 420.0), 0.2);
+    phone.rest();
+    let slot = (0..controls::SLOTS).find(|&i| phone.shell.system.taste.tiles[i] == controls::LOCK);
+    phone.tap(controls::tile(slot.unwrap()).center());
+    phone.rest();
+    assert_eq!(phone.showing(), "lock");
+    assert!(phone.shell.memory.focus.is_none());
+    phone.tap((200.0, 170.0));
+    phone.rest();
+    assert_eq!(phone.showing(), "lock");
+}
+
+/// Whatever a finger held has to come to rest when it is taken away.
+#[test]
+fn nothing_hangs_half_way() {
+    // A notice that is pushed aside while another one comes.
+    let mut phone = Phone::new("told-lock");
+    phone.rest();
+    let (x, y) = (200.0, 360.0);
+    phone.shell.touch(0, Phase::Down, x, y, phone.now);
+    phone.frames(2);
+    phone.shell.touch(0, Phase::Move, x + 60.0, y, phone.now);
+    phone.frames(2);
+    phone.shell.pose_notices();
+    phone.shell.touch(0, Phase::Up, x + 60.0, y, phone.now);
+    phone.rest();
+    // The search, half open, and then the power menu.
+    let mut phone = Phone::new("home");
+    phone.rest();
+    phone.shell.touch(0, Phase::Down, 200.0, 420.0, phone.now);
+    for by in 1..=8 {
+        phone
+            .shell
+            .touch(0, Phase::Move, 200.0, 420.0 - 20.0 * by as f32, phone.now);
+        phone.frame();
+    }
+    phone.shell.show_power_menu();
+    phone.shell.touch(0, Phase::Up, 200.0, 260.0, phone.now);
+    phone.rest();
+    // The pages of the home screen, when the screen goes off.
+    let mut phone = Phone::new("home");
+    phone.rest();
+    phone.shell.touch(0, Phase::Down, 300.0, 420.0, phone.now);
+    for by in 1..=8 {
+        phone
+            .shell
+            .touch(0, Phase::Move, 300.0 - 20.0 * by as f32, 420.0, phone.now);
+        phone.frame();
+    }
+    phone.shell.lock();
+    phone.shell.wake();
+    phone.rest();
+}
+
+#[test]
+fn a_reminder_does_not_take_what_is_being_written() {
+    let mut phone = Phone::new("event");
+    phone.rest();
+    phone.shell.system.visit = Some((4, Some("20830".to_owned())));
+    phone.rest();
+    phone.tap((WIDTH / 2.0, 714.0));
+    phone.rest();
+    let titles: Vec<_> = phone
+        .shell
+        .system
+        .events
+        .list
+        .iter()
+        .map(|own| &own.title)
+        .collect();
+    assert_eq!(titles, ["Ferry to the island"]);
+}
+
+#[test]
+fn the_line_on_the_lock_screen_stays() {
+    let mut phone = Phone::new("home");
+    phone.shell.system.taste.message = "Found it? Call me".to_owned();
+    phone.shell.system.visit = Some((crate::apps::SETTINGS, Some("locking".to_owned())));
+    phone.rest();
+    assert_eq!(phone.shell.system.taste.message, "Found it? Call me");
 }

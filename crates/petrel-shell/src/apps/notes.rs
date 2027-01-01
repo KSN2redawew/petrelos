@@ -518,8 +518,14 @@ impl App for Notes {
     fn keep(&self) -> String {
         let notes = self.notes.iter().filter(|note| !note.gone);
         let lines = notes.map(|note| {
-            let path = note.file.path.as_deref().filter(|_| note.file.whole);
+            let path = note.file.path.as_deref();
             let path = path.map_or(String::new(), |path| path.to_string_lossy().into_owned());
+            // A star: the file does not have all of it.
+            let path = match path.as_str() {
+                "" => path,
+                _ if note.file.whole => path,
+                path => format!("*{path}"),
+            };
             let path = if path.contains('\t') { "" } else { &path };
             let text = fold(&note.writing.text);
             format!("{}\t{}\t{text}\n", note.changed.unwrap_or(0), fold(path))
@@ -536,6 +542,8 @@ impl App for Notes {
                 continue;
             };
             let path = Some(unfold(path)).filter(|path| !path.is_empty());
+            let whole = path.as_ref().is_some_and(|path| !path.starts_with('*'));
+            let path = path.map(|path| path.trim_start_matches('*').to_owned());
             self.made += 1;
             self.notes.push(Note {
                 key: self.made,
@@ -546,7 +554,7 @@ impl App for Notes {
                 changed: changed.parse().ok().filter(|&time| time > 0),
                 gone: false,
                 file: Saved {
-                    whole: path.is_some(),
+                    whole,
                     path: path.map(PathBuf::from),
                     ..Saved::default()
                 },

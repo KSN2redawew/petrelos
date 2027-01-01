@@ -8,12 +8,13 @@
 use std::path::PathBuf;
 use std::str::{FromStr, SplitWhitespace};
 
-use crate::alarm::{self, Alarm};
+use crate::alarm::{self, Alarm, Ring};
 use crate::android::{AndroidCommand, GUESTS};
 use crate::apps::{ALL, APPS};
 use crate::controls::{KINDS, SLOTS};
 use crate::events::{self, Event, REMINDS, REPEATS};
 use crate::files::FileCommand;
+use crate::keyboard::LAYOUTS;
 use crate::system::{ACCENTS, LANDS, LIGHTS, PACES, System, Timer};
 use crate::taste::{CLOCKS, PAINTS, SHAPES, SIZES, TONES, WHENS};
 use crate::{Shell, WALLPAPER};
@@ -111,6 +112,12 @@ fn system(s: &System, page: &mut Page) {
     page.put("warm", warm.unwrap_or(0));
     page.put("follows-night", taste.follows_night);
     page.put("tiles", taste.tiles.map(|i| i.to_string()).join(" "));
+    page.put(
+        "keyboards",
+        taste.layouts.map(|on| u8::from(on).to_string()).join(" "),
+    );
+    page.put("keyboard", taste.layout);
+    page.put("full-stop", taste.full_stop);
     page.put("quiet", taste.quiet);
     page.put("tells-locked", taste.tells_locked);
     if let (Some(path), Some(_)) = (&taste.picture_path, &taste.picture) {
@@ -144,7 +151,15 @@ fn system(s: &System, page: &mut Page) {
             }
         }
         Timer::Paused { left, whole } => page.put("timer", format!("paused {left} {whole}")),
-        _ => {}
+        // It goes on ringing.
+        Timer::Rings { .. } => page.put("timer", "rings 0 0"),
+        Timer::Off => {}
+    }
+    if let Some(ring) = &s.alarms.rings {
+        let all = s.alarms.list.iter().enumerate();
+        let rings = all.filter(|(_, alarm)| ring.keys.contains(&alarm.key));
+        let rings: String = rings.map(|(i, _)| format!(" {i}")).collect();
+        page.put("rings", format!("{}{rings}", ring.minute));
     }
     let watch = &s.stopwatch;
     let since = watch.since.and_then(wall).unwrap_or(0.0);
@@ -187,7 +202,10 @@ fn take(s: &mut System, name: &str, value: &str) {
         }
         "zone" => {
             let known = |zone: &i64| (-12 * 60..=14 * 60).contains(zone);
+            let utc = s.utc();
             set(&mut s.zone, value.parse().ok().filter(known));
+            // What follows goes by local time.
+            s.wall = utc.map(|utc| utc + s.zone * 60);
         }
         "long-hours" => set(&mut s.long_hours, flag(value)),
         "accent" => set(&mut s.accent, choice(value, ACCENTS.len())),
@@ -227,6 +245,20 @@ fn take(s: &mut System, name: &str, value: &str) {
                 }
             }
         }
+        "keyboards" => {
+            let on: Vec<bool> = words.map(|word| word == "1").collect();
+            if let Ok(all) = <[bool; LAYOUTS.len()]>::try_from(on)
+                && all.contains(&true)
+            {
+                taste.layouts = all;
+            }
+        }
+        "keyboard" => {
+            let known = choice(value, LAYOUTS.len()).filter(|&i| taste.layouts[i]);
+            let first = taste.layouts.iter().position(|&on| on);
+            taste.layout = known.or(first).unwrap_or(0);
+        }
+        "full-stop" => set(&mut taste.full_stop, flag(value)),
         "quiet" => set(&mut taste.quiet, flag(value)),
         "tells-locked" => set(&mut taste.tells_locked, flag(value)),
         "picture" => {
@@ -262,7 +294,7 @@ fn take(s: &mut System, name: &str, value: &str) {
             let repeat = usize::try_from(repeat).ok().and_then(|i| REPEATS.get(i));
             let title = parts.next().unwrap_or_default();
             let short = !title.is_empty() && title.len() <= events::LONGEST;
-            let known = (0..100_000).contains(&day) && minute < 1440;
+            let known = (-200_000..200_000).contains(&day) && minute < 1440;
             if let (Some(reminds), Some(repeat), true, true) = (reminds, repeat, short, known)
                 && s.events.list.len() < events::MOST
             {
@@ -275,6 +307,18 @@ fn take(s: &mut System, name: &str, value: &str) {
                 });
             }
         }
+        "rings" => {
+            let minute = next(&mut words).filter(|minute| (0..1440).contains(minute));
+            let keys = words.filter_map(|i| Some(s.alarms.list.get(i.parse::<usize>().ok()?)?.key));
+            let keys: Vec<u32> = keys.collect();
+            if let Some(minute) = minute.filter(|_| !keys.is_empty()) {
+                s.alarms.rings = Some(Ring {
+                    minute: minute as u32,
+                    keys,
+                    since: now,
+                });
+            }
+        }
         "timer" => {
             let kind = words.next();
             let (first, whole) = (time(next(&mut words)), time(next(&mut words)));
@@ -284,6 +328,7 @@ fn take(s: &mut System, name: &str, value: &str) {
             s.timer = match (kind, own(first)) {
                 (Some("runs"), Some(until)) => Timer::Runs { until, whole },
                 (Some("paused"), _) => Timer::Paused { left: first, whole },
+                (Some("rings"), _) => Timer::Rings { since: now },
                 _ => return,
             };
         }
@@ -401,6 +446,47 @@ mod tests {
     }
 
     #[test]
+    fn a_timer_goes_on_in_another_time_zone() {
+        let mut phone = Phone::new("home");
+        phone.shell.system.zone = 300;
+        phone.shell.set_time(phone.now, Some(1_798_744_500));
+        let now = phone.now;
+        phone.shell.system.timer = Timer::Runs {
+            until: now + 600.0,
+            whole: 600.0,
+        };
+        let kept = phone.shell.keep();
+        let mut next = Phone::new("home");
+        next.shell.set_time(next.now, Some(1_798_744_500));
+        next.shell.restore(&kept);
+        let left = next.shell.system.timer_left(next.now).unwrap();
+        assert!((left - 600.0).abs() < 2.0, "{left}");
+    }
+
+    #[test]
+    fn it_goes_on_ringing() {
+        let mut phone = Phone::new("alarm");
+        let alarms = &mut phone.shell.system.alarms;
+        alarms.rings = Some(Ring {
+            minute: 570,
+            keys: vec![alarms.list[1].key],
+            since: 0.0,
+        });
+        let again = |phone: &Phone| {
+            let mut next = Phone::new("lock");
+            next.shell.restore(&phone.shell.keep());
+            next
+        };
+        let mut next = again(&phone);
+        assert!(next.shell.rings());
+        next.shell.system.alarms.stop();
+        assert!(!next.shell.rings());
+        phone.shell.system.alarms.rings = None;
+        phone.shell.system.timer = Timer::Rings { since: 0.0 };
+        assert!(again(&phone).shell.rings());
+    }
+
+    #[test]
     fn everything_comes_back() {
         let mut phone = Phone::new("alarm");
         let s = &mut phone.shell.system;
@@ -415,6 +501,10 @@ mod tests {
             reminds: 4,
             repeat: REPEATS[3].1,
         });
+        s.taste.switch_layout(4);
+        s.taste.switch_layout(1);
+        s.taste.switch_layout(0);
+        s.taste.full_stop = false;
         s.taste.tiles = [11, 12, 13, 0, 1, 2, 3, 4];
         s.taste.warm = crate::taste::When::AtNight;
         s.timer = Timer::Paused {
@@ -429,6 +519,9 @@ mod tests {
         assert!(t.dark && t.accent == 3 && t.zone == 180 && t.timeout == 300);
         assert_eq!(t.taste.hue, Some(0.25));
         assert_eq!(t.events.list, phone.shell.system.events.list);
+        let keys = |taste: &crate::taste::Taste| (taste.layouts, taste.layout, taste.full_stop);
+        assert_eq!(keys(&t.taste), keys(&phone.shell.system.taste));
+        assert_eq!(t.taste.layout, 1);
         assert_eq!(t.taste.tiles, [11, 12, 13, 0, 1, 2, 3, 4]);
         assert_eq!(t.alarms.list, phone.shell.system.alarms.list);
         assert_eq!(t.timer, phone.shell.system.timer);
@@ -457,7 +550,8 @@ mod tests {
             "timer\ntimer runs\ntimer runs NaN 3\ntimer paused inf 3\nstopwatch x y",
             "place\nplace x Clock\nplace 9999 Clock\nplace 3 Nothing\nplace 3 guest-999999",
             "guest\nguest 99 /x\nguest x /x\napp\napp Nothing text\nwarmth 7\nhue -3",
-            "event\nevent 5\nevent 20818 99999 0 0 Late\nevent 20818 5 9 0 x\nevent -3 5 0 0 x\nevent 20818 5 0 0 ",
+            "event\nevent 5\nevent 20818 99999 0 0 Late\nevent 20818 5 9 0 x\nevent -300000 5 0 0 x\nevent 20818 5 0 0 ",
+            "keyboards 0 0 0 0 0 0 0 0 0 0\nkeyboards 1\nkeyboard 3\nkeyboard 99",
             "tiles 1 1 1 1 1 1 1 1\ntiles 8 9 1 2 3 4 5 6\ntiles 1 2",
             "passcode 12\npasscode abcd\nunknown 7\n\\",
         ] {

@@ -30,7 +30,10 @@ pub(crate) const fn id(name: &str) -> Id {
 
 /// One of several things with the same name.
 pub(crate) const fn nth(id: Id, n: usize) -> Id {
-    (id ^ (n as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15)).wrapping_mul(0x0100_0000_01B3)
+    (id ^ (n as u64)
+        .wrapping_add(1)
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15))
+    .wrapping_mul(0x0100_0000_01B3)
 }
 
 /// What a finger can do with a place on the screen.
@@ -45,6 +48,8 @@ pub(crate) enum Kind {
     Slide,
     /// A key: it counts when the next finger comes down, too, and a finger can slide to another one.
     Key,
+    /// A key that offers more when it is held. The finger then drags.
+    More,
     /// A key that repeats while it is held.
     Repeat,
     /// Everything on it moves up and down.
@@ -53,6 +58,12 @@ pub(crate) enum Kind {
     Swipe,
     /// Nothing behind it can be touched.
     Wall,
+}
+
+impl Kind {
+    fn is_key(self) -> bool {
+        matches!(self, Self::Key | Self::More)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -324,6 +335,15 @@ impl Memory {
                         self.samples.push((target.id, sample));
                     }
                 }
+                (State::Waiting, Kind::More) => {
+                    self.moving = true;
+                    if now - finger.repeated > LONG {
+                        finger.state = State::Dragging;
+                        finger.drags = target.id;
+                        self.longs.push(target.id);
+                        self.feels.push(Feel::Click);
+                    }
+                }
                 (State::Waiting, Kind::Repeat) => {
                     self.moving = true;
                     if now - finger.since > 0.42 && now - finger.repeated > 0.055 {
@@ -381,7 +401,7 @@ impl Memory {
         for finger in &mut self.fingers {
             if finger.state == State::Waiting
                 && let Some(target) = finger.target
-                && target.kind == Kind::Key
+                && target.kind.is_key()
             {
                 self.taps.push((target.id, finger.x, finger.y));
                 finger.state = State::Done;
@@ -464,14 +484,19 @@ impl Memory {
         let (dx, dy) = (x - finger.x0, y - finger.y0);
         if finger.state == State::Waiting {
             let kind = finger.target.map(|target| target.kind);
-            if matches!(kind, Some(Kind::Key | Kind::Repeat)) {
+            if kind.is_some_and(|kind| kind.is_key() || kind == Kind::Repeat) {
                 // The finger may slide to the next key.
                 let under = self.hits.iter().rev();
                 let key = under
-                    .filter(|hit| hit.kind == Kind::Key)
+                    .filter(|hit| hit.kind.is_key())
                     .find(|hit| hit.contains(x, y, 0.0));
-                if kind == Some(Kind::Key) && key.is_some() {
-                    finger.target = key.copied();
+                if kind != Some(Kind::Repeat)
+                    && let Some(key) = key
+                {
+                    if finger.target.is_none_or(|old| old.id != key.id) {
+                        finger.repeated = time; // it is held from now on
+                    }
+                    finger.target = Some(*key);
                 }
             } else if dx.hypot(dy) > SLOP {
                 let aside = dx.abs() > dy.abs();

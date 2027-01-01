@@ -9,6 +9,7 @@ use crate::apps::notes::Writing;
 use crate::apps::style;
 use crate::apps::wifi::{COLOR, FIELD, WifiPages};
 use crate::bluetooth::BluetoothCommand;
+use crate::keyboard::LAYOUTS;
 use crate::system::{LANDS, Link, PACES, RATES, Request, System, TIMES};
 use crate::taste::SHAPES;
 use crate::ui::{Feel, ROW, Stack, Style, Ui, id, nth};
@@ -31,6 +32,7 @@ enum Page {
     Lock,
     Passcode,
     Time,
+    Keyboard,
     Vibration,
     Developer,
     Phone,
@@ -95,6 +97,7 @@ impl Settings {
             Page::Lock => ("Lock screen", Self::lock),
             Page::Passcode => ("Passcode", Self::passcode),
             Page::Time => ("Date and time", Self::time),
+            Page::Keyboard => ("Keyboard", Self::keyboard),
             Page::Vibration => ("Vibration", Self::vibration),
             Page::Developer => ("Developer tools", Self::developer),
             Page::Phone => ("This phone", Self::phone),
@@ -121,6 +124,7 @@ impl Settings {
         };
         let pace = PACES[s.pace].0;
         let shape = SHAPES[s.taste.shape].0;
+        let keys = LAYOUTS[s.taste.layout].name;
         let code = if s.passcode.is_some() {
             "Passcode"
         } else {
@@ -193,7 +197,7 @@ impl Settings {
             pace,
         ));
         ui.space(14.0);
-        ui.card(if can_vibrate { 3 } else { 2 });
+        ui.card(if can_vibrate { 4 } else { 3 });
         to = to.or(link(
             ui,
             Page::Lock,
@@ -209,6 +213,14 @@ impl Settings {
             0x2F6FA0,
             "Date and time",
             &now,
+        ));
+        to = to.or(link(
+            ui,
+            Page::Keyboard,
+            icons::KEYBOARD,
+            0x5A7340,
+            "Keyboard",
+            keys,
         ));
         if can_vibrate {
             to = to.or(link(
@@ -336,6 +348,28 @@ impl Settings {
         ui.note("120 Hz makes movement smoother. 60 Hz and no blur need less power.");
         ui.space(14.0);
         style::colours(ui);
+    }
+
+    fn keyboard(&mut self, ui: &mut Ui) {
+        ui.card_of(72.0 * LAYOUTS.len() as f32);
+        for (i, layout) in LAYOUTS.iter().enumerate() {
+            let on = ui.system.taste.layouts[i];
+            let first: String = layout.rows[0].chars().take(6).collect();
+            let detail = first.to_uppercase();
+            if ui.switch(nth(id("layout"), i), layout.name, &detail, on) {
+                ui.system.taste.switch_layout(i);
+            }
+        }
+        ui.space(6.0);
+        ui.note(
+            "With several, a key with a globe changes between them. Hold a letter for its accents.",
+        );
+        ui.space(14.0);
+        ui.card(1);
+        let on = ui.system.taste.full_stop;
+        if ui.switch(id("full stop"), "Two spaces end a sentence", "", on) {
+            ui.system.taste.full_stop = !on;
+        }
     }
 
     fn look(&mut self, ui: &mut Ui) {
@@ -704,6 +738,7 @@ impl App for Settings {
             "locking" => Page::Lock,
             "passcode" => Page::Passcode,
             "time" => Page::Time,
+            "keyboard" => Page::Keyboard,
             "developer" => Page::Developer,
             "about" => Page::Phone,
             "power" => Page::System,

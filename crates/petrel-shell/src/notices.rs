@@ -135,8 +135,8 @@ impl Notices {
 
     /// Keeps one. It also comes in at the top, unless it is `quiet`.
     pub fn post(&mut self, notice: Notice, system: &System, quiet: bool) {
+        self.let_go();
         self.kept.retain(|kept| kept.notice.about != notice.about);
-        self.finger = None;
         if !quiet && !system.taste.quiet {
             self.banner = Some((notice.clone(), system.now));
             self.come.set_target(1.0);
@@ -157,12 +157,23 @@ impl Notices {
 
     /// Takes one back that is not true any more.
     pub fn withdraw(&mut self, about: &str) {
-        let gone = |notice: &Notice| notice.about == about;
+        self.take_back(|notice| notice.about == about);
+    }
+
+    /// Takes those back that lead to an app that is not there any more.
+    pub fn forget_apps(&mut self, there: impl Fn(usize) -> bool) {
+        let gone = |notice: &Notice| notice.goal.as_ref().is_some_and(|goal| !there(goal.0));
+        if self.kept.iter().any(|kept| gone(&kept.notice)) {
+            self.take_back(gone);
+        }
+    }
+
+    fn take_back(&mut self, gone: impl Fn(&Notice) -> bool) {
+        self.let_go();
         self.kept.retain(|kept| !gone(&kept.notice));
         if self.banner.as_ref().is_some_and(|(notice, _)| gone(notice)) {
             self.banner = None;
         }
-        self.finger = None;
         self.arrange();
     }
 
@@ -224,9 +235,24 @@ impl Notices {
         }
     }
 
+    /// The finger is not for them any more, and what it held goes back.
+    fn let_go(&mut self) {
+        let Some(finger) = self.finger.take() else {
+            return;
+        };
+        let (held, place) = match finger.on {
+            Target::Kept(i) => (&mut self.kept[i].aside, 0.0),
+            Target::Banner => (&mut self.come, 1.0),
+            Target::Clear => return,
+        };
+        held.release(0.0);
+        held.set_target(place);
+    }
+
     /// The screen goes off.
     pub fn rest(&mut self) {
-        (self.finger, self.banner) = (None, None);
+        self.let_go();
+        self.banner = None;
         self.come.jump(0.0);
     }
 

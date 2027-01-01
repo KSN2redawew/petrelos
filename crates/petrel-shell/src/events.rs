@@ -148,8 +148,8 @@ impl Events {
         }
         let today = wall.div_euclid(DAY);
         let due = self.list.iter().flat_map(|event| {
-            // A reminder can be the day before.
-            (today..=today + 1)
+            // A reminder can be the day before, and the last look was perhaps yesterday.
+            (before.div_euclid(DAY)..=today + 1)
                 .filter(|&day| event.is_on(day))
                 .filter(|&day| {
                     let at = event.reminder(day);
@@ -242,6 +242,11 @@ mod tests {
         events.list[0].minute = Some(0);
         events.list[0].reminds = 3;
         assert_eq!(look(&events, TODAY * DAY - 3600), 1);
+        events.list[0].minute = Some(1439);
+        events.list[0].reminds = 1;
+        let midnight = (TODAY + 1) * DAY;
+        let late = events.check(Some(midnight - 70), Some(midnight + 10));
+        assert_eq!(late.len(), 1);
         events.list[0].minute = None;
         events.list[0].reminds = 1;
         assert_eq!(look(&events, TODAY * DAY + MORNING), 1);

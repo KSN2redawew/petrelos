@@ -425,6 +425,7 @@ impl Stage {
                 &mut self.pad,
                 &mut self.pull,
                 &mut self.rise,
+                &mut self.search,
             ];
             own.into_iter().for_each(|spring| spring.release(0.0));
             self.release(0.0, 0.0, 0.0);
@@ -446,6 +447,7 @@ impl Stage {
     pub fn lock(&mut self) {
         self.touch = None;
         self.controls.let_go();
+        self.home.settle();
         self.lock.jump(0.0);
         self.pad.jump(0.0);
         self.rise.jump(0.0);
@@ -1093,6 +1095,9 @@ impl Stage {
                         match self.controls.toggle(system, i, (touch.x0, touch.y0)) {
                             Some(Request::Lock) => {
                                 self.lock.set_target(0.0);
+                                // It would be in front of the lock screen.
+                                self.search.release(0.0);
+                                self.search.set_target(0.0);
                                 self.pull.release(0.0);
                                 self.pull.set_target(0.0);
                                 return;
@@ -1686,6 +1691,7 @@ impl Stage {
     /// The page that searches comes from below, and makes way for the controls.
     fn searching(&mut self, ui: &mut Ui, search: f32, pull: f32) {
         let free = self.alert.target() == 0.0 && self.menu.target() == 0.0;
+        let free = free && self.lock.target() == 1.0;
         let open = self.search.target() == 1.0 && self.pull.target() == 0.0 && free;
         let accent = ui.theme.accent;
         let theme = std::mem::replace(&mut ui.theme, Theme::new(1.0, accent));

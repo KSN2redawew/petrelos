@@ -444,6 +444,9 @@ impl Shell {
         let installs =
             (android.installs.as_ref()).map(|(slot, guest)| (*slot, guest.info.name.clone()));
         let changed = android.tell(news);
+        let there = |slot: usize| android.all.get(slot).is_some_and(Option::is_some);
+        self.notices
+            .forget_apps(|app| app < apps::APPS.len() || there(app - apps::APPS.len()));
         if let Some((slot, name)) = installs.filter(|_| android.installs.is_none())
             && self.stage.showing() != "Files"
         {
@@ -655,6 +658,14 @@ impl Shell {
             None => (name, true),
         };
         self.system.blur = blur;
+        // With a second keyboard, which has more keys.
+        let name = match name.strip_prefix("turkish-") {
+            Some(name) => {
+                self.system.taste.switch_layout(9);
+                name
+            }
+            None => name,
+        };
         let (name, dark) = match name.strip_prefix("dark-") {
             Some(name) => (name, true),
             None => (name, false),
@@ -713,7 +724,12 @@ impl Shell {
             self.pose_events();
         }
         if name == "alarm-rings" {
-            self.system.alarms.rings = Some((405, -0.6));
+            let keys = self.system.alarms.list.iter().take(1);
+            self.system.alarms.rings = Some(alarm::Ring {
+                minute: 405,
+                keys: keys.map(|alarm| alarm.key).collect(),
+                since: -0.6,
+            });
         }
         self.stage.pose(name, &mut self.memory, &mut self.system)
     }

@@ -164,7 +164,8 @@ fn way(state: &str) -> Vec<Tap> {
 }
 
 /// What follows a state: taps, and how many frames after the last one the picture is taken, to see
-/// something while it moves. `calendar+350,594@8` is one.
+/// something while it moves. `calendar+350,594@8` is one. A third number is for how many frames the
+/// finger stays, and with `@0` it is still there.
 fn taps(state: &str) -> Result<(&str, Vec<Tap>, usize), Box<dyn Error>> {
     let (state, moment) = match state.split_once('@') {
         Some((rest, count)) if rest.contains('+') => (rest, count.parse()?),
@@ -174,7 +175,8 @@ fn taps(state: &str) -> Result<(&str, Vec<Tap>, usize), Box<dyn Error>> {
     let first = words.next().unwrap_or(state);
     let taps = words.map(|word| {
         let (x, y) = word.split_once(',').ok_or("a tap is x,y")?;
-        Ok((x.parse()?, y.parse()?, 3))
+        let (y, count) = y.split_once(',').unwrap_or((y, "3"));
+        Ok((x.parse()?, y.parse()?, count.parse()?))
     });
     Ok((first, taps.collect::<Result<_, Box<dyn Error>>>()?, moment))
 }
@@ -478,8 +480,11 @@ pub fn save(folder: &Path, states: &[String]) -> Result<(), Box<dyn Error>> {
                     }
                     (x, y) = (to_x, to_y);
                 }
-                shell.touch(0, Phase::Up, x, y, time);
                 let count = if i + 1 == last { moment } else { 120 };
+                if count == 0 {
+                    break;
+                }
+                shell.touch(0, Phase::Up, x, y, time);
                 time = frames(&mut shell, &mut scene, count);
             }
             // Reading a picture takes a moment, and a photo takes several frames to arrive.
