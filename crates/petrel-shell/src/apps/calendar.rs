@@ -3,13 +3,14 @@
 //! chosen day.
 
 use petrel_motion::Spring;
-use petrel_render::{Align, Look, Rect};
+use petrel_render::{Align, Look, Rect, mix};
 
 use super::line;
 use super::notes::Writing;
 use super::wheel::Wheel;
 use crate::apps::App;
 use crate::events::{self, Event, REMINDS, REPEATS, Repeat};
+use crate::flow::{Flow, key};
 use crate::ui::{Feel, Id, Kind, Stack, Style, Ui, id, nth};
 use crate::wifi::fit;
 use crate::{BOLD, HEAVY, HEIGHT, MARGIN, MEDIUM, Phase, WIDTH, faded, icons, time};
@@ -31,6 +32,11 @@ pub(crate) struct Calendar {
     step: Option<Option<Page>>,
     /// The event that is being written, and its number in the list if it is there already.
     draft: Option<Draft>,
+    /// What is on the chosen day.
+    rows: Flow<Event>,
+    /// The day whose name is shown, and the side it came from.
+    shown: Option<i64>,
+    side: f32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -77,6 +83,9 @@ impl Calendar {
             pages: Stack::new(Page::Months),
             step: None,
             draft: None,
+            rows: Flow::default(),
+            shown: None,
+            side: 1.0,
         }
     }
 
@@ -90,15 +99,15 @@ impl Calendar {
             let x = MARGIN + (cell % 7) as f32 * STEP + STEP / 2.0;
             let y = TOP + (cell / 7) as f32 * ROW + ROW / 2.0;
             let days = first + day;
-            let key = nth(id("day"), days as usize);
-            if ui.tap(key, Rect::new(x - STEP / 2.0, y - ROW / 2.0, STEP, ROW)) {
+            let own = nth(id("day"), days as usize);
+            if ui.tap(own, Rect::new(x - STEP / 2.0, y - ROW / 2.0, STEP, ROW)) {
                 self.chosen = Some(days);
                 ui.feel(Feel::Tick);
             }
             let is_today = days == today;
             let chosen = self.chosen.unwrap_or(today) == days;
-            let on = ui.to(nth(key, 1), f32::from(u8::from(chosen)), 0.3, 0.7);
-            let down = ui.pressed(key);
+            let on = ui.to(nth(own, 1), f32::from(u8::from(chosen)), 0.3, 0.7);
+            let down = ui.pressed(own);
             if on > 0.01 || down > 0.01 {
                 let half = 21.0 * on.max(down * 0.9);
                 let r = Rect::new(x - half, y - half, half * 2.0, half * 2.0);
@@ -109,23 +118,24 @@ impl Calendar {
                 };
                 ui.p.shape(r, Look::paint(fill, half * 0.8));
             }
-            let color = match (is_today, chosen) {
-                (true, true) => t.on_accent,
-                (true, false) => t.accent,
-                _ if cell % 7 > 4 => t.soft,
-                _ => t.ink,
+            let color = if is_today {
+                // It changes while the light behind it grows.
+                mix(t.accent, t.on_accent, on.clamp(0.0, 1.0))
+            } else if cell % 7 > 4 {
+                t.soft
+            } else {
+                t.ink
             };
             let face = if is_today { HEAVY } else { MEDIUM };
             let text = (day + 1).to_string();
             ui.p.text(x, y + 6.5, &text, 18.5, face, color, Align::Center);
-            if ui.system.events.any_on(days) {
-                let dot = Rect::new(x - 2.5, y + 12.5, 5.0, 5.0);
-                let color = if is_today && chosen {
-                    t.on_accent
-                } else {
-                    t.accent
-                };
-                ui.p.shape(dot, Look::paint(color, 2.5));
+            let any = f32::from(u8::from(ui.system.events.any_on(days)));
+            let any = ui.to(nth(own, 3), any, 0.34, 0.7).max(0.0);
+            if any > 0.01 {
+                let half = 2.5 * any;
+                let dot = Rect::new(x - half, y + 15.0 - half, half * 2.0, half * 2.0);
+                let on = if is_today { on.clamp(0.0, 1.0) } else { 0.0 };
+                ui.p.shape(dot, Look::paint(mix(t.accent, t.on_accent, on), half));
             }
         }
     }
@@ -146,23 +156,49 @@ impl Calendar {
     fn day(&mut self, ui: &mut Ui, chosen: i64, today: i64) {
         let t = ui.theme;
         let time = chosen * DAY;
-        let area = Rect::new(0.0, 528.0, WIDTH, 704.0 - 528.0 - 8.0);
+        let area = Rect::new(0.0, 528.0, WIDTH, HEIGHT - 528.0 - 126.0);
         let there = ui.system.events.on(chosen);
         let long = ui.system.long_hours;
         ui.scroll(id("day list"), area, |ui, _| {
             ui.y = 8.0;
-            ui.card_of(78.0 + there.len() as f32 * 54.0);
+            let mut rows = std::mem::take(&mut self.rows);
+            let list = &ui.system.events.list;
+            let new: Vec<_> = there
+                .iter()
+                .map(|&i| {
+                    (
+                        key((chosen, &list[i].title, list[i].minute)),
+                        list[i].clone(),
+                    )
+                })
+                .collect();
+            rows.set(ui, new);
+            let all = rows.arrange(ui, 86.0, |_, _| ROW_LOW);
+            ui.card_of(78.0 + all);
             let r = ui.next_row(78.0);
             let x = r.x + 20.0;
             let title = away(chosen - today);
-            ui.p.text(x, r.y + 33.0, &title, 21.0, BOLD, t.ink, Align::Left);
-            let day = format!(
-                "{} {}, week {}",
-                time::weekday(time),
-                time::day(time),
-                week(chosen)
-            );
-            ui.p.text(x, r.y + 58.0, &day, 14.5, MEDIUM, t.soft, Align::Left);
+            // Another day comes from its side.
+            if self.shown != Some(chosen) {
+                self.side = if self.shown.is_some_and(|shown| shown > chosen) {
+                    -1.0
+                } else {
+                    1.0
+                };
+                self.shown = Some(chosen);
+            }
+            let new = ui.from(nth(id("day title"), chosen as usize), 0.0, 1.0, 0.3, 1.0);
+            let by = ((1.0 - new) * 16.0 * self.side, 0.0);
+            ui.group(by, 1.0, (0.0, 0.0), new, |ui| {
+                ui.p.text(x, r.y + 33.0, &title, 21.0, BOLD, t.ink, Align::Left);
+                let day = format!(
+                    "{} {}, week {}",
+                    time::weekday(time),
+                    time::day(time),
+                    week(chosen)
+                );
+                ui.p.text(x, r.y + 58.0, &day, 14.5, MEDIUM, t.soft, Align::Left);
+            });
             let full = ui.system.events.list.len() >= events::MOST;
             let at = (r.x + r.w - 42.0, r.center().1);
             if !full && ui.round(id("new event"), at, 46.0, icons::PLUS, Style::Accent) {
@@ -183,25 +219,32 @@ impl Calendar {
                 self.write(None, event);
                 ui.focus(TITLE);
             }
-            for i in there {
-                let event = ui.system.events.list[i].clone();
-                let r = ui.next_row(54.0);
-                let key = nth(id("event"), i);
-                ui.row_light(key, r);
-                if ui.tap(key, r) {
-                    self.write(Some(i), event.clone());
+            let mut opens = None;
+            rows.draw(ui, |ui, event, at, r| {
+                ui.y = r.y;
+                let r = ui.next_row(ROW_LOW);
+                if let Some(at) = at {
+                    let key = nth(id("event"), at);
+                    ui.row_light(key, r);
+                    if ui.tap(key, r) {
+                        opens = Some((there[at], event.clone()));
+                    }
                 }
                 let y = r.center().1 + 6.0;
                 let bar = Rect::new(r.x + 20.0, r.y + 14.0, 4.0, r.h - 28.0);
                 ui.p.shape(bar, Look::paint(t.accent, 2.0));
-                let when = when(&event, long);
+                let when = when(event, long);
                 let right = r.x + r.w - 20.0;
                 ui.p.text(right, y, &when, 15.0, MEDIUM, t.soft, Align::Right);
                 let room = r.w - 76.0 - ui.p.width(&when, 15.0, MEDIUM);
                 let title = fit(ui.p, &event.title, 17.0, MEDIUM, room);
                 ui.p.text(r.x + 36.0, y, &title, 17.0, MEDIUM, t.ink, Align::Left);
+            });
+            self.rows = rows;
+            if let Some((i, event)) = opens {
+                self.write(Some(i), event);
             }
-            ui.y + 8.0
+            86.0 + all + 8.0
         });
     }
 
@@ -326,6 +369,7 @@ impl Calendar {
 
 const TITLE: Id = id("event title");
 const ROW_TALL: f32 = 58.0;
+const ROW_LOW: f32 = 54.0;
 
 impl App for Calendar {
     fn closed(&mut self) {
@@ -462,7 +506,7 @@ impl Calendar {
         let chosen = self.chosen.unwrap_or(today);
         self.day(ui, chosen, today);
 
-        let y = 734.0;
+        let y = 796.0;
         let goes = self.at.target();
         if ui.round(
             id("back"),

@@ -105,6 +105,8 @@ pub(crate) struct Notices {
     finger: Option<Finger>,
     scene: Scene,
     charge: Option<Charge>,
+    /// How much the button that clears them is there.
+    clears: Spring,
 }
 
 impl Notices {
@@ -122,6 +124,7 @@ impl Notices {
                 clears: false,
             },
             charge: None,
+            clears: Spring::new(0.0, 0.26, 1.0),
         }
     }
 
@@ -234,8 +237,11 @@ impl Notices {
     /// Where the button is that clears all of them: below the last one.
     fn clearing(&self) -> Option<Rect> {
         let count = self.kept.iter().filter(|kept| !kept.leaves).count();
-        (self.scene.clears && count > 0)
-            .then(|| Rect::new(LEFT + WIDE - 88.0, self.scene.top - 42.0, 88.0, 32.0))
+        (self.scene.clears && count > 0).then(|| self.button())
+    }
+
+    fn button(&self) -> Rect {
+        Rect::new(LEFT + WIDE - 88.0, self.scene.top - 42.0, 88.0, 32.0)
     }
 
     const BANNER: Rect = Rect::new(LEFT, 12.0, WIDE, 68.0);
@@ -369,6 +375,10 @@ impl Notices {
             kept.aside.advance(dt);
             moving |= !kept.place.settled(0.002) | !kept.aside.settled(0.2);
         }
+        let clears = self.clearing().is_some();
+        self.clears.set_target(f64::from(u8::from(clears)));
+        self.clears.advance(dt);
+        moving |= !self.clears.settled(0.004);
         let before = self.kept.len();
         if self.finger.is_none() {
             self.kept
@@ -403,15 +413,19 @@ impl Notices {
             });
         }
         let count = self.kept.iter().filter(|kept| !kept.leaves).count();
-        if let Some(r) = self.clearing() {
-            p.shape(r, self.glass(16.0));
-            let (x, y) = r.center();
-            let text = match count.saturating_sub(SHOWN) {
-                0 => "Clear".to_owned(),
-                more => format!("Clear, +{more}"),
-            };
-            let text = fit(p, &text, 13.5, MEDIUM, r.w - 8.0);
-            p.text(x, y + 5.0, &text, 13.5, MEDIUM, FOAM, Align::Center);
+        let clears = self.clears.value().clamp(0.0, 1.0) as f32;
+        if clears > 0.01 {
+            let r = self.button();
+            p.group((0.0, 0.0), 0.9 + 0.1 * clears, r.center(), clears, |p| {
+                p.shape(r, self.glass(16.0));
+                let (x, y) = r.center();
+                let text = match count.saturating_sub(SHOWN) {
+                    0 => "Clear".to_owned(),
+                    more => format!("Clear, +{more}"),
+                };
+                let text = fit(p, &text, 13.5, MEDIUM, r.w - 8.0);
+                p.text(x, y + 5.0, &text, 13.5, MEDIUM, FOAM, Align::Center);
+            });
         } else if count > SHOWN {
             let y = self.row(SHOWN as f32).y + 12.0;
             let text = format!("and {} more", count - SHOWN);

@@ -334,7 +334,7 @@ impl Reader {
         }
         let by = self.fit_pictures(pictures, near.clone(), offset);
         if by != 0.0 {
-            ui.scroll_along(page, by);
+            ui.keep_place(page, by);
         }
         if let Some(goal) = self.goal.take() {
             let to = match goal {

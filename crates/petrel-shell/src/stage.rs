@@ -1472,6 +1472,15 @@ impl Stage {
                 let message = fit(ui.p, &ui.system.taste.message, 17.0, MEDIUM, WIDTH - 68.0);
                 let soft = faded(FOAM, 0.85 * clear);
                 ui.p.text(34.0, 280.0, &message, 17.0, MEDIUM, soft, Align::Left);
+                // What comes next is private in the same way as notices.
+                let long = ui.system.long_hours;
+                let next = ui.system.events.next_text(wall, long);
+                if let Some((text, _)) = next.filter(|_| ui.system.taste.tells_locked) {
+                    let y = if message.is_empty() { 280.0 } else { 306.0 };
+                    ui.p.icon(43.0, y - 6.0, icons::CALENDAR, 18.0, soft);
+                    let text = fit(ui.p, &text, 17.0, MEDIUM, WIDTH - 98.0);
+                    ui.p.text(60.0, y, &text, 17.0, MEDIUM, soft, Align::Left);
+                }
                 let soft = faded(FOAM, 0.75 * clear);
                 let y = HEIGHT - 44.0;
                 ui.p.text(

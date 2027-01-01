@@ -13,6 +13,7 @@ mod controls;
 mod events;
 mod files;
 mod find;
+mod flow;
 mod home;
 mod icons;
 mod keep;
@@ -705,22 +706,11 @@ impl Shell {
         if let Some(rest) = name.strip_prefix("told-") {
             let known = self.pose(rest);
             self.pose_notices();
+            self.pose_events();
             return known;
         }
         if name == "calendar" {
-            for (title, by, minute) in [
-                ("Ferry to the island", 0, Some(1250)),
-                ("Holidays", 0, None),
-                ("Dentist", 5, Some(600)),
-            ] {
-                self.system.events.list.push(events::Event {
-                    title: title.to_owned(),
-                    day: 20_818 + by,
-                    minute,
-                    reminds: 1,
-                    repeat: events::Repeat::Once,
-                });
-            }
+            self.pose_events();
         }
         if name == "alarm-rings" {
             self.system.alarms.rings = Some((405, -0.6));
@@ -729,6 +719,22 @@ impl Shell {
     }
 
     /// Made up, for pictures.
+    fn pose_events(&mut self) {
+        for (title, by, minute) in [
+            ("Ferry to the island", 0, Some(1250)),
+            ("Holidays", 0, None),
+            ("Dentist", 5, Some(600)),
+        ] {
+            self.system.events.list.push(events::Event {
+                title: title.to_owned(),
+                day: 20_818 + by,
+                minute,
+                reminds: 1,
+                repeat: events::Repeat::Once,
+            });
+        }
+    }
+
     fn pose_notices(&mut self) {
         let example = |about: &'static str, icon, color, title: &str, text: &str| Notice {
             about: about.into(),

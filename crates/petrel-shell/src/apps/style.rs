@@ -10,7 +10,7 @@ use crate::files::PICTURES;
 use crate::system::{ACCENTS, LANDS, LIGHTS};
 use crate::taste::{CLOCKS, PAINTS, SHAPES, SIZES, TONES, WHENS, hued, is_night};
 use crate::ui::{Feel, ROW, Style, Ui, id, nth};
-use crate::{FOAM, HEAVY, HEIGHT, INK, MARGIN, MEDIUM, WIDTH, apps, faded, icons, time};
+use crate::{FOAM, HEAVY, HEIGHT, INK, MARGIN, MEDIUM, WIDTH, apps, faded, icons, lerp, time};
 
 /// The most that fits on the lock screen in one line.
 const MESSAGE: usize = 60;
@@ -310,9 +310,20 @@ pub(super) fn tiles(ui: &mut Ui, chosen: &mut usize) {
             let dark = rgb(0x123A47, 0.9);
             let ink = mix(FOAM, INK, lit);
             ui.p.shape(r, Look::paint(mix(dark, FOAM, lit), 22.0));
-            let (name, icon) = controls::face(ui.system.taste.tiles[slot], lights);
-            ui.p.icon(x, y - 9.0, icon, 27.0, ink);
-            ui.p.text(x, y + 26.0, name, 12.5, MEDIUM, ink, Align::Center);
+            let kind = ui.system.taste.tiles[slot];
+            let (name, icon) = controls::face(kind, lights);
+            // Another one grows into its place.
+            let new = ui.from(nth(nth(key, 2), kind), 0.0, 1.0, 0.34, 0.78);
+            ui.group(
+                (0.0, 0.0),
+                lerp(0.6, 1.0, new),
+                (x, y),
+                new.clamp(0.0, 1.0),
+                |ui| {
+                    ui.p.icon(x, y - 9.0, icon, 27.0, ink);
+                    ui.p.text(x, y + 26.0, name, 12.5, MEDIUM, ink, Align::Center);
+                },
+            );
         }
     });
     ui.y += stage.h + 14.0;

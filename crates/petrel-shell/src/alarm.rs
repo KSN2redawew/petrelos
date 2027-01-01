@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Alarms: when they ring, and for how long.
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 const DAY: i64 = 86_400;
 /// How many there can be.
 pub(crate) const MOST: usize = 12;
@@ -11,8 +13,10 @@ const PATIENCE: f64 = 300.0;
 /// The clock was set if it moved on by more seconds than this at once. Nothing rings because of that.
 const JUMP: i64 = 150;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(crate) struct Alarm {
+    /// Tells it apart from the others as long as the interface runs.
+    pub key: u32,
     /// Minutes after midnight.
     pub minute: u32,
     /// From Monday on. Without any it rings once.
@@ -27,9 +31,19 @@ fn weekday(day: i64) -> usize {
     (day + 3).rem_euclid(7) as usize
 }
 
+/// Two that ring at the same times are the same.
+impl PartialEq for Alarm {
+    fn eq(&self, other: &Self) -> bool {
+        let all = |own: &Self| (own.minute, own.days, own.on, own.again);
+        all(self) == all(other)
+    }
+}
+
 impl Alarm {
     pub fn new(minute: u32) -> Self {
+        static MADE: AtomicU32 = AtomicU32::new(0);
         Self {
+            key: MADE.fetch_add(1, Ordering::Relaxed),
             minute,
             days: [false; 7],
             on: true,
