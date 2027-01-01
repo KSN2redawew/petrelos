@@ -205,6 +205,11 @@ impl Photo {
         })
     }
 
+    /// Every photo has a number of its own, above 0.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
     pub fn size(&self) -> (u32, u32) {
         self.size
     }

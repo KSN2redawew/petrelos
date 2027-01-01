@@ -5,11 +5,14 @@ use std::f32::consts::TAU;
 
 use petrel_render::{Align, Look, Rect, mix};
 
+use super::wheel::Wheel;
+use crate::alarm::{self, Alarm};
 use crate::apps::App;
 use crate::system::Timer;
 use crate::time::{Summer, local};
 use crate::ui::{Feel, Id, Kind, Style, Ui, id, nth};
-use crate::{BOLD, HEIGHT, MARGIN, MEDIUM, Phase, REGULAR, WIDTH, faded, lerp, time};
+use crate::wifi::fit;
+use crate::{BOLD, HEIGHT, MARGIN, MEDIUM, Phase, REGULAR, WIDTH, faded, icons, lerp, time};
 
 const CITIES: [(&str, i64, Summer); 8] = [
     ("Los Angeles", -480, Summer::America),
@@ -33,6 +36,8 @@ pub(crate) struct Clock {
     angle: f32,
     /// How far a finger pushes the parts aside, in widths of the screen.
     pull: f32,
+    /// The alarm that is being changed, with its hour and its minute.
+    edit: Option<(usize, Wheel, Wheel)>,
 }
 
 /// "4:07", and with hours after the first one.
@@ -72,6 +77,7 @@ impl Clock {
             set: 300.0,
             angle: 0.0,
             pull: 0.0,
+            edit: None,
         }
     }
 
@@ -148,6 +154,155 @@ impl Clock {
             }
             ui.y + 20.0
         });
+    }
+
+    fn alarms(&mut self, ui: &mut Ui) {
+        ui.each_second();
+        let area = Rect::new(0.0, 48.0, WIDTH, 632.0 - 48.0 - 10.0);
+        ui.scroll(id("alarms"), area, |ui, _| {
+            ui.y = 14.0;
+            let mut gone = None;
+            for i in 0..ui.system.alarms.list.len() {
+                if self.alarm(ui, i) {
+                    gone = Some(i);
+                }
+                ui.space(10.0);
+            }
+            if let Some(i) = gone {
+                ui.system.alarms.list.remove(i);
+                self.edit = None;
+            }
+            if ui.system.alarms.list.is_empty() {
+                let soft = ui.theme.soft;
+                ui.p.icon(WIDTH / 2.0, 190.0, icons::BELL, 62.0, faded(soft, 0.6));
+                let text = "No alarms";
+                ui.p.text(WIDTH / 2.0, 258.0, text, 20.0, MEDIUM, soft, Align::Center);
+                ui.y = 300.0;
+            }
+            let how = if ui.system.can_vibrate {
+                "An alarm lights up the screen and vibrates. There is no sound yet, and the phone has to stay on."
+            } else {
+                "An alarm only lights up the screen. There is no sound yet, and the phone has to stay on."
+            };
+            ui.note(how);
+            ui.y + 8.0
+        });
+        let (left, _) = halves(632.0);
+        let wide = Rect::new(left.x, left.y, WIDTH - MARGIN * 2.0, left.h);
+        let full = ui.system.alarms.list.len() >= alarm::MOST;
+        if !full && ui.button(id("new alarm"), wide, "New alarm", Style::Accent) {
+            // The next full hour, which is never far from what is wanted.
+            let now = ui.system.wall.unwrap_or(0).rem_euclid(86_400) / 3600;
+            let hour = (now as u32 + 1) % 24;
+            ui.system.alarms.list.push(Alarm::new(hour * 60));
+            let i = ui.system.alarms.list.len() - 1;
+            self.edit = Some((i, Wheel::new(hour as usize), Wheel::new(0)));
+        }
+    }
+
+    /// An alarm on a card of its own, which opens to change it. True if it shall go.
+    fn alarm(&mut self, ui: &mut Ui, i: usize) -> bool {
+        const LOW: f32 = 84.0;
+        const MORE: f32 = 270.0;
+        let t = ui.theme;
+        let key = nth(id("alarm"), i * 20);
+        let edited = self.edit.as_ref().is_some_and(|edit| edit.0 == i);
+        let open = ui.to(nth(key, 1), f32::from(u8::from(edited)), 0.4, 0.95);
+        let open = open.max(0.0);
+        let top = ui.y;
+        let tall = LOW + MORE * open;
+        ui.card_of(tall);
+        let alarm = ui.system.alarms.list[i].clone();
+        let r = ui.next_row(LOW);
+        let row = Rect::new(r.x, r.y, r.w - 84.0, r.h);
+        ui.row_light(nth(key, 2), r);
+        if ui.tap(nth(key, 2), row) {
+            self.edit = (!edited).then(|| {
+                let (hour, minute) = (alarm.minute / 60, alarm.minute % 60);
+                let wheels = (Wheel::new(hour as usize), Wheel::new(minute as usize));
+                (i, wheels.0, wheels.1)
+            });
+        }
+        let lit = ui.to(nth(key, 3), f32::from(u8::from(alarm.on)), 0.24, 1.0);
+        let (time, long) = (i64::from(alarm.minute) * 60, ui.system.long_hours);
+        let text = time::minute(time, long);
+        let ink = faded(t.ink, lerp(0.42, 1.0, lit));
+        let (x, y) = (r.x + 18.0, r.y + 43.0);
+        ui.p.text(x, y, &text, 34.0, BOLD, ink, Align::Left);
+        if !long {
+            let x = x + ui.p.width(&text, 34.0, BOLD) + 8.0;
+            let half = &time::half(time)[2..];
+            ui.p.text(x, y, half, 16.0, MEDIUM, ink, Align::Left);
+        }
+        let wall = ui.system.wall;
+        let next = wall.and_then(|wall| Some((wall, alarm.next(wall)?)));
+        let detail = match next {
+            Some((wall, next)) => format!("{}, {}", alarm.when(), alarm::until(wall, next)),
+            None => alarm.when(),
+        };
+        let detail = fit(ui.p, &detail, 14.0, REGULAR, r.w - 110.0);
+        ui.p.text(x, r.y + 66.0, &detail, 14.0, REGULAR, t.soft, Align::Left);
+        let at = (r.x + r.w - 46.0, r.center().1);
+        let knob = nth(key, 4);
+        if ui.tap(knob, Rect::new(at.0 - 38.0, r.y, 84.0, r.h)) {
+            ui.system.alarms.list[i].switch(!alarm.on);
+            ui.feel(Feel::Click);
+        }
+        ui.knob(knob, at, alarm.on);
+
+        let mut gone = false;
+        if open > 0.005 {
+            let deaf = ui.deaf;
+            ui.deaf |= !edited;
+            ui.clipped(Rect::new(r.x, top, r.w, tall), |ui| {
+                gone = self.change(ui, i, key, Rect::new(r.x, top + LOW, r.w, MORE));
+            });
+            ui.deaf = deaf;
+        }
+        ui.y = top + tall;
+        gone
+    }
+
+    fn change(&mut self, ui: &mut Ui, i: usize, key: Id, r: Rect) -> bool {
+        let t = ui.theme;
+        let middle = r.x + r.w / 2.0;
+        let strip = Rect::new(r.x + 14.0, r.y + 51.0, r.w - 28.0, 46.0);
+        ui.p.shape(strip, Look::paint(faded(t.ink, 0.06), 16.0));
+        ui.p.text(middle, r.y + 85.0, ":", 32.0, BOLD, t.ink, Align::Center);
+        // While it closes, the wheels are gone already.
+        if let Some((_, hour, minute)) = self.edit.as_mut().filter(|edit| edit.0 == i) {
+            let wide = r.w / 2.0 - 30.0;
+            let left = Rect::new(middle - 14.0 - wide, r.y, wide, 148.0);
+            let right = Rect::new(middle + 14.0, r.y, wide, 148.0);
+            let hour = hour.show(ui, nth(key, 5), left, 24);
+            let minute = minute.show(ui, nth(key, 6), right, 60);
+            let alarm = &mut ui.system.alarms.list[i];
+            let new = (hour * 60 + minute) as u32;
+            if alarm.minute != new {
+                alarm.minute = new;
+                alarm.switch(true);
+            }
+        }
+        let step = (r.w - 28.0) / 7.0;
+        for (day, letter) in ["M", "T", "W", "T", "F", "S", "S"].into_iter().enumerate() {
+            let (x, y) = (r.x + 14.0 + (day as f32 + 0.5) * step, r.y + 182.0);
+            let key = nth(key, 7 + day);
+            let on = ui.system.alarms.list[i].days[day];
+            if ui.tap(key, Rect::new(x - step / 2.0, y - 26.0, step, 52.0)) {
+                ui.system.alarms.list[i].days[day] = !on;
+                ui.system.alarms.list[i].switch(true);
+                ui.feel(Feel::Click);
+            }
+            let lit = ui.to(nth(key, 1), f32::from(u8::from(on)), 0.24, 1.0);
+            let half = 20.0 - ui.pressed(key) * 2.0;
+            let dot = Rect::new(x - half, y - half, half * 2.0, half * 2.0);
+            let color = mix(faded(t.ink, 0.08), t.accent, lit);
+            ui.p.shape(dot, Look::paint(color, half));
+            let ink = mix(t.ink, t.on_accent, lit);
+            ui.p.text(x, y + 5.4, letter, 15.0, BOLD, ink, Align::Center);
+        }
+        let button = Rect::new(r.x + 14.0, r.y + 214.0, r.w - 28.0, 44.0);
+        ui.button(nth(key, 15), button, "Delete", Style::Quiet)
     }
 
     fn stopwatch(&mut self, ui: &mut Ui) {
@@ -423,7 +578,7 @@ fn face(ui: &mut Ui, wall: i64) {
 
 impl App for Clock {
     fn closed(&mut self) {
-        (self.tab, self.pull) = (0, 0.0);
+        (self.tab, self.pull, self.edit) = (0, 0.0, None);
     }
 
     fn show(&mut self, ui: &mut Ui) {
@@ -438,17 +593,17 @@ impl App for Clock {
             if matches!(s.phase, Phase::Up | Phase::Cancel) {
                 let goes = self.pull - s.vx / WIDTH * 0.15;
                 let step = i32::from(goes > 0.35) - i32::from(goes < -0.35);
-                self.tab = (self.tab as i32 + step).clamp(0, 2) as usize;
+                self.tab = (self.tab as i32 + step).clamp(0, 3) as usize;
                 self.pull = 0.0;
             }
         }
-        let target = (self.tab as f32 + self.pull).clamp(-0.2, 2.2);
+        let target = (self.tab as f32 + self.pull).clamp(-0.2, 3.2);
         let at = if ui.held(key) {
             ui.to(nth(key, 1), target, 0.04, 1.0)
         } else {
             ui.to(nth(key, 1), target, 0.36, 0.92)
         };
-        for tab in 0..3 {
+        for tab in 0..4 {
             let x = (tab as f32 - at) * WIDTH;
             if x.abs() >= WIDTH - 1.0 {
                 continue;
@@ -457,13 +612,14 @@ impl App for Clock {
             ui.deaf |= tab != self.tab;
             ui.group((x, 0.0), 1.0, (0.0, 0.0), 1.0, |ui| match tab {
                 0 => self.world(ui),
-                1 => self.stopwatch(ui),
+                1 => self.alarms(ui),
+                2 => self.stopwatch(ui),
                 _ => self.timer(ui),
             });
             ui.deaf = deaf;
         }
         let bar = Rect::new(MARGIN, HEIGHT - 104.0, WIDTH - MARGIN * 2.0, 54.0);
-        let names = ["World", "Stopwatch", "Timer"];
+        let names = ["World", "Alarm", "Stopwatch", "Timer"];
         if let Some(tab) = ui.segments(id("bar"), bar, &names, self.tab) {
             self.tab = tab;
         }
@@ -471,10 +627,18 @@ impl App for Clock {
 
     fn pose(&mut self, name: &str) {
         self.tab = match name {
-            "stopwatch" => 1,
-            "timer" => 2,
+            "alarm" | "alarm-edit" => 1,
+            "stopwatch" => 2,
+            "timer" => 3,
             _ => 0,
         };
+        if name == "alarm-edit" {
+            self.edit = Some((0, Wheel::new(6), Wheel::new(45)));
+        }
+    }
+
+    fn visit(&mut self, page: &str) {
+        self.pose(page);
     }
 }
 

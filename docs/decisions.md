@@ -2,6 +2,16 @@
 
 Newest first. Each entry says what was decided, why, and what it rests on.
 
+## 2027-01-01: The internet has one door, and no C behind it
+
+`crates/petrel-net` is the only part that asks servers for anything. The shell queues questions, threads answer them, and a wake-up tells the main loop, as with files. Every question has limits for time and size and can be given up. It sends no cookies, no referrer, and `PetrelOS/0.1` as its name.
+
+- **TLS.** `rustls` with `rustls-graviola`: there is no C cross compiler for the phone, and the usual providers need one. Graviola is by the author of rustls and uses the formally verified assembler of s2n-bignum. `rustls-rustcrypto` still says of itself that it is an alpha. Root certificates are Mozilla's, compiled in (`webpki-roots`).
+- **Time.** Certificates need a clock that is right. `petrel-wifi` asks a time server after it joined; an encrypted question waits for that for up to 8 seconds and then tries anyway. The chip that keeps the time without power is not written.
+- **Weather.** From Open-Meteo.com: free, without a key or an account. Nothing is asked before somebody chose a place.
+
+Tested on the PC with real servers, and with a server of the tests' own. Not tested on the phone.
+
 ## 2027-01-01: Screenshots are files in Pictures
 
 The power key together with volume down saves what was drawn last, read back from the GPU, and not what the display shows: the kernel's display driver would have to be stopped for that. Packing it as PNG happens on a thread of its own. The screen flashes, and a small print of the picture waits in the corner for a few seconds. A tap opens the file, but not past the lock. Like all files it is in memory, and gone after a restart. Seen working in a virtual machine, with virtual keys. Not tested on the phone.

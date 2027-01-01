@@ -23,7 +23,7 @@ const TOP: f32 = 156.0;
 const BYTES: usize = 8;
 
 /// The part of the screen for a picture. The left edge belongs to the way back.
-const FRAME: Rect = Rect::new(0.0, HEAD, WIDTH, HEIGHT - HEAD - 32.0);
+const FRAME: Rect = Rect::new(0.0, HEAD, WIDTH, HEIGHT - HEAD - 108.0);
 
 enum Inside {
     /// It is still being read.
@@ -275,6 +275,19 @@ impl Viewer {
         let went = ui.tapped(key).is_some();
         let down = ui.pressed(key);
         ui.p.icon(34.0 - down * 4.0, 66.0, icons::BACK, 28.0, t.ink);
+        let taste = &mut ui.system.taste;
+        let is_wall = (taste.picture.as_ref()).is_some_and(|there| there.id() == photo.id());
+        let label = if is_wall {
+            "This is your wallpaper"
+        } else {
+            "Use as wallpaper"
+        };
+        let r = Rect::new(WIDTH / 2.0 - 112.0, HEIGHT - 92.0, 224.0, 50.0);
+        let style = if is_wall { Style::Quiet } else { Style::Accent };
+        if ui.button(nth(page, 3), r, label, style) && !is_wall {
+            ui.system.taste.picture = Some(Arc::clone(photo));
+            ui.feel(Feel::Click);
+        }
         went
     }
 }

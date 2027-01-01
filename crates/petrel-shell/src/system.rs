@@ -5,10 +5,12 @@ use std::sync::Arc;
 
 use petrel_render::{Color, Land, Photo, rgb};
 
+use crate::alarm::Alarms;
 use crate::android::Guests;
 use crate::bluetooth::Blue;
 use crate::files::{Asker, FileAnswer, FileCommand, Work};
 use crate::net::Net;
+use crate::taste::{Taste, hued};
 
 /// The colours to choose from for what stands out.
 pub(crate) const ACCENTS: [(&str, u32); 6] = [
@@ -194,6 +196,14 @@ pub(crate) enum Timer {
     },
 }
 
+/// What can ring.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Bell {
+    Timer,
+    /// Set to this many minutes after midnight.
+    Alarm(u32),
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Stopwatch {
     pub since: Option<f64>,
@@ -236,6 +246,7 @@ pub(crate) struct System {
     /// 18:05 instead of 6:05.
     pub long_hours: bool,
     pub accent: usize,
+    pub taste: Taste,
     pub land: usize,
     /// One of `LIGHTS`, or `None` to follow the time of day.
     pub light: Option<usize>,
@@ -252,6 +263,7 @@ pub(crate) struct System {
     pub torch: bool,
     pub passcode: Option<String>,
     pub timer: Timer,
+    pub alarms: Alarms,
     pub stopwatch: Stopwatch,
     /// Seconds since 1970 in local time, if that is known.
     pub wall: Option<i64>,
@@ -266,6 +278,8 @@ pub(crate) struct System {
     /// Empty as long as nothing measures it. Then no battery is shown.
     pub charge: Option<Charge>,
     pub requests: Vec<Request>,
+    /// An app that shall be opened at one of its pages.
+    pub visit: Option<(usize, Option<String>)>,
     /// Seconds on the clock that never jumps.
     pub now: f64,
     /// Wi-Fi as it is shown: what the radio told, and what was just asked of it.
@@ -306,6 +320,7 @@ impl System {
             zone: 0,
             long_hours: true,
             accent: 0,
+            taste: Taste::new(),
             land: 0,
             light: None,
             pace: 1,
@@ -318,6 +333,7 @@ impl System {
             torch: false,
             passcode: None,
             timer: Timer::Off,
+            alarms: Alarms::default(),
             stopwatch: Stopwatch::default(),
             wall: None,
             readings: Vec::new(),
@@ -327,6 +343,7 @@ impl System {
             wants_health: false,
             charge: None,
             requests: Vec::new(),
+            visit: None,
             now: 0.0,
             wifi: Wifi::default(),
             told: Wifi::default(),
@@ -347,7 +364,8 @@ impl System {
     }
 
     pub fn accent(&self) -> Color {
-        rgb(ACCENTS[self.accent].1, 1.0)
+        let chosen = || rgb(ACCENTS[self.accent].1, 1.0);
+        self.taste.hue.map_or_else(chosen, hued)
     }
 
     /// UTC, if the time is known.
@@ -500,6 +518,15 @@ impl System {
                 true
             }
             _ => false,
+        }
+    }
+
+    /// What rings, and since when.
+    pub fn bell(&self) -> Option<(Bell, f64)> {
+        let alarm = || (self.alarms.rings).map(|(minute, since)| (Bell::Alarm(minute), since));
+        match self.timer {
+            Timer::Rings { since } => Some((Bell::Timer, since)),
+            _ => alarm(),
         }
     }
 

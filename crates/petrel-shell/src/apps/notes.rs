@@ -20,7 +20,7 @@ const TOP: f32 = 148.0;
 
 /// Text with a place to write at, in bytes.
 #[derive(Clone, Default)]
-pub(super) struct Writing {
+pub(crate) struct Writing {
     pub text: String,
     pub cursor: usize,
 }
