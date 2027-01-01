@@ -215,6 +215,7 @@ mod tests {
             desk.take(DeskEvent::Wheel(1.0));
             desk.frames(6);
         }
+        desk.frames(60); // the bar fades
         assert_eq!(picture(&mut desk), before, "back where it was");
     }
 
