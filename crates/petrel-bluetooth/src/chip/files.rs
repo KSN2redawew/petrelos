@@ -106,6 +106,10 @@ pub fn prepare(settings: &mut File, wanted: &Wanted) -> Result<bool, Error> {
                 port = true;
             }
             // A chip in deep sleep would wait for those bytes.
+            (DEEP_SLEEP, [sleep, secondary, ..]) => {
+                *sleep &= !1;
+                *secondary = 0;
+            }
             (DEEP_SLEEP, [sleep, ..]) => *sleep &= !1,
             (ADDRESS, value) if value.len() == 6 => {
                 value.copy_from_slice(&wanted.address);
@@ -269,7 +273,7 @@ mod tests {
             entry(2, &WANTED.address),
             entry(5, &[1, 2, 3, 4]),
             entry(17, &[0x43, 0x11, 0, 8]),
-            entry(27, &[0, 0x7f]),
+            entry(27, &[0, 0]),
         ];
         let expected = with_head(SETTINGS, &entries.concat());
         assert!(settings.bytes == expected);
@@ -280,6 +284,28 @@ mod tests {
         assert!(prepare(&mut settings, &WANTED).unwrap());
         let two = [expected, some_settings()].concat();
         assert!(settings.bytes == with_head(COLLECTION, &two));
+    }
+
+    #[test]
+    fn hamilton_deep_sleep_clears_both_flags() {
+        let raw = [
+            entry(17, &[0x15, 0x11, 0x22, 0x00, 0x2e, 0x00]),
+            entry(27, &[0x01, 0x01, 0x0a, 0x28, 0, 0, 0, 0xff, 0xff, 0, 0, 1]),
+        ];
+        let mut settings = file(with_head(SETTINGS, &raw.concat()));
+        assert!(!prepare(&mut settings, &WANTED).unwrap());
+        let expected = [
+            entry(17, &[0x15, 0x11, 0x22, 0x00, 0x2e, 0x00]),
+            entry(27, &[0x00, 0x00, 0x0a, 0x28, 0, 0, 0, 0xff, 0xff, 0, 0, 1]),
+        ];
+        assert!(settings.bytes == with_head(SETTINGS, &expected.concat()));
+
+        // A one-byte tag 27 still clears bit 0 without failing.
+        let short = [entry(17, &[0x15, 0x11, 0, 0]), entry(27, &[0x03])];
+        let mut settings = file(with_head(SETTINGS, &short.concat()));
+        assert!(!prepare(&mut settings, &WANTED).unwrap());
+        let expected = [entry(17, &[0x15, 0x11, 0, 0]), entry(27, &[0x02])];
+        assert!(settings.bytes == with_head(SETTINGS, &expected.concat()));
     }
 
     #[test]

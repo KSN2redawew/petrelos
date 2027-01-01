@@ -4,10 +4,11 @@
 //! `MONKEY=5000 cargo test -p petrel-shell monkey` plays more rounds than usual.
 
 use crate::filing::Disk;
+use crate::shortcuts::Shortcut;
 use crate::system::{TIMES, Timer};
 use crate::tests::{BOTTOM, Phone};
 use crate::visiting::invite;
-use crate::{Charge, HEIGHT, Phase, Request, WIDTH, apps::APPS, keyboard};
+use crate::{Charge, HEIGHT, Key, Phase, Request, WIDTH, apps::APPS, keyboard};
 
 struct Random(u64);
 
@@ -55,7 +56,17 @@ impl Monkey {
     fn new(seed: u64) -> Self {
         let mut random = Random::new(seed);
         let poses = [
-            "home", "lock", "recents", "settings", "notes", "draw", "files", "files",
+            "home",
+            "lock",
+            "recents",
+            "settings",
+            "notes",
+            "draw",
+            "files",
+            "files",
+            "folder",
+            "folder-open",
+            "folder-name",
         ];
         let mut phone = Phone::new(poses[random.below(poses.len())]);
         phone.shell.set_can_vibrate();
@@ -140,7 +151,7 @@ impl Monkey {
 
     fn act(&mut self) {
         let at = self.random.place();
-        match self.random.below(17) {
+        match self.random.below(19) {
             0..=2 => {
                 let finger = self.press(at);
                 self.some_frames(5);
@@ -177,6 +188,32 @@ impl Monkey {
                 }
                 self.lift(finger);
             }
+            16 | 17 => {
+                // One icon is carried onto or beside another, or out of a folder.
+                let [from, to] = [0; 2].map(|_| {
+                    let icon = self.random.below(APPS.len() + 2);
+                    self.phone.shell.stage.icon(icon)
+                });
+                let by = self.random.between(-45.0, 45.0);
+                let finger = self.press(from);
+                for _ in 0..55 {
+                    self.frame();
+                }
+                self.touch(finger, Phase::Move, (to.0 + by, to.1));
+                self.some_frames(40);
+                self.lift(finger);
+            }
+            10 if self.random.below(4) == 0 => {
+                self.phone.shell.system.shortcuts.taps ^= true;
+                let size = self.random.below(4);
+                let system = &mut self.phone.shell.system;
+                (system.text_size, system.calm, system.bold) = (size, size > 2, size > 1);
+                let app = self.random.below(APPS.len());
+                self.phone.shell.system.private[app] ^= true;
+                self.phone.shell.system.shortcuts.of[0] =
+                    Shortcut::App(self.random.below(APPS.len()));
+                self.phone.shell.press_twice();
+            }
             10 if self.random.below(2) == 0 => self.phone.shell.show_power_menu(),
             10 => self.lock(),
             11 => {
@@ -195,6 +232,20 @@ impl Monkey {
                     self.some_frames(3);
                     self.lift(finger);
                 }
+                // A word is held, and something is done with it, as from a real keyboard.
+                let at = self.random.place();
+                let finger = self.press(at);
+                for _ in 0..55 {
+                    self.frame();
+                }
+                self.lift(finger);
+                for _ in 0..self.random.below(4) {
+                    let letter = ['c', 'x', 'v', 'a', 'z', 'y'][self.random.below(6)];
+                    self.phone
+                        .shell
+                        .write(Key::command(letter).expect("it is one of them"));
+                    self.some_frames(4);
+                }
             }
             14 | 15 => {
                 let icon = self.random.below(APPS.len() + 2);
@@ -203,7 +254,7 @@ impl Monkey {
                 self.frame();
                 self.lift(finger);
             }
-            _ => match self.random.below(4) {
+            _ => match self.random.below(6) {
                 0 => {
                     let until = self.phone.now + 0.4;
                     self.phone.shell.system.timer = Timer::Runs { until, whole: 0.4 };
@@ -216,7 +267,20 @@ impl Monkey {
                         percent: self.random.below(101) as u8,
                         charging: self.random.below(2) == 0,
                     };
+                    self.phone.shell.system.saver.at = self.random.below(4);
                     self.phone.shell.set_charge(Some(charge));
+                }
+                3 => {
+                    let taste = &mut self.phone.shell.system.taste;
+                    (taste.shape, taste.size) = (self.random.below(4), self.random.below(3));
+                    (taste.paint, taste.clock) = (self.random.below(3), self.random.below(4));
+                }
+                4 => {
+                    let now = self.phone.now;
+                    let alarms = &mut self.phone.shell.system.alarms;
+                    alarms.list.truncate(3);
+                    alarms.list.push(crate::alarm::Alarm::new(400));
+                    alarms.ring(0, now);
                 }
                 _ => self.phone.shell.system.timeout = TIMES[self.random.below(4)].1,
             },
@@ -231,6 +295,8 @@ impl Monkey {
         }
         let shell = &mut self.phone.shell;
         shell.system.timer = Timer::Off;
+        shell.system.alarms.stop();
+        shell.notices.forget();
         shell.system.stopwatch = Default::default();
         (shell.system.slow, shell.system.pace) = (false, 1);
         // A swipe would catch controls that still move away, and not the app.
@@ -268,6 +334,8 @@ impl Monkey {
 
     /// Nothing that begins above the bottom edge closes the app in front.
     fn stays_open(&mut self) {
+        // A notice may lead elsewhere.
+        self.phone.shell.notices.forget();
         let before = self.phone.showing();
         if !APPS.iter().any(|app| app.name == before) {
             return;
@@ -305,17 +373,48 @@ impl Monkey {
             way.push(self.phone.showing());
             assert!(way.len() < 7, "no way home: {way:?}");
         }
+        // An open folder closes, like all else.
+        if self.phone.shell.stage.has_open_folder() {
+            self.phone.swipe((200.0, BOTTOM), (200.0, 500.0), 0.1);
+            self.phone.rest();
+            assert!(!self.phone.shell.stage.has_open_folder());
+            assert_eq!(self.phone.showing(), "home");
+        }
         // Every icon is in a place of its own, and works.
         let icons: Vec<_> = (0..APPS.len())
             .map(|i| self.phone.shell.stage.icon(i))
             .collect();
+        let folders = self.phone.shell.stage.folders();
+        let inside: Vec<usize> = folders.flat_map(|folder| folder.2.to_vec()).collect();
         for (i, a) in icons.iter().enumerate() {
-            for b in &icons[..i] {
+            if inside.contains(&i) {
+                continue;
+            }
+            for (_, b) in icons[..i]
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !inside.contains(i))
+            {
                 let apart = (a.0 - b.0).hypot(a.1 - b.1);
                 assert!(apart > 80.0, "{} is on another icon", APPS[i].name);
             }
         }
         let i = self.random.below(APPS.len());
+        // It may be on another page.
+        for _ in 0..3 {
+            let (x, _) = self.phone.shell.stage.icon(i);
+            let (from, to) = match x {
+                x if x < 0.0 => (60.0, 340.0),
+                x if x > WIDTH => (340.0, 60.0),
+                _ => break,
+            };
+            self.phone.swipe((from, 260.0), (to, 260.0), 0.12);
+            self.phone.rest();
+        }
+        if inside.contains(&i) {
+            self.phone.open(i); // the folder
+            self.phone.rest();
+        }
         self.phone.open(i);
         self.phone.rest_or_fly();
         assert_eq!(self.phone.showing(), APPS[i].name);

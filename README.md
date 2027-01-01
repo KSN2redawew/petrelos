@@ -17,13 +17,20 @@ Named after the petrel, a seabird that glides just above the waves.
 | Screen (1264x2780 at 120 Hz) and touch (ten fingers) | Ported from OnePlus 13 |
 | Drawing with the GPU, through Mesa's Turnip | Works on the phone |
 | Lock screen, home, recent apps, controls, power menu | An earlier version ran on the phone, this one on a PC |
-| Clock, Notes, Draw, Files, Calendar, Calculator, Monitor, Settings, and a game | Work on a PC |
+| Clock with alarms, Calendar with reminders, Notes, Draw, Files, Calculator, Monitor, Settings, and a game | Work on a PC |
+| Search, notices, several home pages, folders, your own look, keyboards for ten languages | Work on a PC |
+| Weather, and a web reader with downloads | Work on a PC. Pages are read, not run: no scripts, no logins |
+| A battery page with a graph and an honest estimate, and a battery saver | Work on a PC |
+| Selecting, copying and pasting text, and undo in Notes | Work on a PC |
+| Shortcuts: two taps for the screen, power pressed twice, two buttons on the lock screen | Work on a PC, except for the power key, which is not tested yet |
+| Apps that ask for the passcode, 4 to 8 digits, and notices for each app | Work on a PC |
+| Larger text in Notes and Web, bold text, less movement | Work on a PC |
 | Starting the interface without a PC | Works in QEMU |
 | Vibration, torch, battery level | Work on the phone |
 | Volume keys, and screenshots with power and volume down | Work in a virtual machine |
 | Simple Android apps (`.apk`), run by our own code and installed from Files | Some work on a PC ([which](crates/petrel-apk/README.md)) |
-| Wi-Fi with WPA2 | Works on the phone when a PC starts it. Starting by itself is written, not tested there |
-| A kernel with room for all of this (same source and configuration) | Starts in QEMU |
+| Wi-Fi with WPA2 | Works on the phone, and starts by itself |
+| A kernel with room for all of this (same source and configuration) | Works on the phone |
 | Bluetooth for keyboards, mice and game controllers | Written, with its pages in the settings. Tested only with pretended devices in a virtual machine |
 | Sound, calls, storage | Not there yet |
 

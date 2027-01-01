@@ -320,7 +320,11 @@ fn prepare(port: &mut Port, folder: &Path, speed: Speed, address: [u8; 6]) -> Re
     let done = |command| move |event: &port::Event| event.answer(command)?.first().copied();
     // Its log would come as data of a connection that the kernel does not know.
     match port.ask("no log", LOG, &[0x14, 0], ANSWER_TIME, done(LOG)) {
-        Ok(_) | Err(Error::Refused(..) | Error::Silent(_)) => {}
+        Ok(0) => {}
+        Ok(code) => eprintln!("bluetooth: no-log command returned status {code:#04x}"),
+        Err(error @ (Error::Refused(..) | Error::Silent(_))) => {
+            eprintln!("bluetooth: {error}");
+        }
         Err(error) => return Err(error),
     }
     match port.ask("a reset", RESET, &[], ANSWER_TIME, done(RESET))? {

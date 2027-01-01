@@ -2,27 +2,30 @@
 //! Files: folders, what is in them, and everything that can be done with it. What it shows was read
 //! by somebody else, on another thread (`crate::files`), so it draws on while it waits.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use petrel_motion::Spring;
 use petrel_render::{Align, Color, Icon, Look, Rect, rgb};
 
 use crate::android::AndroidCommand;
 use crate::apps::viewer::Viewer;
 use crate::apps::{App, FILES};
 use crate::files::{
-    Details, FileAnswer, FileCommand, FileEntry, FileKind, HOME, Listing, Sort, Verb, Work, Zone,
-    bytes, count, example, label, last,
+    DOWNLOADS, Details, FileAnswer, FileCommand, FileEntry, FileKind, HOME, Listing, PICTURES,
+    Sort, Verb, Work, Zone, bytes, count, example, label, last,
 };
 use crate::system::System;
-use crate::ui::{Feel, Id, Key, Kind, Stack, Style, Ui, id, nth};
+use crate::ui::{Feel, Id, Kind, Stack, Style, Ui, id, nth};
 use crate::wifi::fit;
 use crate::{
     BOLD, FOAM, HEAVY, HEIGHT, MARGIN, MEDIUM, REGULAR, WIDTH, faded, icons, lerp, part, time,
 };
 
+use super::line::{self, Set};
 use super::notes::Writing;
+use crate::marking::Paper;
 
 const ROW: f32 = 64.0;
 const TOP: f32 = 148.0;
@@ -52,10 +55,13 @@ struct Folder {
     trouble: Option<String>,
     /// Name and details of each entry as they are written, once they were seen.
     written: Vec<Option<(String, String)>>,
+    /// The day, the zone and the kind of clock that these were written for.
+    written_for: (Option<i64>, i64, bool),
     /// The question whose answer it waits for.
     waits: Option<u64>,
     /// Something changed since it was read.
     stale: bool,
+    before: Option<Before>,
 }
 
 struct About {
@@ -125,6 +131,7 @@ pub(crate) struct Files {
     step: Option<Step>,
     /// Somebody outside wants to see this file.
     wanted: Option<PathBuf>,
+    wants_folder: bool,
 }
 
 /// Where to go after a frame.
@@ -199,6 +206,42 @@ fn these(paths: &[PathBuf]) -> String {
     }
 }
 
+/// How a folder looked before something in it changed, so that its lines slide to their new places.
+struct Before {
+    places: HashMap<OsString, usize>,
+    /// Those that are gone: where they were, and what was written there.
+    gone: Vec<(usize, FileKind, (String, String))>,
+    count: usize,
+    /// From 1 to 0 on the way.
+    way: Spring,
+}
+
+impl Before {
+    /// None if all of them are where they were.
+    fn new(old: &Listing, written: &[Option<(String, String)>], new: &Listing) -> Option<Self> {
+        let same = |(a, b): (&FileEntry, &FileEntry)| a.name == b.name;
+        let equal = old.entries.len() == new.entries.len()
+            && old.entries.iter().zip(&new.entries).all(same);
+        if equal || old.folder != new.folder || old.entries.is_empty() {
+            return None;
+        }
+        let there: HashSet<&OsString> = new.entries.iter().map(|entry| &entry.name).collect();
+        let gone = old.entries.iter().zip(written).enumerate();
+        let gone = gone.filter(|(_, (entry, _))| !there.contains(&entry.name));
+        let mut way = Spring::new(1.0, 0.36, 1.0);
+        way.set_target(0.0);
+        let names = old.entries.iter().enumerate();
+        Some(Self {
+            places: names.map(|(i, entry)| (entry.name.clone(), i)).collect(),
+            gone: gone
+                .filter_map(|(i, (entry, written))| Some((i, entry.kind, written.clone()?)))
+                .collect(),
+            count: old.entries.len(),
+            way,
+        })
+    }
+}
+
 impl Folder {
     fn new(key: u64, path: PathBuf) -> Self {
         Self {
@@ -207,8 +250,10 @@ impl Folder {
             listing: None,
             trouble: None,
             written: Vec::new(),
+            written_for: (None, 0, true),
             waits: None,
             stale: true,
+            before: None,
         }
     }
 
@@ -220,6 +265,8 @@ impl Folder {
         self.waits = None;
         match listing {
             Ok(listing) => {
+                let old = self.listing.as_ref();
+                self.before = old.and_then(|old| Before::new(old, &self.written, &listing));
                 self.path.clone_from(&listing.folder);
                 self.written = vec![None; listing.entries.len()];
                 self.listing = Some(listing);
@@ -253,6 +300,7 @@ impl Files {
             ready: false,
             step: None,
             wanted: None,
+            wants_folder: false,
         }
     }
 
@@ -360,8 +408,13 @@ impl Files {
                     let trouble = self
                         .files
                         .iter_mut()
-                        .find_map(|file| file.saved(number, &result));
-                    if let Some(why) = trouble {
+                        .find_map(|file| Some((file.key, file.saved(number, &result)?)));
+                    if let Some((key, why)) = trouble {
+                        let page = Page::File(key);
+                        if !self.pages.way().contains(&page) {
+                            // It was left already. What was written comes back.
+                            self.step = Some(Step::To(page));
+                        }
                         self.say(ui, format!("Not saved. {why}"), true);
                     }
                 }
@@ -454,6 +507,13 @@ impl Files {
         };
         // Taken out, so that the rows can change everything else.
         let mut folder = std::mem::replace(&mut self.folders[at], Folder::new(key, PathBuf::new()));
+        self.folders[at].stale = false;
+        let now = &*ui.system;
+        let day = now.wall.map(|wall| wall.div_euclid(86_400));
+        let times = (day, now.zone, now.long_hours);
+        if std::mem::replace(&mut folder.written_for, times) != times {
+            folder.written.fill(None);
+        }
         let root = folder.path == Path::new(HOME) && key == 0;
         let chooses = self.chosen.as_ref().is_some_and(|chosen| chosen.0 == key);
         let title = match &self.chosen {
@@ -506,6 +566,11 @@ impl Files {
             if new {
                 self.ask(ui, Ask::NewFolder(folder.path.clone()), "");
             }
+        }
+        // Meanwhile another order may have been chosen.
+        folder.stale |= self.folders[at].stale;
+        if folder.stale && ui.system.has_files {
+            ui.keep_moving();
         }
         self.folders[at] = folder;
     }
@@ -633,7 +698,19 @@ impl Files {
             return;
         };
 
-        let all = listing.entries.len() as f32 * ROW;
+        let (dt, before) = (ui.dt(), &mut folder.before);
+        let left = before.as_mut().map_or(0.0, |before| {
+            before.way.advance(dt);
+            before.way.value().clamp(0.0, 1.0) as f32
+        });
+        if left > 0.001 {
+            ui.keep_moving();
+        } else {
+            *before = None;
+        }
+        let count = listing.entries.len();
+        let was = before.as_ref().map_or(count, |before| before.count);
+        let all = lerp(count as f32, was as f32, left) * ROW;
         let card = Rect::new(MARGIN - 4.0, ui.y, WIDTH - MARGIN * 2.0 + 8.0, all);
         ui.p.shape(card, Look::paint(t.card, 24.0));
         // Only what is seen is drawn, however many there are.
@@ -642,9 +719,36 @@ impl Files {
         let seen = (HEIGHT / ROW) as usize + 2;
         let mut tapped = None;
         let mut held = None;
+        for (i, kind, (name, detail)) in before.iter().flat_map(|before| &before.gone) {
+            let r = Rect::new(card.x, card.y + *i as f32 * ROW, card.w, ROW);
+            if *i < first || *i > first + seen {
+                continue;
+            }
+            let row = Row {
+                name,
+                detail,
+                kind: *kind,
+                chosen: None,
+                dim: false,
+                line: false,
+            };
+            let deaf = std::mem::replace(&mut ui.deaf, true);
+            let opacity = (left * 2.0 - 1.0).max(0.0);
+            ui.group((0.0, 0.0), 1.0, (0.0, 0.0), opacity, |ui| {
+                row.show(ui, nth(nth(page, 6), *i), r);
+            });
+            ui.deaf = deaf;
+        }
         for (i, entry) in listing.entries.iter().enumerate().skip(first).take(seen) {
-            let r = Rect::new(card.x, card.y + i as f32 * ROW, card.w, ROW);
-            let key = nth(nth(page, 5), i);
+            let place = before.as_ref().map(|before| before.places.get(&entry.name));
+            let (by, seen) = match place {
+                // From far away it starts close by.
+                Some(Some(&was)) => ((was as f32 - i as f32).clamp(-12.0, 12.0) * left, 1.0),
+                Some(None) => (0.0, 1.0 - left),
+                None => (0.0, 1.0),
+            };
+            let r = Rect::new(card.x, card.y + (i as f32 + by) * ROW, card.w, ROW);
+            let key = nth(nth(page, 5), crate::flow::key(&entry.name) as usize);
             let chosen = match &self.chosen {
                 Some((_, names)) if chooses => Some(names.contains(&entry.name)),
                 _ => None,
@@ -668,7 +772,10 @@ impl Files {
                 line: i > 0,
             };
             let names_only = listing.zone == Zone::Names;
-            let (tap, long) = row.show(ui, key, r);
+            let (mut tap, mut long) = (false, false);
+            ui.group((0.0, 0.0), 1.0, (0.0, 0.0), seen, |ui| {
+                (tap, long) = row.show(ui, key, r);
+            });
             if tap && !dim {
                 tapped = Some(i);
             }
@@ -808,10 +915,7 @@ impl Files {
         self.dialog = Dialog {
             open: true,
             ask,
-            name: Writing {
-                text: name.to_owned(),
-                cursor: name.len(),
-            },
+            name: Writing::of(name),
             trouble: None,
             waits: None,
         };
@@ -1066,15 +1170,10 @@ impl Files {
         ui.p.shape(all, Look::paint(shade, 0.0));
 
         let types = matches!(self.dialog.ask, Ask::NewFolder(_) | Ask::Rename(_));
-        for key in ui.typed(FIELD) {
-            match key {
-                Key::Enter => enter = true,
-                Key::Char(_) if self.dialog.name.text.len() > 250 => ui.feel(Feel::Heavy),
-                key => {
-                    self.dialog.name.press(key);
-                    self.dialog.trouble = None;
-                }
-            }
+        let typed = ui.write(FIELD, &mut self.dialog.name, Paper::line(254));
+        enter |= typed.enter;
+        if typed.changed {
+            self.dialog.trouble = None;
         }
         let (title, text, yes, style) = match &self.dialog.ask {
             Ask::Nothing => (String::new(), "", "", Style::Quiet),
@@ -1196,35 +1295,18 @@ impl Files {
         }
     }
 
-    /// Where a name is typed. It follows the cursor.
-    fn field(&self, ui: &mut Ui, r: Rect) {
+    /// Where a name is typed.
+    fn field(&mut self, ui: &mut Ui, r: Rect) {
         const SIZE: f32 = 18.0;
         let t = ui.theme;
         ui.p.shape(r, Look::paint(faded(t.ink, 0.07), 16.0));
-        if ui.tap(FIELD, r) {
-            ui.focus(FIELD);
-        }
         let area = Rect::new(r.x + 14.0, r.y, r.w - 28.0, r.h);
-        let name = &self.dialog.name;
-        let spread = |ui: &mut Ui, text: &str| {
-            ui.p.width(text, SIZE, REGULAR) + text.chars().count() as f32 * 0.0015 * SIZE
-        };
-        let caret = spread(ui, &name.text[..name.cursor]);
-        let by = (caret + 4.0 - area.w).max(0.0);
-        let y = r.center().1 + 6.0;
-        ui.clipped(area, |ui| {
-            if name.text.is_empty() {
-                let color = faded(t.ink, 0.35);
-                ui.p.text(area.x + 3.0, y, "Name", SIZE, REGULAR, color, Align::Left);
-            }
-            let x = area.x - by;
-            ui.p.text(x, y, &name.text, SIZE, REGULAR, t.ink, Align::Left);
-            if ui.focused(FIELD) {
-                let at = ui.to(nth(FIELD, 1), caret - by, 0.09, 1.0);
-                let r = Rect::new(area.x + at, r.center().1 - 12.0, 2.2, 24.0);
-                ui.p.shape(r, Look::paint(t.accent, 1.1));
-            }
-        });
+        let name = &mut self.dialog.name;
+        if name.text.is_empty() {
+            let (y, color) = (r.center().1 + 6.0, faded(t.ink, 0.35));
+            ui.p.text(area.x + 3.0, y, "Name", SIZE, REGULAR, color, Align::Left);
+        }
+        line::show(ui, FIELD, (r, area), name, Set::plain(SIZE));
     }
 
     fn follow(&mut self) {
@@ -1239,15 +1321,25 @@ impl Files {
         }
     }
 
-    /// Forgets the pages that are gone.
-    fn tidy(&mut self) {
+    /// Forgets the pages that are gone, and tells which these were. A file stays until it is saved.
+    fn tidy(&mut self) -> Vec<Id> {
         let pages = &self.pages;
+        let mut gone = Vec::new();
+        let mut keep = |stays: bool, name: &str, key: u64| {
+            if !stays {
+                gone.push(nth(id(name), key as usize));
+            }
+            stays
+        };
         self.folders
-            .retain(|folder| pages.contains(Page::Folder(folder.key)));
-        self.files
-            .retain(|file| pages.contains(Page::File(file.key)));
+            .retain(|f| keep(pages.contains(Page::Folder(f.key)), "folder", f.key));
+        self.files.retain(|f| {
+            let stays = pages.contains(Page::File(f.key)) || f.saves();
+            keep(stays, "file", f.key)
+        });
         self.abouts
-            .retain(|about| pages.contains(Page::About(about.key)));
+            .retain(|a| keep(pages.contains(Page::About(a.key)), "about", a.key));
+        gone
     }
 }
 
@@ -1403,14 +1495,22 @@ impl Row<'_> {
 impl App for Files {
     fn visit(&mut self, page: &str) {
         self.wanted = Some(page.into());
+        self.wants_folder = page == PICTURES || page == DOWNLOADS;
     }
 
     fn show(&mut self, ui: &mut Ui) {
         self.listen(ui);
+        // A text that could not be saved comes back first.
         if !self.dialog.open
+            && self.step.is_none()
             && let Some(path) = self.wanted.take()
         {
-            self.open_file(ui, path);
+            if std::mem::take(&mut self.wants_folder) {
+                self.closed();
+                self.go_to(path);
+            } else {
+                self.open_file(ui, path);
+            }
         }
         // Whatever happened while it was not in front.
         let ready = !ui.deaf;
@@ -1463,19 +1563,21 @@ impl App for Files {
         ui.deaf = deaf;
         self.show_dialog(ui);
         self.follow();
-        self.tidy();
+        for page in self.tidy() {
+            ui.forget_scroll(page);
+        }
     }
 
     fn closed(&mut self) {
         self.chosen = None;
         self.carried = None;
-        if self.files.iter().any(|file| file.changed) {
+        if self.files.iter().any(|file| file.changed || file.saves()) {
             return; // somebody wrote something, and it is still there
         }
         self.dialog.open = false;
         self.message = None;
         self.pages.jump(&[Page::Folder(0)]);
-        self.tidy();
+        self.tidy().clear(); // the stage forgets all of them
     }
 
     fn pose(&mut self, _name: &str) {

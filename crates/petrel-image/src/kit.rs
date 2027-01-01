@@ -113,7 +113,10 @@ pub fn mine(options: &BTreeMap<String, String>) -> Result<()> {
     for extra in EXTRAS {
         println!("Copying the firmware for: {}", extra.name);
         match phone::copy(&mut phone, extra.files) {
-            Ok(files) => {
+            Ok(mut files) => {
+                if extra.group == "wifi" {
+                    enable_11d(&mut files);
+                }
                 firmware.extend(files);
                 modules += &format!("\n{}", text(&format!("modules-{}.txt", extra.group))?);
                 start += &format!("\nextra {}", extra.group);
@@ -132,7 +135,7 @@ pub fn mine(options: &BTreeMap<String, String>) -> Result<()> {
             cmdline += &format!(" petrel.{name}={value}");
         }
     }
-    cmdline += " op13_hold_reboot=0";
+    cmdline += " op13_hold_reboot=0 op13_deadline=0";
 
     let mut system = Vec::new();
     collect(&kit.join("system"), SYSTEM, &mut system)?;
@@ -203,6 +206,22 @@ fn place(files: Vec<(String, Vec<u8>)>) -> Vec<Entry> {
     entries
 }
 
+fn enable_11d(files: &mut [(String, Vec<u8>)]) {
+    const CONFIG: &str = "wlan/WCNSS_qcom_cfg.ini";
+    const OFF: &str = "g11dSupportEnabled=0";
+    const ON: &str = "g11dSupportEnabled=1";
+    for (name, bytes) in files.iter_mut() {
+        if name != CONFIG {
+            continue;
+        }
+        if let Ok(text) = std::str::from_utf8(bytes)
+            && text.contains(OFF)
+        {
+            *bytes = text.replace(OFF, ON).into_bytes();
+        }
+    }
+}
+
 /// Android apps that somebody put beside the program.
 fn apps(folder: &Path) -> Result<Vec<(String, Vec<u8>)>> {
     let mut apps = Vec::new();
@@ -245,5 +264,18 @@ mod tests {
             let list = fs::read_to_string(boot.join(format!("modules-{}.txt", extra.group)));
             assert!(list.unwrap().contains(&format!("\n[{}]\n", extra.group)));
         }
+    }
+
+    #[test]
+    fn wifi_enables_11d_for_5ghz() {
+        let mut files = vec![(
+            "wlan/WCNSS_qcom_cfg.ini".to_owned(),
+            b"gDot11Mode=0\ng11dSupportEnabled=0\nEND\n".to_vec(),
+        )];
+        enable_11d(&mut files);
+        assert_eq!(
+            files[0].1,
+            b"gDot11Mode=0\ng11dSupportEnabled=1\nEND\n".to_vec()
+        );
     }
 }

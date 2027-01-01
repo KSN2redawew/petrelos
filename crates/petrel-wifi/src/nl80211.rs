@@ -18,6 +18,7 @@ mod command {
     pub const NEW_KEY: u8 = 11;
     pub const GET_STATION: u8 = 17;
     pub const SET_STATION: u8 = 18;
+    pub const REQ_SET_REG: u8 = 27;
     pub const GET_SCAN: u8 = 32;
     pub const TRIGGER_SCAN: u8 = 33;
     pub const NEW_SCAN_RESULTS: u8 = 34;
@@ -35,6 +36,7 @@ mod attribute {
     pub const KEY_CIPHER: u16 = 9;
     pub const KEY_SEQ: u16 = 10;
     pub const STA_INFO: u16 = 21;
+    pub const REG_ALPHA2: u16 = 33;
     pub const WIPHY_FREQ: u16 = 38;
     pub const IE: u16 = 42;
     pub const SCAN_SSIDS: u16 = 45;
@@ -116,6 +118,16 @@ impl Radio {
         Message::new(self.family, flags)
             .raw(&[command, 0, 0, 0])
             .number(attribute::IFINDEX, self.interface)
+    }
+
+    /// Requests the regulatory domain for an ISO 3166-1 alpha-2 country code (or `b"00"`).
+    pub fn set_country(&mut self, alpha2: [u8; 2]) -> io::Result<()> {
+        let value = [alpha2[0], alpha2[1], 0];
+        let message = Message::new(self.family, 0)
+            .raw(&[command::REQ_SET_REG, 0, 0, 0])
+            .attribute(attribute::REG_ALPHA2, &value);
+        self.requests.request(message)?;
+        Ok(())
     }
 
     /// Also looks for a hidden network with one of these names.

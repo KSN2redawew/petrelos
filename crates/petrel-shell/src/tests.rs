@@ -69,6 +69,21 @@ impl Phone {
         );
     }
 
+    /// Types a passcode on the lock screen.
+    pub fn enter(&mut self, code: &str) {
+        for digit in code.bytes().map(|digit| usize::from(digit - b'0')) {
+            let i = if digit == 0 { 10 } else { digit - 1 };
+            let x = WIDTH / 2.0 + ((i % 3) as f32 - 1.0) * 106.0;
+            self.tap((x, 382.0 + 41.0 + (i / 3) as f32 * 98.0));
+            self.frames(30);
+        }
+    }
+
+    /// What rings never rests.
+    pub fn rest_while_ringing(&mut self) {
+        self.frames(150);
+    }
+
     /// The same, unless the game goes on by itself.
     pub fn rest_or_fly(&mut self) {
         if self.showing() == "Glide" {
@@ -266,15 +281,19 @@ fn recent_apps_as_cards() {
 fn icons_can_be_moved() {
     let mut phone = Phone::new("home");
     let (from, to) = (phone.shell.stage.icon(4), phone.shell.stage.icon(0));
+    // Right above the other one, it would go into a folder with it.
+    let beside = (to.0 - 34.0, to.1);
     phone.shell.touch(0, Phase::Down, from.0, from.1, phone.now);
     phone.frames(60);
     for i in 1..=30 {
         let t = i as f32 / 30.0;
-        let (x, y) = (lerp(from.0, to.0, t), lerp(from.1, to.1, t));
+        let (x, y) = (lerp(from.0, beside.0, t), lerp(from.1, beside.1, t));
         phone.shell.touch(0, Phase::Move, x, y, phone.now);
         phone.frame();
     }
-    phone.shell.touch(0, Phase::Up, to.0, to.1, phone.now);
+    phone
+        .shell
+        .touch(0, Phase::Up, beside.0, beside.1, phone.now);
     phone.rest();
     assert_eq!(phone.showing(), "home");
     assert_eq!(
@@ -341,7 +360,7 @@ fn settings_lead_to_pages_and_back() {
     phone.rest();
     assert_eq!(phone.showing(), "Settings");
     assert!(phone.scene.len().abs_diff(still.len()) < 4);
-    phone.tap((200.0, 238.0)); // Look
+    phone.tap((200.0, 298.0)); // Look
     phone.rest();
     phone.tap((290.0, 180.0)); // Dark
     phone.rest();
@@ -464,7 +483,7 @@ fn a_cancelled_touch_is_not_a_tap() {
     assert_eq!(phone.showing(), "home");
 }
 
-const POSES: [&str; 45] = [
+const POSES: [&str; 51] = [
     "lock",
     "asking",
     "unlocking",
@@ -493,6 +512,12 @@ const POSES: [&str; 45] = [
     "look",
     "wallpaper",
     "movement",
+    "private",
+    "access",
+    "locked-app",
+    "telling",
+    "gestures",
+    "shortcut",
     "locking",
     "passcode",
     "time",
@@ -863,6 +888,7 @@ fn radio() -> Wifi {
             network("Example Office", 2, Security::Unsupported),
         ],
         link: Link::None,
+        timed: false,
     }
 }
 
@@ -908,6 +934,13 @@ fn without_a_radio_there_is_no_wifi() {
         assert_eq!(without.scene.len(), told.scene.len(), "{pose}");
         told.shell.set_wifi(radio());
         told.rest();
+        if pose == "settings" {
+            // The list is longer than the screen, so it is the first row that tells.
+            told.tap((200.0, 177.0));
+            told.rest();
+            assert!(told.shell.system.watches_wifi);
+            continue;
+        }
         let more = told.scene.len() > without.scene.len();
         assert_eq!(more, pose != "home", "{pose}");
         told.shell.set_time(told.now + 60.0, None);
@@ -1476,4 +1509,959 @@ fn an_app_whose_card_was_thrown_away_begins_at_the_top() {
     phone.open(0);
     phone.rest();
     assert_eq!(scrolled(&phone), 0.0);
+}
+
+#[test]
+fn two_digits_within_one_frame_keep_their_order() {
+    let mut phone = Phone::new("calculator");
+    phone.rest();
+    let key = |row: usize, column: usize| {
+        let wide = (WIDTH - MARGIN * 2.0 - 30.0) / 4.0;
+        let x = MARGIN + column as f32 * (wide + 10.0) + wide / 2.0;
+        (x, 386.0 + row as f32 * 88.0 + 39.0)
+    };
+    for (finger, (x, y)) in [key(3, 0), key(1, 2)].into_iter().enumerate() {
+        phone.shell.touch(finger, Phase::Down, x, y, phone.now);
+        phone.shell.touch(finger, Phase::Up, x, y, phone.now);
+    }
+    phone.rest();
+    assert_eq!(phone.shell.stage.text(5), "19");
+}
+
+#[test]
+fn nothing_under_the_power_menu_can_be_swiped_away() {
+    let mut phone = Phone::new("notes");
+    phone.rest();
+    let before = phone.shell.stage.text(apps::NOTES);
+    assert!(!before.is_empty());
+    for y in [170.0, 210.0, 250.0] {
+        phone.shell.show_power_menu();
+        phone.rest();
+        phone.swipe((330.0, y), (40.0, y), 0.15);
+        phone.rest();
+    }
+    assert_eq!(phone.shell.stage.text(apps::NOTES), before);
+}
+
+#[test]
+fn a_card_whose_finger_was_taken_away_stays() {
+    let mut phone = Phone::new("recents");
+    phone.rest();
+    let (x, y) = (WIDTH / 2.0, 430.0);
+    phone.shell.touch(0, Phase::Down, x, y, phone.now);
+    for i in 1..=30 {
+        phone.frame();
+        let y = y - i as f32 * 9.0;
+        phone.shell.touch(0, Phase::Move, x, y, phone.now);
+    }
+    phone.shell.touch(0, Phase::Cancel, x, y - 270.0, phone.now);
+    phone.rest();
+    assert_eq!(phone.shell.stage.card(6).center().0.round(), WIDTH / 2.0);
+}
+
+/// Takes an icon and carries it along some points, half a second at each.
+fn carry(phone: &mut Phone, from: (f32, f32), way: &[(f32, f32)]) {
+    phone.shell.touch(0, Phase::Down, from.0, from.1, phone.now);
+    phone.frames(60);
+    let mut last = from;
+    for &to in way {
+        for i in 1..=12 {
+            let t = i as f32 / 12.0;
+            let (x, y) = (lerp(last.0, to.0, t), lerp(last.1, to.1, t));
+            phone.shell.touch(0, Phase::Move, x, y, phone.now);
+            phone.frame();
+        }
+        phone.frames(80);
+        last = to;
+    }
+    phone.shell.touch(0, Phase::Up, last.0, last.1, phone.now);
+    phone.rest();
+}
+
+#[test]
+fn an_icon_goes_to_the_next_page_and_opens_from_there() {
+    let mut phone = Phone::new("home");
+    phone.rest();
+    let from = phone.shell.stage.icon(5);
+    carry(
+        &mut phone,
+        from,
+        &[(WIDTH - 6.0, 600.0), (WIDTH / 2.0, 560.0)],
+    );
+    let there = phone.shell.stage.icon(5);
+    assert!((0.0..WIDTH).contains(&there.0), "{there:?}");
+    assert!(phone.shell.stage.icon(6).0 < 0.0, "it is another page");
+    // The dock is on all of them.
+    assert!((0.0..WIDTH).contains(&phone.shell.stage.icon(0).0));
+    // Back to the first page, and no farther.
+    for _ in 0..2 {
+        phone.swipe((60.0, 300.0), (330.0, 300.0), 0.12);
+        phone.rest();
+    }
+    assert!((0.0..WIDTH).contains(&phone.shell.stage.icon(6).0));
+    assert!(phone.shell.stage.icon(5).0 > WIDTH);
+    // A swipe may begin on an icon, and does not open it.
+    let on = phone.shell.stage.icon(6);
+    phone.swipe(on, (on.0 - 200.0, on.1), 0.12);
+    phone.rest();
+    assert_eq!(phone.showing(), "home");
+    assert_eq!(phone.shell.stage.icon(5), there);
+    phone.open(5);
+    phone.rest();
+    assert_eq!(phone.showing(), "Calculator");
+    phone.close();
+    phone.rest();
+    assert_eq!(phone.shell.stage.icon(5), there);
+    // An app from the first page goes home to the first page.
+    phone.swipe((60.0, 300.0), (330.0, 300.0), 0.12);
+    phone.rest();
+    phone.open(6);
+    phone.rest();
+    phone.close();
+    phone.rest();
+    assert!((0.0..WIDTH).contains(&phone.shell.stage.icon(6).0));
+}
+
+#[test]
+fn an_icon_moves_between_the_dock_and_a_page() {
+    let mut phone = Phone::new("home");
+    phone.rest();
+    let from = phone.shell.stage.icon(0);
+    carry(
+        &mut phone,
+        from,
+        &[(WIDTH - 6.0, 600.0), (WIDTH / 2.0, 560.0)],
+    );
+    let there = phone.shell.stage.icon(0);
+    assert!((0.0..WIDTH).contains(&there.0) && there.1 < 700.0);
+    phone.swipe((60.0, 300.0), (330.0, 300.0), 0.12);
+    phone.rest();
+    assert_eq!(phone.shell.stage.icon(0).0, there.0 + WIDTH);
+}
+
+/// The apps in each folder.
+fn folders(phone: &Phone) -> Vec<Vec<usize>> {
+    let all = phone.shell.stage.folders();
+    all.map(|folder| folder.2.to_vec()).collect()
+}
+
+#[test]
+fn icons_make_a_folder_and_leave_it() {
+    let mut phone = Phone::new("home");
+    phone.rest();
+    let [from, other, third] = [5, 6, 7].map(|i| phone.shell.stage.icon(i));
+    carry(&mut phone, from, &[other]);
+    assert_eq!(folders(&phone), [[6, 5]]);
+    let near = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).hypot(a.1 - b.1) < 30.0;
+    assert!(near(phone.shell.stage.icon(5), other) && near(phone.shell.stage.icon(6), other));
+    // Another one goes into the same.
+    carry(&mut phone, third, &[other]);
+    assert_eq!(folders(&phone), [[6, 5, 7]]);
+    // It opens, and the apps are large and apart. A tap beside it closes it.
+    phone.tap(other);
+    phone.rest();
+    assert!(!near(phone.shell.stage.icon(5), phone.shell.stage.icon(6)));
+    assert_eq!(phone.showing(), "home");
+    phone.tap((200.0, 120.0));
+    phone.rest();
+    assert!(near(phone.shell.stage.icon(7), other));
+    // An app opens from it, and goes home into it.
+    phone.tap(other);
+    phone.rest();
+    phone.open(7);
+    phone.rest();
+    assert_eq!(phone.showing(), "Glide");
+    phone.close();
+    phone.rest();
+    assert!(near(phone.shell.stage.icon(7), other));
+    // Within the panel they change places, and outside of it they leave.
+    phone.tap(other);
+    phone.rest();
+    let [a, b] = [6, 7].map(|i| phone.shell.stage.icon(i));
+    carry(&mut phone, a, &[b]);
+    assert_eq!(folders(&phone), [[5, 7, 6]]);
+    let first = phone.shell.stage.icon(5);
+    carry(&mut phone, first, &[(150.0, 640.0)]);
+    assert_eq!(folders(&phone), [[7, 6]]);
+    assert!(near(phone.shell.stage.icon(5), (150.0, 640.0)));
+    // The last but one takes the folder along: the other app has its place.
+    phone.tap(other);
+    phone.rest();
+    let at = phone.shell.stage.icon(7);
+    carry(&mut phone, at, &[(330.0, 640.0)]);
+    assert!(folders(&phone).is_empty());
+    assert_eq!(phone.shell.stage.icon(6), other);
+    phone.open(6);
+    phone.rest();
+    assert_eq!(phone.showing(), "Monitor");
+}
+
+#[test]
+fn an_icon_in_the_hand_leads_to_no_empty_page() {
+    let mut phone = Phone::new("home");
+    phone.rest();
+    let from = phone.shell.stage.icon(0);
+    // Between two rows, so that it takes no place on the new page.
+    carry(&mut phone, from, &[(WIDTH - 4.0, 700.0)]);
+    assert!((0.0..WIDTH).contains(&phone.shell.stage.icon(5).0));
+}
+
+#[test]
+fn only_one_icon_is_in_the_hand() {
+    let mut phone = Phone::new("home");
+    phone.rest();
+    let [a, b] = [5, 6].map(|i| phone.shell.stage.icon(i));
+    phone.shell.touch(0, Phase::Down, a.0, a.1, phone.now);
+    phone.frames(60);
+    phone
+        .shell
+        .touch(0, Phase::Move, a.0 - 10.0, a.1 - 250.0, phone.now);
+    phone.frames(5);
+    phone.shell.touch(1, Phase::Down, b.0, b.1, phone.now);
+    phone.frames(80);
+    phone
+        .shell
+        .touch(0, Phase::Up, a.0 - 10.0, a.1 - 250.0, phone.now);
+    phone.shell.touch(1, Phase::Up, b.0, b.1, phone.now);
+    phone.rest();
+    let now = phone.shell.stage.icon(5);
+    let row = (644.0 - now.1) / 104.0;
+    assert!(row.fract() == 0.0, "{now:?} is no place");
+    assert_eq!(phone.shell.stage.icon(6), b);
+}
+
+#[test]
+fn a_lock_ends_what_a_finger_did_to_a_folder() {
+    let mut phone = Phone::new("folder");
+    phone.rest();
+    let (place, _, _) = phone.shell.stage.folders().next().unwrap();
+    phone.tap(phone.shell.stage.icon(2));
+    phone.rest();
+    let at = phone.shell.stage.icon(2);
+    phone.shell.touch(0, Phase::Down, at.0, at.1, phone.now);
+    phone.frames(60);
+    phone.shell.touch(0, Phase::Move, 200.0, 250.0, phone.now);
+    phone.frames(3);
+    assert_eq!(folders(&phone).len(), 1, "the other app is alone");
+    let kept = phone.shell.keep();
+    assert!(kept.contains(&format!("place {place} Glide")), "{kept}");
+    phone.shell.lock();
+    assert_eq!(phone.shell.stage.places().nth(7), Some(place));
+    assert!(
+        kept.lines()
+            .filter(|line| line.starts_with("folder"))
+            .count()
+            == 1
+    );
+}
+
+#[test]
+fn a_folder_moves_and_gets_a_name() {
+    let mut phone = Phone::new("folder");
+    phone.rest();
+    let name = |phone: &Phone| {
+        let first = phone.shell.stage.folders().next();
+        first.map(|folder| (folder.0, folder.1.to_owned()))
+    };
+    let (place, _) = name(&phone).unwrap();
+    let small = phone.shell.stage.icon(2);
+    // Held and carried away, all of it goes.
+    carry(&mut phone, (small.0 + 12.0, small.1), &[(150.0, 640.0)]);
+    let (moved, _) = name(&phone).unwrap();
+    assert!(moved != place && folders(&phone).len() == 2);
+    let small = phone.shell.stage.icon(2);
+    phone.tap(small);
+    phone.rest();
+    let icon = phone.shell.stage.icon(2);
+    phone.tap((WIDTH / 2.0, icon.1 - 72.0));
+    phone.rest();
+    for c in "ing".chars() {
+        phone.shell.write(crate::Key::Char(c));
+    }
+    phone.rest();
+    assert_eq!(name(&phone).unwrap().1, "Playing");
+    for _ in 0..9 {
+        phone.shell.write(crate::Key::Delete);
+    }
+    phone.shell.write(crate::Key::Enter);
+    phone.rest();
+    assert_eq!(name(&phone).unwrap().1, "Folder", "never without a name");
+    // From the bottom edge it closes, and so it does with the lock.
+    phone.swipe((200.0, BOTTOM), (200.0, 500.0), 0.1);
+    phone.rest();
+    assert!((phone.shell.stage.icon(2).0 - small.0).abs() < 2.0);
+    assert_eq!(phone.showing(), "home");
+}
+
+#[test]
+fn controls_come_down_from_an_icon_too() {
+    let mut phone = Phone::new("home");
+    phone.rest();
+    let (x, y) = phone.shell.stage.icon(9);
+    phone.swipe((x, y), (x, y + 300.0), 0.2);
+    phone.rest();
+    assert_eq!(phone.showing(), "controls");
+}
+
+#[test]
+fn an_alarm_is_set_rings_and_comes_back() {
+    let mut phone = Phone::new("alarm");
+    phone.rest();
+    phone.shell.system.alarms.list.clear();
+    phone.rest();
+    // It is 19:15, so the new one is for 20:00.
+    phone.tap((WIDTH / 2.0, 658.0));
+    phone.rest();
+    let minute = |phone: &Phone| phone.shell.system.alarms.list[0].minute;
+    assert_eq!(minute(&phone), 20 * 60);
+    // The wheel with the minutes goes on by three, and the one with the hours back by one.
+    phone.swipe((280.0, 260.0), (280.0, 260.0 - 46.0 * 3.0), 1.2);
+    phone.rest();
+    phone.tap((110.0, 180.0));
+    phone.rest();
+    let now = minute(&phone);
+    assert!(now / 60 == 19 && (2..8).contains(&(now % 60)), "{now}");
+    phone.shell.system.alarms.list[0].minute = 19 * 60 + 16;
+    phone.shell.lock();
+    phone.frames(70 * 120);
+    assert!(phone.shell.rings());
+    assert!(phone.shell.feels().contains(&Feel::Heavy));
+    // Any key lets it come back later, and the button ends it.
+    assert!(phone.shell.stop_ringing() && !phone.shell.rings());
+    assert!(phone.shell.system.alarms.list[0].again.is_some());
+    let now = phone.now;
+    phone.shell.system.alarms.ring(0, now);
+    phone.rest_while_ringing();
+    phone.tap((WIDTH - 90.0, 108.0));
+    phone.rest();
+    assert!(!phone.shell.rings() && !phone.shell.system.alarms.list[0].on);
+}
+
+fn charge(percent: u8, charging: bool) -> Option<Charge> {
+    Some(Charge { percent, charging })
+}
+
+#[test]
+fn a_notice_comes_waits_and_leads_somewhere() {
+    let mut phone = Phone::new("home");
+    phone.shell.set_charge(charge(21, false));
+    phone.rest();
+    assert!(phone.shell.notices.is_empty());
+    phone.shell.set_charge(charge(20, false));
+    phone.rest();
+    assert_eq!(phone.shell.notices.banner(), Some("Battery low"));
+    // It stands still without a single frame, and then it leaves.
+    phone.now += 5.0;
+    phone
+        .shell
+        .set_time(phone.now, Some(1_798_744_500 + phone.now as i64));
+    phone.rest();
+    assert_eq!(phone.shell.notices.banner(), None);
+    assert_eq!(phone.shell.notices.titles(), ["Battery low"]);
+    // The same news twice is one notice, and the cable takes it away.
+    phone.shell.set_charge(charge(10, false));
+    assert_eq!(phone.shell.notices.titles(), ["Battery very low"]);
+    phone.shell.set_charge(charge(5, false));
+    assert_eq!(phone.shell.notices.titles(), ["Battery almost empty"]);
+    phone.shell.set_charge(charge(6, true));
+    assert!(phone.shell.notices.is_empty());
+
+    let path = PathBuf::from("/home/Pictures/Example.png");
+    phone.shell.shot_saved(Ok(path));
+    phone.rest();
+    assert_eq!(phone.shell.notices.banner(), None);
+    phone.swipe((200.0, 10.0), (200.0, 500.0), 0.2);
+    phone.rest();
+    assert_eq!(phone.showing(), "controls");
+    phone.tap((WIDTH / 2.0, notices::IN_CONTROLS + 20.0));
+    phone.rest();
+    assert_eq!(phone.showing(), "Files");
+    assert!(phone.shell.notices.is_empty());
+}
+
+#[test]
+fn notices_are_thrown_aside_or_cleared() {
+    let mut phone = Phone::new("told-controls");
+    phone.rest();
+    assert_eq!(phone.shell.notices.titles().len(), 4);
+    let y = notices::IN_CONTROLS + 20.0;
+    phone.swipe((100.0, y), (330.0, y), 0.15);
+    phone.rest();
+    assert_eq!(phone.shell.notices.titles().len(), 3);
+    assert_eq!(phone.showing(), "controls");
+    // Pulling up at one puts the controls away.
+    phone.swipe((200.0, y + 90.0), (200.0, 20.0), 0.15);
+    phone.rest();
+    assert_eq!(phone.showing(), "home");
+    phone.swipe((200.0, 10.0), (200.0, 500.0), 0.2);
+    phone.rest();
+    phone.tap((WIDTH - MARGIN - 36.0, notices::IN_CONTROLS - 24.0));
+    phone.rest();
+    assert!(phone.shell.notices.is_empty());
+}
+
+#[test]
+fn a_notice_on_the_lock_screen_asks_for_the_passcode() {
+    let mut phone = Phone::new("told-lock");
+    phone.shell.system.passcode = Some("2580".to_owned());
+    phone.rest();
+    phone.tap((WIDTH / 2.0, notices::ON_LOCK + 20.0));
+    phone.rest();
+    assert_eq!(phone.showing(), "passcode");
+    phone.enter("2580");
+    phone.rest();
+    assert_eq!(phone.showing(), "Clock");
+    // A swipe up that begins on a notice unlocks as anywhere else.
+    phone.shell.system.passcode = None;
+    phone.shell.lock();
+    phone.rest();
+    let y = notices::ON_LOCK + 30.0;
+    phone.swipe((200.0, y), (200.0, y - 260.0), 0.12);
+    phone.rest();
+    assert_eq!(phone.showing(), "Clock");
+}
+
+#[test]
+fn wrong_passcodes_have_to_wait() {
+    let mut phone = Phone::new("lock");
+    phone.shell.system.passcode = Some("2580".to_owned());
+    phone.swipe((200.0, 700.0), (200.0, 300.0), 0.12);
+    phone.rest();
+    for _ in 0..5 {
+        phone.enter("1111");
+        phone.rest();
+    }
+    phone.enter("2580");
+    phone.rest();
+    assert_eq!(
+        phone.showing(),
+        "passcode",
+        "nothing counts for half a minute"
+    );
+    // Neither does switching the screen off help.
+    phone.shell.lock();
+    phone.swipe((200.0, 700.0), (200.0, 300.0), 0.12);
+    phone.rest();
+    phone.enter("2580");
+    phone.rest();
+    assert_eq!(phone.showing(), "passcode");
+    phone.now += 31.0;
+    phone.frames(60);
+    phone.enter("2580");
+    phone.rest();
+    assert_eq!(phone.showing(), "home");
+}
+
+#[test]
+fn searching_finds_opens_and_goes_away() {
+    let mut phone = Phone::new("home");
+    phone.rest();
+    let up = |phone: &mut Phone| {
+        phone.swipe((200.0, 420.0), (200.0, 120.0), 0.12);
+        phone.rest();
+        assert_eq!(phone.showing(), "search");
+        assert!(phone.shell.memory.focus.is_some());
+    };
+    let write = |phone: &mut Phone, text: &str| {
+        for c in text.chars() {
+            phone.shell.write(Key::Char(c));
+        }
+        phone.rest();
+    };
+    up(&mut phone);
+    write(&mut phone, "calen");
+    phone.shell.write(Key::Enter);
+    phone.rest();
+    assert_eq!(phone.showing(), "Calendar");
+    phone.close();
+    phone.rest();
+    // It begins with an empty line, and the bottom edge closes it.
+    up(&mut phone);
+    write(&mut phone, "2+3");
+    phone.tap((WIDTH / 2.0, 150.0));
+    phone.rest();
+    assert_eq!(phone.showing(), "Calculator");
+    assert_eq!(phone.shell.stage.text(5), "2+3");
+    phone.close();
+    phone.rest();
+    up(&mut phone);
+    phone.swipe((200.0, BOTTOM), (200.0, 500.0), 0.12);
+    phone.rest();
+    assert_eq!(phone.showing(), "home");
+    assert!(phone.shell.memory.focus.is_none());
+    // A swipe may begin on an icon, and a small one does nothing.
+    let (x, y) = phone.shell.stage.icon(8);
+    phone.swipe((x, y), (x, y - 300.0), 0.12);
+    phone.rest();
+    assert_eq!(phone.showing(), "search");
+    phone.shell.lock();
+    phone.rest();
+    assert_eq!(phone.showing(), "lock");
+}
+
+#[test]
+fn tiles_can_be_others() {
+    let mut phone = Phone::new("tiles");
+    phone.rest();
+    // The second place, and then a kind that was not there. Later one that was.
+    let second = (WIDTH / 2.0 - 46.0, 200.0);
+    phone.tap(second);
+    phone.rest();
+    let before = phone.shell.system.taste.tiles;
+    let row = |i: usize| (WIDTH / 2.0, 148.0 + 196.0 + 14.0 + 29.0 + i as f32 * 58.0);
+    phone.tap(row(4));
+    phone.rest();
+    let after = phone.shell.system.taste.tiles;
+    assert_eq!((after[1], after[4]), (before[4], before[1]));
+    phone.shell.system.taste.tiles = [11, 12, 13, 0, 1, 2, 3, 4];
+    phone.swipe((200.0, 10.0), (200.0, 500.0), 0.2);
+    phone.rest();
+    for slot in 0..3 {
+        phone.tap(controls::tile(slot).center());
+        phone.rest();
+    }
+    let taste = &phone.shell.system.taste;
+    assert!(taste.quiet && taste.tone == 3 && taste.warm == taste::When::Always);
+    assert_eq!(phone.showing(), "controls");
+}
+
+#[test]
+fn an_event_is_written_and_reminds() {
+    let mut phone = Phone::new("home");
+    phone.rest();
+    phone.open(4);
+    phone.rest();
+    phone.tap((WIDTH - MARGIN - 38.0, 528.0 + 8.0 + 39.0));
+    phone.rest();
+    assert!(phone.shell.memory.focus.is_some());
+    for c in "Ferry".chars() {
+        phone.shell.write(Key::Char(c));
+    }
+    phone.shell.write(Key::Enter);
+    phone.rest();
+    // The page is longer than the screen.
+    phone.swipe((60.0, 560.0), (60.0, 200.0), 0.3);
+    phone.rest();
+    for y in (HEIGHT as usize / 2..HEIGHT as usize - 50)
+        .step_by(24)
+        .rev()
+    {
+        if phone.shell.system.events.list.is_empty() {
+            phone.tap((WIDTH / 2.0, y as f32));
+            phone.rest();
+        }
+    }
+    let event = phone.shell.system.events.list[0].clone();
+    assert_eq!((event.title.as_str(), event.day), ("Ferry", 20_818));
+    assert_eq!(phone.shell.stage.text(4), "");
+    phone.shell.system.events.list[0].minute = Some(19 * 60 + 27);
+    phone.shell.lock();
+    phone.shell.feels();
+    for _ in 0..130 {
+        phone.now += 1.0;
+        phone
+            .shell
+            .set_time(phone.now, Some(1_798_744_500 + phone.now as i64));
+    }
+    assert_eq!(phone.shell.notices.titles(), ["Ferry"]);
+    assert!(phone.shell.lights_up() && !phone.shell.lights_up());
+    assert!(phone.shell.feels().contains(&Feel::Heavy));
+}
+
+#[test]
+fn a_held_key_offers_accents_and_the_globe_changes_the_language() {
+    let mut phone = Phone::new("home");
+    phone.open(1);
+    phone.rest();
+    phone.tap((WIDTH - 62.0, HEIGHT - 86.0));
+    phone.rest();
+    let top = HEIGHT - keyboard::TALL + 10.0;
+    let e = (100.0, top + 29.0);
+    // It lifts where it is, and then one further on.
+    for by in [0.0, 42.0] {
+        phone.shell.touch(0, Phase::Down, e.0, e.1, phone.now);
+        phone.frames(60);
+        phone
+            .shell
+            .touch(0, Phase::Move, e.0 + by, e.1 - 20.0, phone.now);
+        phone.frames(10);
+        phone
+            .shell
+            .touch(0, Phase::Up, e.0 + by, e.1 - 20.0, phone.now);
+        phone.rest();
+    }
+    // Two spaces.
+    let space = (210.0, top + 3.0 * 58.0 + 26.0);
+    phone.tap(space);
+    phone.tap(space);
+    phone.rest();
+    phone.shell.system.taste.switch_layout(9);
+    phone.shell.system.taste.layout = 0;
+    phone.rest();
+    phone.tap((94.0, top + 3.0 * 58.0 + 26.0));
+    phone.rest();
+    assert_eq!(phone.shell.system.taste.layout, 9);
+    // The i with a dot, large at the start of a sentence, and the last key of the first row.
+    phone.tap((WIDTH - 20.0, top + 29.0 + 58.0));
+    phone.tap((WIDTH - 15.0, top + 29.0));
+    phone.rest();
+    phone.swipe((6.0, 300.0), (260.0, 300.0), 0.12);
+    phone.rest();
+    assert_eq!(phone.shell.stage.text(1), "Éè. İü");
+}
+
+/// Somebody who cannot unlock it must not read what a search finds.
+#[test]
+fn the_lock_tile_closes_the_search() {
+    let mut phone = Phone::new("search-typed");
+    phone.rest();
+    phone.shell.system.passcode = Some("2580".to_owned());
+    assert_eq!(phone.showing(), "search");
+    phone.swipe((300.0, 4.0), (300.0, 420.0), 0.2);
+    phone.rest();
+    let slot = (0..controls::SLOTS).find(|&i| phone.shell.system.taste.tiles[i] == controls::LOCK);
+    phone.tap(controls::tile(slot.unwrap()).center());
+    phone.rest();
+    assert_eq!(phone.showing(), "lock");
+    assert!(phone.shell.memory.focus.is_none());
+    phone.tap((200.0, 170.0));
+    phone.rest();
+    assert_eq!(phone.showing(), "lock");
+}
+
+/// Whatever a finger held has to come to rest when it is taken away.
+#[test]
+fn nothing_hangs_half_way() {
+    // A notice that is pushed aside while another one comes.
+    let mut phone = Phone::new("told-lock");
+    phone.rest();
+    let (x, y) = (200.0, 360.0);
+    phone.shell.touch(0, Phase::Down, x, y, phone.now);
+    phone.frames(2);
+    phone.shell.touch(0, Phase::Move, x + 60.0, y, phone.now);
+    phone.frames(2);
+    phone.shell.pose_notices();
+    phone.shell.touch(0, Phase::Up, x + 60.0, y, phone.now);
+    phone.rest();
+    // The search, half open, and then the power menu.
+    let mut phone = Phone::new("home");
+    phone.rest();
+    phone.shell.touch(0, Phase::Down, 200.0, 420.0, phone.now);
+    for by in 1..=8 {
+        phone
+            .shell
+            .touch(0, Phase::Move, 200.0, 420.0 - 20.0 * by as f32, phone.now);
+        phone.frame();
+    }
+    phone.shell.show_power_menu();
+    phone.shell.touch(0, Phase::Up, 200.0, 260.0, phone.now);
+    phone.rest();
+    // The pages of the home screen, when the screen goes off.
+    let mut phone = Phone::new("home");
+    phone.rest();
+    phone.shell.touch(0, Phase::Down, 300.0, 420.0, phone.now);
+    for by in 1..=8 {
+        phone
+            .shell
+            .touch(0, Phase::Move, 300.0 - 20.0 * by as f32, 420.0, phone.now);
+        phone.frame();
+    }
+    phone.shell.lock();
+    phone.shell.wake();
+    phone.rest();
+}
+
+#[test]
+fn a_reminder_does_not_take_what_is_being_written() {
+    let mut phone = Phone::new("event");
+    phone.rest();
+    phone.shell.system.visit = Some((4, Some("20830".to_owned())));
+    phone.rest();
+    phone.tap((WIDTH / 2.0, 714.0));
+    phone.rest();
+    let titles: Vec<_> = phone
+        .shell
+        .system
+        .events
+        .list
+        .iter()
+        .map(|own| &own.title)
+        .collect();
+    assert_eq!(titles, ["Ferry to the island"]);
+}
+
+#[test]
+fn the_line_on_the_lock_screen_stays() {
+    let mut phone = Phone::new("home");
+    phone.shell.system.taste.message = "Found it? Call me".to_owned();
+    phone.shell.system.visit = Some((crate::apps::SETTINGS, Some("locking".to_owned())));
+    phone.rest();
+    assert_eq!(phone.shell.system.taste.message, "Found it? Call me");
+}
+
+#[test]
+fn the_saver_lowers_and_gives_everything_back() {
+    let mut phone = Phone::new("home");
+    phone.shell.set_brightness(0.8);
+    phone.shell.system.saver.at = 2;
+    phone.shell.set_charge(charge(21, false));
+    let all = |shell: &Shell| {
+        let blur = shell.system.blurs();
+        (
+            shell.refresh_rate(),
+            blur,
+            shell.timeout(),
+            shell.patience(),
+        )
+    };
+    let before = all(&phone.shell);
+    phone.shell.set_charge(charge(20, false));
+    phone.rest();
+    assert_eq!(phone.shell.notices.banner(), Some("Battery saver is on"));
+    assert_eq!(all(&phone.shell), (60, false, Some(30), 3.0));
+    assert!((phone.shell.brightness() - 0.6).abs() < 0.01);
+    // The next shell finds the screen as dark as it is, and the slider where it was.
+    let mut next = Shell::new();
+    next.set_time(0.0, Some(1_798_744_500));
+    next.restore(&phone.shell.keep());
+    next.set_brightness(phone.shell.brightness());
+    assert!(next.saves() && (next.system.brightness - 0.8).abs() < 0.01);
+    // What is chosen while it is on counts, and the rest comes back.
+    phone.shell.system.set_blur(true);
+    assert_eq!(all(&phone.shell), (60, true, Some(30), 3.0));
+    phone.shell.set_charge(charge(20, true));
+    phone.rest();
+    assert_eq!(all(&phone.shell), before);
+    assert!((phone.shell.brightness() - 0.8).abs() < 0.01);
+}
+
+#[test]
+fn the_battery_in_the_controls_leads_to_its_page() {
+    let mut phone = Phone::new("controls");
+    phone.shell.set_charge(charge(60, false));
+    phone.frame();
+    phone.tap((WIDTH - 40.0, 28.0));
+    phone.rest();
+    assert_eq!(phone.showing(), "Settings");
+    assert!(phone.shell.system.watches_battery);
+}
+
+/// Holds a finger still until what it holds is picked up, and lifts it.
+fn press_long(phone: &mut Phone, (x, y): (f32, f32)) {
+    phone.shell.touch(0, Phase::Down, x, y, phone.now);
+    phone.frames(60);
+    phone.shell.touch(0, Phase::Up, x, y, phone.now);
+    phone.rest();
+}
+
+fn write(phone: &mut Phone, keys: &[Key]) {
+    for &key in keys {
+        phone.shell.write(key);
+        phone.frame();
+    }
+    phone.rest();
+}
+
+#[test]
+fn a_held_word_is_copied_cut_and_pasted() {
+    let mut phone = Phone::new("writing");
+    press_long(&mut phone, (100.0, 160.0));
+    write(&mut phone, &[Key::Copy]);
+    assert_eq!(phone.shell.memory.marking.clip, "glide");
+    // Cut is the first thing in the bar, which is above the word.
+    let bar = phone.shell.memory.marking.place();
+    assert!(bar.y + bar.h < 150.0 && bar.y > 50.0, "{bar:?}");
+    phone.tap((bar.x + 24.0, bar.center().1));
+    phone.rest();
+    let text = phone.shell.stage.text(1);
+    assert!(text.contains("Petrels  on the air"), "{text}");
+    write(&mut phone, &[Key::Undo]);
+    assert!(phone.shell.stage.text(1).contains("Petrels glide on"));
+    write(&mut phone, &[Key::Redo, Key::Paste, Key::Paste]);
+    let text = phone.shell.stage.text(1);
+    assert!(text.contains("Petrels glideglide on"), "{text}");
+    write(&mut phone, &[Key::All, Key::Char('x')]);
+    assert!(!phone.shell.stage.text(1).contains("Petrels"));
+    // It is not among what is kept.
+    assert!(!phone.shell.keep().contains("glideglide"));
+}
+
+#[test]
+fn handles_follow_the_finger_past_each_other() {
+    let mut phone = Phone::new("writing");
+    press_long(&mut phone, (100.0, 160.0));
+    let copied = |phone: &mut Phone| {
+        write(phone, &[Key::Copy]);
+        phone.shell.memory.marking.clip.clone()
+    };
+    assert_eq!(copied(&mut phone), "glide");
+    // The right handle, to the end of the line below.
+    let (left, right) = (85.0, 127.0);
+    phone.swipe((right + 8.0, 186.0), (400.0, 213.0), 0.4);
+    phone.rest();
+    let long = copied(&mut phone);
+    assert!(
+        long.starts_with("glide on the air") && long.len() > 40,
+        "{long}"
+    );
+    press_long(&mut phone, (100.0, 160.0));
+    phone.swipe((right + 8.0, 186.0), (left - 40.0, 186.0), 0.4);
+    phone.rest();
+    let before = copied(&mut phone);
+    assert!(
+        "Petrels ".ends_with(&before) && !before.is_empty(),
+        "{before}"
+    );
+}
+
+#[test]
+fn a_password_is_never_copied() {
+    let mut phone = Phone::new("wifi-password");
+    phone.shell.memory.marking.clip = "from before".to_owned();
+    write(&mut phone, &[Key::All, Key::Copy, Key::Cut]);
+    assert_eq!(phone.shell.memory.marking.clip, "from before");
+    assert!(
+        phone
+            .shell
+            .stage
+            .text(apps::SETTINGS)
+            .contains("example-only")
+    );
+    write(&mut phone, &[Key::Paste]);
+    assert!(
+        phone
+            .shell
+            .stage
+            .text(apps::SETTINGS)
+            .contains("from before")
+    );
+}
+
+#[test]
+fn a_page_of_the_web_can_be_copied() {
+    let mut phone = Phone::new("web-page");
+    phone.rest();
+    let mut words = Vec::new();
+    for y in [300.0, 340.0, 420.0, 520.0] {
+        press_long(&mut phone, (120.0, y));
+        let bar = phone.shell.memory.marking.place();
+        // Nothing can be cut, so copying comes first.
+        phone.tap((bar.x + 24.0, bar.center().1));
+        phone.rest();
+        words.push(std::mem::take(&mut phone.shell.memory.marking.clip));
+    }
+    words.retain(|word| !word.is_empty());
+    assert!(words.len() > 1, "{words:?}");
+    assert!(words.iter().all(|word| !word.contains(' ')), "{words:?}");
+}
+
+#[test]
+fn two_taps_switch_the_screen_off_if_that_was_chosen() {
+    for pose in ["lock", "home"] {
+        let mut phone = Phone::new(pose);
+        let empty = (300.0, 300.0);
+        phone.tap(empty);
+        phone.tap(empty);
+        phone.rest();
+        assert_eq!(phone.shell.requests(), [], "{pose}");
+        phone.shell.system.shortcuts.taps = true;
+        phone.tap(empty);
+        phone.frames(60);
+        phone.tap(empty);
+        phone.rest();
+        assert_eq!(phone.shell.requests(), [], "{pose}: too slow");
+        phone.frames(60);
+        phone.tap(empty);
+        phone.tap(empty);
+        assert_eq!(phone.shell.requests(), [Request::ScreenOff], "{pose}");
+    }
+}
+
+#[test]
+fn the_corners_of_the_lock_screen() {
+    let (left, right) = ((52.0, HEIGHT - 62.0), (WIDTH - 52.0, HEIGHT - 62.0));
+    let mut phone = Phone::new("lock");
+    phone.shell.set_can_light();
+    phone.tap(left);
+    phone.rest();
+    assert!(phone.shell.torch() && phone.showing() == "lock");
+    // A finger that only begins there unlocks as usual.
+    phone.swipe(left, (60.0, 300.0), 0.1);
+    phone.rest();
+    assert!(phone.shell.torch() && phone.showing() == "home");
+
+    let mut phone = Phone::new("lock");
+    phone.shell.system.passcode = Some("2580".to_owned());
+    phone.tap(right);
+    phone.rest();
+    assert_eq!(phone.showing(), "passcode");
+    phone.enter("2580");
+    phone.rest();
+    assert_eq!(phone.showing(), "Notes");
+
+    phone.shell.system.shortcuts.of[0] = crate::shortcuts::Shortcut::App(0);
+    assert!(phone.shell.has_double_press());
+    phone.shell.press_twice();
+    phone.rest();
+    assert_eq!(phone.showing(), "Clock");
+}
+
+#[test]
+fn a_locked_app_shows_nothing_before_the_passcode() {
+    let mut phone = Phone::new("writing");
+    phone.close();
+    phone.rest();
+    phone.shell.system.passcode = Some("258025".to_owned());
+    phone.shell.system.private[apps::NOTES] = true;
+    phone.open(apps::NOTES);
+    phone.rest();
+    let covered = phone.scene.len();
+    // A wrong one, then the right one.
+    for (code, opens) in [("111111", false), ("258025", true)] {
+        phone.enter(code);
+        phone.rest();
+        assert_eq!(phone.shell.stage.is_cleared(apps::NOTES), opens, "{code}");
+    }
+    assert_ne!(phone.scene.len(), covered);
+    // Whoever leaves it has to type it again.
+    phone.close();
+    phone.rest();
+    phone.open(apps::NOTES);
+    phone.rest();
+    assert!(!phone.shell.stage.is_cleared(apps::NOTES));
+    // The settings could switch it off.
+    assert!(phone.shell.system.is_private(apps::SETTINGS));
+    assert!(!phone.shell.system.is_private(apps::CLOCK));
+    phone.shell.system.passcode = None;
+    assert!(!phone.shell.system.is_private(apps::NOTES));
+}
+
+#[test]
+fn larger_bolder_and_calmer() {
+    let mut phone = Phone::new("home");
+    let system = &mut phone.shell.system;
+    (system.text_size, system.bold, system.calm) = (3, true, true);
+    for app in [apps::NOTES, apps::WEB, apps::SETTINGS] {
+        phone.open(app);
+        phone.frames(8);
+        // It is where it stays from the first frame on, but for a little.
+        let r = phone.shell.stage.card(app);
+        assert!(
+            r.w > WIDTH * 0.9 && (r.center().0 - WIDTH / 2.0).abs() < 1.0,
+            "{r:?}"
+        );
+        phone.rest();
+        phone.close();
+        phone.rest();
+        assert_eq!(phone.showing(), "home");
+    }
+    // A page that is open already is laid out again.
+    let mut phone = Phone::new("web-page");
+    phone.rest();
+    phone.shell.system.text_size = 3;
+    phone.shell.memory.wake();
+    phone.rest();
+    press_long(&mut phone, (120.0, 250.0));
+    let bar = phone.shell.memory.marking.place();
+    assert!(bar.w > 0.0);
 }

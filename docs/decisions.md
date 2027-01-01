@@ -2,6 +2,103 @@
 
 Newest first. Each entry says what was decided, why, and what it rests on.
 
+## 2027-01-01: Larger text where somebody reads, bold text everywhere
+
+The settings have a page "Accessibility".
+
+- **Size.** Four sizes, for Notes and for pages in Web. Those are made of lines that can break anew. The rest of the interface places each row and label by hand, so larger letters would run into each other there; that needs rows that grow, and is not done.
+- **Bold.** The font has every weight, so all text is asked for 130 units heavier, at the one place that shapes it.
+- **Less movement.** Apps fade in where they stay, and pages within an app fade over each other. What a finger moves still follows it, because it would feel stuck otherwise.
+
+Tested on the PC.
+
+## 2027-01-01: Apps can ask for the passcode, each on its own
+
+With a passcode, the page "Lock screen" in the settings has a list of apps that ask for it when they are opened. Such an app is not drawn at all before that, neither open nor as a card among the recent apps, so nothing of it can be seen for a moment. Its notices only say its name, search finds nothing in it, and a locked calendar tells no events on the home and lock screens. It is locked again as soon as somebody leaves it or the phone is locked. Typed on the lock screen, the passcode counts for the app that is in front then.
+
+- **The settings.** They are locked as soon as another app is, or anybody could take the lock away there.
+- **Length.** A passcode has 4 to 8 digits. The dots show how many, and the last one is enough: no key to confirm. The wait after wrong ones is the same as on the lock screen and counts for both.
+- **Notices.** They can be switched off for each app that has some. Alarms and timers still ring.
+- **What it is not.** Nothing is encrypted, and a locked Notes can still have been saved to Files.
+
+Tested on the PC.
+
+## 2027-01-01: Shortcuts are chosen, and the lock still counts
+
+A page "Gestures" in the settings says what quick presses do: two taps on an empty part of the home or lock screen switch the screen off (off at first), the power key pressed twice does nothing, lights the torch or opens an app, and so do two round buttons at the bottom of the lock screen. An app that is opened from there asks for the passcode first; the torch does not.
+
+- **No delay.** The first press of the power key lets the picture sink at once, as before. If a second one comes within half a second, the picture comes back and the action follows, also if the screen was dark by then.
+- **Left out.** A one-handed mode needs a second set of coordinates for fingers, hits and the blurred layers, so it is a work of its own. Holding both volume keys does nothing, because one of them already takes part in screenshots.
+
+Tested on the PC. The double press was only compiled for the phone, and not pressed on it.
+
+## 2027-01-01: One way to select text, and a clipboard that stays in memory
+
+Every text that can be written selects in the same way, because one part draws it (`marking.rs`): a tap places the cursor, a held word gets two handles, and a bar offers to cut, copy, paste and select all. The app only says where its letters are. Web pages can be selected too, from one paragraph to the next.
+
+- **Out of the way.** The bar is above the selection, or below it if there is no room, and never under the keyboard or the clock. It goes while a finger holds something and while the page scrolls. A lens above the finger shows the line.
+- **Clipboard.** It is one text in the memory of the interface. It is not written to the file that outlives a restart, and nothing empties it without being asked. What is typed as a password is never copied from its field, not even with Ctrl+C.
+- **Undo.** Notes remember changes and not copies of the text: up to 400 of them, and what was typed is taken back word by word. This is not kept when the interface restarts. Files have no undo yet.
+- **Real keyboards.** Ctrl with C, X, V, A, Z and Y.
+
+Tested on the PC.
+
+## 2027-01-01: The battery page says only what was measured
+
+`battery.rs` keeps what the phone said about its battery since it started, and when the screen was on. The page in the settings draws exactly that. Voltage, temperature and the like are left out if the phone does not name them, and there is no "health" and no share for each app, because nothing measures those.
+
+- **Time left.** It is worked out from the last stretch without a charger, and only once that has at least 15 minutes and three whole steps of the level. Before that the page says that it does not know yet. Charging is estimated only up to 80 %, since it slows down after that in a way that we have not measured.
+- **Saver.** It lowers the frame rate to 60 Hz, leaves out the blur, dims, shortens the time until the screen goes off, asks less often in the background, and lowers the floor for the GPU. None of it writes over a setting: each value is worked out from what the user set and whether the saver is on, so nothing has to be put back when it ends. Whoever turns one of them up again while it is on keeps that.
+- **By itself.** At 15, 20 or 30 %, and it ends with the charger. Switched off by hand, it stays off until the next charge.
+
+Tested on the PC. What it saves was not measured on the phone.
+
+## 2027-01-01: Web pages are read, not run
+
+A browser engine is millions of lines, and none fits here. So `Web` shows what a page says and not how it looks: headings, text, lists, links, pictures, and files to save. It runs no scripts, keeps no cookies and sends no forms, and says so on pages that need them.
+
+- **Reading.** `petrel-net/src/tags.rs` cuts the page into tags once from start to end, and `html.rs` turns them into blocks with a stack of limited height. There is no tree and no recursion. The worst 4 MB that we could think of take 3 seconds on a thread of their own, and a long article a tenth of one without optimizations. Menus go behind the text if the page marks them, or if many links stand before the first paragraph.
+- **Addresses.** `https` comes first. Without encryption only if somebody asks for it, and then the bar says so. Pages from the internet cannot load pictures from the network at home. What is no address is searched for with the script-free page of DuckDuckGo.
+- **Pictures.** PNG, JPEG and WebP, with decoders in Rust (`zune-jpeg`, `image-webp`). They are asked for when they come near the screen.
+- **Downloads.** Files are in memory, so the free memory is checked before and every 4 MB, and 512 MB of it are never taken. Up to two go at once, and a stopped one leaves nothing behind.
+- **Letters.** The font has only Latin ones. A page with others says that they are missing.
+
+Tested on the PC with real pages and with made-up hostile ones. Not tested on the phone.
+
+## 2027-01-01: The internet has one door, and no C behind it
+
+`crates/petrel-net` is the only part that asks servers for anything. The shell queues questions, threads answer them, and a wake-up tells the main loop, as with files. Every question has limits for time and size and can be given up. It sends no cookies, no referrer, and `PetrelOS/0.1` as its name.
+
+- **TLS.** `rustls` with `rustls-graviola`: there is no C cross compiler for the phone, and the usual providers need one. Graviola is by the author of rustls and uses the formally verified assembler of s2n-bignum. `rustls-rustcrypto` still says of itself that it is an alpha. Root certificates are Mozilla's, compiled in (`webpki-roots`).
+- **Time.** Certificates need a clock that is right. `petrel-wifi` asks a time server after it joined; an encrypted question waits for that for up to 8 seconds and then tries anyway. The chip that keeps the time without power is not written.
+- **Weather.** From Open-Meteo.com: free, without a key or an account. Nothing is asked before somebody chose a place. After that, the app asks for all places while it is open, and the home screen for the first one every 20 minutes while the screen is on, unless that is switched off in the app.
+
+Tested on the PC with real servers, and with a server of the tests' own. Not tested on the phone.
+
+## 2027-01-01: What the user set up outlives a restart of the interface
+
+The interface can be replaced and can fail while the phone goes on. So it writes settings, the passcode, alarms, events, timers, notes, drawings, places for the weather, bookmarks and the history of Web, icon places and installed apps to `/run/petrel/kept`, and the next one reads them (`keep.rs`). That file is in memory and only root can read it. Restarting the phone still forgets all of it, because nothing may be written to its storage.
+
+What rings goes on ringing. Times are kept by the wall clock, because the clock that never jumps begins anew. Everything read is checked: a damaged file costs what is damaged, and nothing else.
+
+## 2027-01-01: Alarms, reminders and notices, without sound
+
+An alarm or a reminder lights up the screen and vibrates. There is no sound yet, and the app says so. The phone has to stay on: nothing wakes it from being switched off. Notices come only from things that happened: the battery, a lost network, a device that connected, a missed alarm, a saved screenshot, files that were copied, an app that was installed, an event.
+
+Notices and the next event on the lock screen have one switch. Five wrong passcodes lock the keypad for 30 seconds, and every further one for twice as long. The passcode keeps other people out of the interface. It encrypts nothing.
+
+## 2027-01-01: Folders on the home screen
+
+An icon that is dropped onto another makes a folder with it, and one that is held beside another for a moment takes its place, as before. An app in a folder keeps a hidden place of its own on the pages, so nothing has to be made when it leaves, and the last app gets the folder's place. Up to 8 folders with 12 apps each. An open folder is the same icon grown into a panel, so an app that closes flies back into it.
+
+## 2027-01-01: Lists move
+
+A list that changes keeps its rows apart by a key (`flow.rs`). New rows make room, those that leave close the gap, and the others slide when the order changes. A row that leaves cannot be touched any more. Folders with many files do the same with one spring for all lines, and draw only what is seen.
+
+## 2027-01-01: The keyboard's languages are those the font can write
+
+Ten layouts with Latin letters. The font has no Cyrillic or Greek, so these are missing. A held key offers its accents, those of the chosen language first, with the likeliest one right above the key. There are no word suggestions: that would need a dictionary for each language.
+
 ## 2027-01-01: Screenshots are files in Pictures
 
 The power key together with volume down saves what was drawn last, read back from the GPU, and not what the display shows: the kernel's display driver would have to be stopped for that. Packing it as PNG happens on a thread of its own. The screen flashes, and a small print of the picture waits in the corner for a few seconds. A tap opens the file, but not past the lock. Like all files it is in memory, and gone after a restart. Seen working in a virtual machine, with virtual keys. Not tested on the phone.

@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use petrel_motion::{Spring, VelocityTracker, rubber_band};
 use petrel_render::{Align, Color, Face, Icon, Light, Look, Painter, Place, Rect, mix, rgb};
 
+use crate::marking::Marking;
 use crate::system::System;
 use crate::{BOLD, HEAVY, HEIGHT, MARGIN, MEDIUM, Phase, REGULAR, WIDTH, faded, icons, lerp, part};
 
@@ -30,7 +31,10 @@ pub(crate) const fn id(name: &str) -> Id {
 
 /// One of several things with the same name.
 pub(crate) const fn nth(id: Id, n: usize) -> Id {
-    (id ^ (n as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15)).wrapping_mul(0x0100_0000_01B3)
+    (id ^ (n as u64)
+        .wrapping_add(1)
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15))
+    .wrapping_mul(0x0100_0000_01B3)
 }
 
 /// What a finger can do with a place on the screen.
@@ -45,6 +49,8 @@ pub(crate) enum Kind {
     Slide,
     /// A key: it counts when the next finger comes down, too, and a finger can slide to another one.
     Key,
+    /// A key that offers more when it is held. The finger then drags.
+    More,
     /// A key that repeats while it is held.
     Repeat,
     /// Everything on it moves up and down.
@@ -53,6 +59,12 @@ pub(crate) enum Kind {
     Swipe,
     /// Nothing behind it can be touched.
     Wall,
+}
+
+impl Kind {
+    fn is_key(self) -> bool {
+        matches!(self, Self::Key | Self::More)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -209,6 +221,28 @@ pub enum Key {
     Enter,
     Left,
     Right,
+    /// What a real keyboard says with Ctrl, and the bar at a selected text.
+    Copy,
+    Cut,
+    Paste,
+    All,
+    Undo,
+    Redo,
+}
+
+impl Key {
+    /// What a letter means together with Ctrl.
+    pub fn command(letter: char) -> Option<Self> {
+        match letter.to_ascii_lowercase() {
+            'c' => Some(Self::Copy),
+            'x' => Some(Self::Cut),
+            'v' => Some(Self::Paste),
+            'a' => Some(Self::All),
+            'z' => Some(Self::Undo),
+            'y' => Some(Self::Redo),
+            _ => None,
+        }
+    }
 }
 
 /// What the phone's motor shall do.
@@ -246,6 +280,7 @@ pub(crate) struct Memory {
     pub typed: Vec<Key>,
     /// Every letter counts as it is, so the keyboard makes none large by itself.
     pub exact: bool,
+    pub marking: Marking,
     focus_frame: u64,
     /// How far the keyboard is up, from 0 to 1.
     pub board: Spring,
@@ -274,6 +309,7 @@ impl Memory {
             focus: None,
             typed: Vec::new(),
             exact: false,
+            marking: Marking::default(),
             focus_frame: 0,
             board: Spring::new(0.0, 0.32, 1.0),
             frame: 1,
@@ -322,6 +358,15 @@ impl Memory {
                         self.feels.push(Feel::Click);
                         let sample = sample(finger, Phase::Down, now);
                         self.samples.push((target.id, sample));
+                    }
+                }
+                (State::Waiting, Kind::More) => {
+                    self.moving = true;
+                    if now - finger.repeated > LONG {
+                        finger.state = State::Dragging;
+                        finger.drags = target.id;
+                        self.longs.push(target.id);
+                        self.feels.push(Feel::Click);
                     }
                 }
                 (State::Waiting, Kind::Repeat) => {
@@ -381,7 +426,7 @@ impl Memory {
         for finger in &mut self.fingers {
             if finger.state == State::Waiting
                 && let Some(target) = finger.target
-                && target.kind == Kind::Key
+                && target.kind.is_key()
             {
                 self.taps.push((target.id, finger.x, finger.y));
                 finger.state = State::Done;
@@ -464,14 +509,19 @@ impl Memory {
         let (dx, dy) = (x - finger.x0, y - finger.y0);
         if finger.state == State::Waiting {
             let kind = finger.target.map(|target| target.kind);
-            if matches!(kind, Some(Kind::Key | Kind::Repeat)) {
+            if kind.is_some_and(|kind| kind.is_key() || kind == Kind::Repeat) {
                 // The finger may slide to the next key.
                 let under = self.hits.iter().rev();
                 let key = under
-                    .filter(|hit| hit.kind == Kind::Key)
+                    .filter(|hit| hit.kind.is_key())
                     .find(|hit| hit.contains(x, y, 0.0));
-                if kind == Some(Kind::Key) && key.is_some() {
-                    finger.target = key.copied();
+                if kind != Some(Kind::Repeat)
+                    && let Some(key) = key
+                {
+                    if finger.target.is_none_or(|old| old.id != key.id) {
+                        finger.repeated = time; // it is held from now on
+                    }
+                    finger.target = Some(*key);
                 }
             } else if dx.hypot(dy) > SLOP {
                 let aside = dx.abs() > dy.abs();
@@ -545,9 +595,25 @@ impl Memory {
         true
     }
 
+    /// Whether a page scrolls now, by itself or with a finger.
+    pub fn scrolls(&self) -> bool {
+        let seen = |scroll: &&Scroll| scroll.frame + 1 >= self.frame;
+        self.scrolls.values().filter(seen).any(Scroll::moving)
+    }
+
     /// Another frame is needed.
     pub fn wake(&mut self) {
         self.moving = true;
+    }
+
+    /// Takes a finger away that has gone somewhere and is still not for anything. True if it was one.
+    pub fn give_up(&mut self, slot: usize, x: f32, y: f32) -> bool {
+        let far = |finger: &Finger| {
+            let waits = matches!(finger.state, State::Waiting | State::Done);
+            finger.slot == slot && waits && (x - finger.x0).hypot(y - finger.y0) > SLOP
+        };
+        let at = self.fingers.iter().position(far);
+        at.map(|at| self.fingers.remove(at)).is_some()
     }
 
     /// Takes everything away from the fingers, because something came in front.
@@ -695,6 +761,11 @@ impl<'a, 'p> Ui<'a, 'p> {
         self.memory.dt
     }
 
+    /// Counts the frames.
+    pub fn frame(&self) -> u64 {
+        self.memory.frame
+    }
+
     /// Asks for another frame after this one.
     pub fn keep_moving(&mut self) {
         self.memory.moving = true;
@@ -815,6 +886,20 @@ impl<'a, 'p> Ui<'a, 'p> {
         Some(self.p.local((x, y)))
     }
 
+    /// Which of some keys were tapped. Two can be within one frame, and the first one comes first.
+    pub fn pressed_keys<T: Copy>(&mut self, keys: &[(Id, T)]) -> Vec<T> {
+        let scope = self.scope;
+        let means = |id: Id| keys.iter().find(|key| key.0 ^ scope == id);
+        let mut pressed = Vec::new();
+        self.memory.taps.retain(|tap| {
+            let key = means(tap.0);
+            pressed.extend(key.map(|key| key.1));
+            key.is_none()
+        });
+        self.memory.moving |= !pressed.is_empty();
+        pressed
+    }
+
     pub fn tap(&mut self, id: Id, rect: Rect) -> bool {
         self.hot(id, rect, Kind::Tap);
         self.tapped(id).is_some()
@@ -868,6 +953,13 @@ impl<'a, 'p> Ui<'a, 'p> {
         })
     }
 
+    /// Whether a finger drags it, after it was held or from the first touch on.
+    pub fn drags(&self, id: Id) -> bool {
+        let id = self.own(id);
+        let drags = |finger: &Finger| finger.state == State::Dragging && finger.drags == id;
+        self.memory.fingers.iter().any(drags)
+    }
+
     /// From 0 to 1 while a finger presses it, and softly back.
     pub fn pressed(&mut self, id: Id) -> f32 {
         let held = self.held(id);
@@ -879,6 +971,9 @@ impl<'a, 'p> Ui<'a, 'p> {
 
     /// Brings up the keyboard and sends what is typed here.
     pub fn focus(&mut self, id: Id) {
+        if self.memory.focus != Some(self.own(id)) {
+            self.memory.marking.rest();
+        }
         self.memory.focus = Some(self.own(id));
         self.memory.focus_frame = self.memory.frame + 1;
         self.memory.moving = true;
@@ -963,18 +1058,20 @@ impl<'a, 'p> Ui<'a, 'p> {
         scroll.map_or(0.0, |scroll| scroll.offset as f32)
     }
 
-    /// Moves just far enough that a part of the page can be seen, above the keyboard.
+    /// Moves just far enough that a part of the page can be seen, above the keyboard if it is there.
     pub fn scroll_into_view(&mut self, id: Id, top: f32, bottom: f32) {
+        let end = match self.memory.focus {
+            Some(_) => HEIGHT - crate::keyboard::TALL,
+            None => HEIGHT - 60.0,
+        };
+        let (least, most) = (bottom - end + 12.0, top - 100.0);
         let own = self.own(id);
-        let end = HEIGHT - crate::keyboard::TALL;
         if let Some(scroll) = self.memory.scrolls.get_mut(&own)
             && !scroll.held
         {
             let now = scroll.offset as f32;
-            let wanted = now.clamp(
-                (bottom - end + 12.0).max(0.0),
-                (top - 100.0).max(0.0).max(bottom - end + 12.0),
-            );
+            let least = least.max(0.0);
+            let wanted = now.clamp(least, most.max(least));
             if wanted != now {
                 scroll.most = scroll.most.max(f64::from(wanted));
                 scroll.edge.jump(scroll.offset);
@@ -984,6 +1081,50 @@ impl<'a, 'p> Ui<'a, 'p> {
                 self.memory.moving = true;
             }
         }
+    }
+
+    /// Goes to a place on a page at once.
+    pub fn scroll_to(&mut self, id: Id, offset: f32) {
+        let own = self.own(id);
+        if let Some(scroll) = self.memory.scrolls.get_mut(&own) {
+            scroll.offset = f64::from(offset.max(0.0));
+            scroll.most = scroll.most.max(scroll.offset);
+            (scroll.velocity, scroll.bouncing) = (0.0, false);
+            self.memory.moving = true;
+        }
+    }
+
+    /// Something above what is seen became taller. What is seen stays where it is, also while a finger
+    /// moves it.
+    pub fn keep_place(&mut self, id: Id, by: f32) {
+        let own = self.own(id);
+        if let Some(scroll) = self.memory.scrolls.get_mut(&own) {
+            scroll.offset += f64::from(by);
+            scroll.most += f64::from(by);
+        }
+        for finger in &mut self.memory.fingers {
+            if finger.scroll == Some(own) {
+                finger.from += f64::from(by);
+            }
+        }
+    }
+
+    /// Goes down with what grows at the end of a part that scrolls. False if a finger wants to go
+    /// somewhere else.
+    pub fn scroll_along(&mut self, id: Id, bottom: f32) -> bool {
+        let own = self.own(id);
+        let Some(scroll) = self.memory.scrolls.get_mut(&own).filter(|own| !own.held) else {
+            return false;
+        };
+        scroll.offset = scroll.offset.max(f64::from(bottom) - scroll.view);
+        scroll.velocity = 0.0;
+        true
+    }
+
+    /// Forgets how far a page that is gone was scrolled.
+    pub fn forget_scroll(&mut self, id: Id) {
+        let own = self.own(id);
+        self.memory.scrolls.remove(&own);
     }
 
     /// Back to the top.
@@ -1544,7 +1685,10 @@ impl<T: Copy + PartialEq> Stack<T> {
                 continue;
             }
             // The page below moves only a little, and darkens.
-            let x = if away > 0.0 {
+            let calm = ui.system.calm;
+            let x = if calm {
+                away.max(0.0) * 26.0
+            } else if away > 0.0 {
                 away * WIDTH
             } else {
                 away * WIDTH * 0.28
@@ -1552,16 +1696,17 @@ impl<T: Copy + PartialEq> Stack<T> {
             let deaf = ui.deaf;
             ui.deaf |= i != self.front || away.abs() > 0.25;
             let all = Rect::new(0.0, 0.0, WIDTH, HEIGHT);
-            if away > 0.0 {
+            if away > 0.0 && !calm {
                 let dark = rgb(0x02090D, 0.30 * (1.0 - away));
                 let edge = Rect::new(x, 0.0, WIDTH, HEIGHT);
                 ui.p.shadow(edge, 0.0, 18.0, dark);
             }
             let window = Rect::new(x, 0.0, WIDTH, HEIGHT);
             ui.clipped(window, |ui| {
-                ui.group((x, 0.0), 1.0, (0.0, 0.0), 1.0, |ui| draw(ui, page));
+                let come = if calm { 1.0 - away.max(0.0) } else { 1.0 };
+                ui.group((x, 0.0), 1.0, (0.0, 0.0), come, |ui| draw(ui, page));
             });
-            if away < 0.0 {
+            if away < 0.0 && !calm {
                 let dark = rgb(0x02090D, -away * 0.28);
                 ui.p.shape(all, Look::paint(dark, 0.0));
             }

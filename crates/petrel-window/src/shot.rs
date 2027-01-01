@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Pictures without a window.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::error::Error;
 use std::fs::{File, copy, create_dir_all, remove_file, write};
@@ -13,10 +14,28 @@ use petrel_render::{Renderer, Scene, Target, Text};
 use petrel_shell::{Charge, HEIGHT, Health, Phase, Shell, Verb, WIDTH, Work};
 
 use crate::folder::Folder;
+use crate::live::Live;
+use crate::utc;
 use crate::vulkan::{Context, host_buffer};
 
 const SIZE: (u32, u32) = (1440, 3168);
-const STATES: [&str; 65] = [
+const STATES: [&str; 108] = [
+    "battery",
+    "event",
+    "tiles",
+    "looks",
+    "alarm",
+    "alarm-edit",
+    "alarm-rings",
+    "search",
+    "search-typed",
+    "told-home",
+    "told-lock",
+    "told-controls",
+    "styled-home",
+    "styled-lock",
+    "warm-home",
+    "photo-home",
     "lock",
     "asking",
     "unlocking",
@@ -35,6 +54,10 @@ const STATES: [&str; 65] = [
     "draw",
     "calendar",
     "calculator",
+    "calculator-used",
+    "folder",
+    "folder-open",
+    "folder-name",
     "monitor",
     "glide",
     "test",
@@ -45,6 +68,12 @@ const STATES: [&str; 65] = [
     "look",
     "wallpaper",
     "movement",
+    "private",
+    "access",
+    "locked-app",
+    "telling",
+    "gestures",
+    "shortcut",
     "locking",
     "passcode",
     "time",
@@ -82,6 +111,23 @@ const STATES: [&str; 65] = [
     "files-nowhere",
     "writing-saved",
     "draw-saved",
+    "weather",
+    "weather-empty",
+    "weather-places",
+    "weather-search",
+    "weather-hour",
+    "weather-snow",
+    "weather-sun",
+    "weather-trouble",
+    "web",
+    "web-new",
+    "web-page",
+    "web-loading",
+    "web-failed",
+    "web-file",
+    "web-saving",
+    "web-saved",
+    "web-empty",
 ];
 
 /// A finger on the glass: where, and for how many frames.
@@ -126,6 +172,24 @@ fn way(state: &str) -> Vec<Tap> {
         "draw-saved" => vec![(WIDTH - 146.0, HEIGHT - 74.0, 3)],
         _ => vec![],
     }
+}
+
+/// What follows a state: taps, and how many frames after the last one the picture is taken, to see
+/// something while it moves. `calendar+350,594@8` is one. A third number is for how many frames the
+/// finger stays, and with `@0` it is still there.
+fn taps(state: &str) -> Result<(&str, Vec<Tap>, usize), Box<dyn Error>> {
+    let (state, moment) = match state.split_once('@') {
+        Some((rest, count)) if rest.contains('+') => (rest, count.parse()?),
+        _ => (state, 120),
+    };
+    let mut words = state.split('+');
+    let first = words.next().unwrap_or(state);
+    let taps = words.map(|word| {
+        let (x, y) = word.split_once(',').ok_or("a tap is x,y")?;
+        let (y, count) = y.split_once(',').unwrap_or((y, "3"));
+        Ok((x.parse()?, y.parse()?, count.parse()?))
+    });
+    Ok((first, taps.collect::<Result<_, Box<dyn Error>>>()?, moment))
 }
 
 /// Files to look at.
@@ -278,12 +342,15 @@ pub fn save(folder: &Path, states: &[String]) -> Result<(), Box<dyn Error>> {
         };
         for state in states {
             let mut shell = Shell::new();
+            let asked = state;
+            let (state, extra, moment) = taps(state)?;
             let named = state.strip_prefix("dark-").unwrap_or(state);
             let package = named.strip_prefix("apk:").map(|words| words.split(':'));
             let files = if named.starts_with("files")
                 || named.starts_with("writing")
                 || named.starts_with("draw")
                 || package.is_some()
+                || named.starts_with("net:")
             {
                 let folder = Folder::new()?;
                 fill(folder.path())?;
@@ -300,7 +367,14 @@ pub fn save(folder: &Path, states: &[String]) -> Result<(), Box<dyn Error>> {
                 Some((_, folder)) if package.is_some() => Some(folder.android(|| {})?),
                 _ => None,
             };
+            let live = named.strip_prefix("net:");
             let pose = match named.split_once('-') {
+                _ if let Some(words) = live => match (words.split(':').next(), state != named) {
+                    (Some("weather"), true) => "dark-weather-empty",
+                    (Some("weather"), false) => "weather-empty",
+                    (_, true) => "dark-web-new",
+                    _ => "web-new",
+                },
                 _ if package.is_some() => state.split_once("apk:").map_or("files", |(dark, _)| {
                     if dark.is_empty() {
                         "files"
@@ -316,6 +390,8 @@ pub fn save(folder: &Path, states: &[String]) -> Result<(), Box<dyn Error>> {
             if !shell.pose(pose) {
                 return Err(format!("there is no state {state}").into());
             }
+            // As if there were a connection. Nothing is asked.
+            shell.set_net(Vec::new());
             // The same moment in every picture, and examples of what a phone measures.
             shell.set_time(0.0, Some(1_798_744_500));
             shell.set_readings(
@@ -337,10 +413,12 @@ pub fn save(folder: &Path, states: &[String]) -> Result<(), Box<dyn Error>> {
             }));
             // What comes in with a movement has arrived.
             let mut now = 0.0;
+            let clock = if live.is_some() { utc() } else { 1_798_744_500 };
+            let moves = Cell::new(false);
             let mut frames = |shell: &mut Shell, scene: &mut Scene, count: usize| {
                 for _ in 0..count {
                     now += 1.0 / 120.0;
-                    shell.set_time(now, Some(1_798_744_500));
+                    shell.set_time(now, Some(clock));
                     if let Some((files, _)) = &files {
                         files.exchange(shell);
                         if named == "files-work" {
@@ -360,12 +438,21 @@ pub fn save(folder: &Path, states: &[String]) -> Result<(), Box<dyn Error>> {
                     if let Some(android) = &mut android {
                         android.exchange(shell);
                     }
-                    shell.frame(1.0 / 120.0, scene, &mut text, SIZE);
+                    moves.set(shell.frame(1.0 / 120.0, scene, &mut text, SIZE));
                 }
                 now
             };
             let mut time = frames(&mut shell, &mut scene, 90);
+            if let Some(words) = live {
+                let mut draw = |shell: &mut Shell| {
+                    time = frames(shell, &mut scene, 1);
+                    (moves.get(), time)
+                };
+                let root = files.as_ref().map(|(_, folder)| folder.path().to_owned());
+                Live::new(root.unwrap_or_default()).play(&mut shell, words, &mut draw)?;
+            }
             let mut way = way(named);
+            way.extend(extra);
             let mut swipes = HashMap::new();
             if let Some(mut words) = package {
                 words.next();
@@ -390,7 +477,8 @@ pub fn save(folder: &Path, states: &[String]) -> Result<(), Box<dyn Error>> {
                     });
                 }
             }
-            for (x, y, count) in way {
+            let last = way.len();
+            for (i, (x, y, count)) in way.into_iter().enumerate() {
                 shell.touch(0, Phase::Down, x, y, time);
                 time = frames(&mut shell, &mut scene, count);
                 let (mut x, mut y) = (x, y);
@@ -403,8 +491,12 @@ pub fn save(folder: &Path, states: &[String]) -> Result<(), Box<dyn Error>> {
                     }
                     (x, y) = (to_x, to_y);
                 }
+                let count = if i + 1 == last { moment } else { 120 };
+                if count == 0 {
+                    break;
+                }
                 shell.touch(0, Phase::Up, x, y, time);
-                time = frames(&mut shell, &mut scene, 120);
+                time = frames(&mut shell, &mut scene, count);
             }
             // Reading a picture takes a moment, and a photo takes several frames to arrive.
             if named.starts_with("files-picture") || named == "draw-saved" {
@@ -422,8 +514,8 @@ pub fn save(folder: &Path, states: &[String]) -> Result<(), Box<dyn Error>> {
                 shell.touch(0, Phase::Up, 300.0, 412.0, time);
                 frames(&mut shell, &mut scene, 120);
             }
-            for _ in 0..if named.starts_with("files-picture") {
-                8
+            for _ in 0..if named.contains("files-picture") || named.contains("photo-") {
+                10
             } else {
                 0
             } {
@@ -452,8 +544,8 @@ pub fn save(folder: &Path, states: &[String]) -> Result<(), Box<dyn Error>> {
             device.queue_submit(context.queue, &[info], vk::Fence::null())?;
             device.queue_wait_idle(context.queue)?;
             let pixels = std::slice::from_raw_parts(map, bytes);
-            let name = state.rsplit('/').next().unwrap_or(state);
-            let name = name.replace([':', '>'], "_");
+            let name = asked.rsplit('/').next().unwrap_or(asked);
+            let name = name.replace([':', '>', '|', '?', '/', ' ', '\n'], "_");
             let path = folder.join(format!("{name}.png"));
             let mut encoder = png::Encoder::new(File::create(&path)?, SIZE.0, SIZE.1);
             encoder.set_color(png::ColorType::Rgba);

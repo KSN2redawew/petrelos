@@ -5,9 +5,17 @@ use std::sync::Arc;
 
 use petrel_render::{Color, Land, Photo, rgb};
 
+use crate::WALLPAPER;
+use crate::alarm::Alarms;
 use crate::android::Guests;
+use crate::apps::{APPS, SETTINGS};
+use crate::battery::{Cell, DIM, Log, REST, Saver};
 use crate::bluetooth::Blue;
-use crate::files::{Asker, FileAnswer, FileCommand, Work};
+use crate::events::Events;
+use crate::files::{Asker, FileAnswer, FileCommand, View, Work};
+use crate::net::{Net, Sky};
+use crate::shortcuts::Shortcuts;
+use crate::taste::{Taste, hued};
 
 /// The colours to choose from for what stands out.
 pub(crate) const ACCENTS: [(&str, u32); 6] = [
@@ -52,6 +60,14 @@ pub enum Request {
     /// The same, while apps open and close as fast as hands can.
     Rush,
 }
+
+/// Sizes for what is read and written.
+pub(crate) const TEXT_SIZES: [(&str, f32); 4] = [
+    ("Small", 0.88),
+    ("Normal", 1.0),
+    ("Large", 1.2),
+    ("Largest", 1.45),
+];
 
 /// What the battery's own gauge says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,6 +153,8 @@ pub struct Wifi {
     pub scanning: bool,
     pub networks: Vec<Network>,
     pub link: Link,
+    /// The clock was set by the internet since the start.
+    pub timed: bool,
 }
 
 /// What the shell asks the radio to do.
@@ -191,6 +209,14 @@ pub(crate) enum Timer {
     },
 }
 
+/// What can ring.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Bell {
+    Timer,
+    /// Set to this many minutes after midnight.
+    Alarm(u32),
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Stopwatch {
     pub since: Option<f64>,
@@ -233,6 +259,7 @@ pub(crate) struct System {
     /// 18:05 instead of 6:05.
     pub long_hours: bool,
     pub accent: usize,
+    pub taste: Taste,
     pub land: usize,
     /// One of `LIGHTS`, or `None` to follow the time of day.
     pub light: Option<usize>,
@@ -247,8 +274,22 @@ pub(crate) struct System {
     pub measurement: String,
     pub rush: String,
     pub torch: bool,
+    pub shortcuts: Shortcuts,
+    /// How large letters are in what is read and written: one of `TEXT_SIZES`.
+    pub text_size: usize,
+    pub bold: bool,
+    /// Apps and pages fade instead of flying.
+    pub calm: bool,
+    /// Apps that ask for the passcode.
+    pub private: [bool; APPS.len()],
+    /// Apps whose notices are not shown.
+    pub silent: [bool; APPS.len()],
     pub passcode: Option<String>,
     pub timer: Timer,
+    pub alarms: Alarms,
+    pub events: Events,
+    /// Something is worth a light screen.
+    pub lights_up: bool,
     pub stopwatch: Stopwatch,
     /// Seconds since 1970 in local time, if that is known.
     pub wall: Option<i64>,
@@ -262,7 +303,14 @@ pub(crate) struct System {
     pub wants_health: bool,
     /// Empty as long as nothing measures it. Then no battery is shown.
     pub charge: Option<Charge>,
+    pub cell: Cell,
+    pub battery: Log,
+    pub saver: Saver,
+    /// The page about it is on the screen.
+    pub watches_battery: bool,
     pub requests: Vec<Request>,
+    /// An app that shall be opened at one of its pages.
+    pub visit: Option<(usize, Option<String>)>,
     /// Seconds on the clock that never jumps.
     pub now: f64,
     /// Wi-Fi as it is shown: what the radio told, and what was just asked of it.
@@ -282,6 +330,9 @@ pub(crate) struct System {
     /// The picture from a file that is shown in this frame.
     pub photo: Option<Arc<Photo>>,
     pub android: Guests,
+    pub net: Net,
+    /// The weather at the first place, for the home screen.
+    pub sky: Option<Sky>,
     file_commands: Vec<(Asker, FileCommand)>,
     file_answers: Vec<(Asker, FileAnswer)>,
     asked: u64,
@@ -302,6 +353,7 @@ impl System {
             zone: 0,
             long_hours: true,
             accent: 0,
+            taste: Taste::new(),
             land: 0,
             light: None,
             pace: 1,
@@ -312,8 +364,17 @@ impl System {
             measurement: String::new(),
             rush: String::new(),
             torch: false,
+            shortcuts: Shortcuts::default(),
+            text_size: 1,
+            bold: false,
+            calm: false,
+            private: [false; APPS.len()],
+            silent: [false; APPS.len()],
             passcode: None,
             timer: Timer::Off,
+            alarms: Alarms::default(),
+            events: Events::default(),
+            lights_up: false,
             stopwatch: Stopwatch::default(),
             wall: None,
             readings: Vec::new(),
@@ -322,7 +383,12 @@ impl System {
             wants_readings: false,
             wants_health: false,
             charge: None,
+            cell: Cell::default(),
+            battery: Log::default(),
+            saver: Saver::default(),
+            watches_battery: false,
             requests: Vec::new(),
+            visit: None,
             now: 0.0,
             wifi: Wifi::default(),
             told: Wifi::default(),
@@ -335,6 +401,8 @@ impl System {
             work: None,
             photo: None,
             android: Guests::default(),
+            net: Net::default(),
+            sky: None,
             file_commands: Vec::new(),
             file_answers: Vec::new(),
             asked: 0,
@@ -342,7 +410,69 @@ impl System {
     }
 
     pub fn accent(&self) -> Color {
-        rgb(ACCENTS[self.accent].1, 1.0)
+        let chosen = || rgb(ACCENTS[self.accent].1, 1.0);
+        self.taste.hue.map_or_else(chosen, hued)
+    }
+
+    // The battery saver lowers what was chosen, as long as nobody chooses anew.
+
+    /// How many pictures a second.
+    /// How much larger text is than it was designed.
+    pub fn text_scale(&self) -> f32 {
+        TEXT_SIZES[self.text_size].1
+    }
+
+    /// Whether an app asks for the passcode. The settings do as soon as another one does, or anybody
+    /// could switch it off there.
+    pub fn is_private(&self, app: usize) -> bool {
+        let chosen = self.private.get(app).is_some_and(|&on| on);
+        let any = app == SETTINGS && self.private.contains(&true);
+        self.passcode.is_some() && (chosen || any)
+    }
+
+    pub fn rate(&self) -> u32 {
+        match self.saver.on && !self.saver.freed[0] {
+            true => self.hertz.min(60),
+            false => self.hertz,
+        }
+    }
+
+    pub fn set_rate(&mut self, hertz: u32) {
+        self.hertz = hertz;
+        self.saver.freed[0] = self.saver.on;
+    }
+
+    /// Whether what is behind something goes out of focus.
+    pub fn blurs(&self) -> bool {
+        self.blur && (!self.saver.on || self.saver.freed[1])
+    }
+
+    pub fn set_blur(&mut self, on: bool) {
+        self.blur = on;
+        self.saver.freed[1] = self.saver.on;
+    }
+
+    /// After how many seconds without a touch the screen goes off.
+    pub fn rests_after(&self) -> u64 {
+        match self.saver.on && !self.saver.freed[2] {
+            true => self.timeout.min(REST),
+            false => self.timeout,
+        }
+    }
+
+    pub fn set_timeout(&mut self, seconds: u64) {
+        self.timeout = seconds;
+        self.saver.freed[2] = self.saver.on;
+    }
+
+    /// How bright the screen is, as a part of what the slider says.
+    pub fn dimmed(&self) -> f64 {
+        if self.saver.on { DIM } else { 1.0 }
+    }
+
+    /// How many times longer than usual questions in the background can wait.
+    pub fn patience(&self) -> f64 {
+        if self.saver.on { 3.0 } else { 1.0 }
     }
 
     /// UTC, if the time is known.
@@ -374,7 +504,16 @@ impl System {
     pub fn tell_files(&mut self, answers: Vec<(Asker, FileAnswer)>, work: Option<Work>) -> bool {
         let new = !answers.is_empty() || self.work != work || !self.has_files;
         self.has_files = true;
-        self.file_answers.extend(answers);
+        for (asker, answer) in answers {
+            match answer {
+                FileAnswer::Opened(Ok(opened)) if asker.app == WALLPAPER => {
+                    if let View::Picture { photo, .. } = opened.view {
+                        self.taste.picture = Some(photo);
+                    }
+                }
+                _ => self.file_answers.push((asker, answer)),
+            }
+        }
         self.work = work;
         new
     }
@@ -433,7 +572,7 @@ impl System {
         let old = std::mem::replace(&mut self.wifi, new);
         let new = &self.wifi;
         let looks = |wifi: &Wifi| wifi.networks.is_empty() && wifi.scanning;
-        let state = |wifi: &Wifi| (wifi.present, wifi.on);
+        let state = |wifi: &Wifi| (wifi.present, wifi.on, wifi.timed);
         state(&old) != state(new)
             || old.link != new.link
             || self.watches_wifi && (old.networks != new.networks || looks(&old) != looks(new))
@@ -453,7 +592,7 @@ impl System {
         let free = wifi.present && wifi.on && !wifi.scanning;
         let free = free && !matches!(wifi.link, Link::Joining(_));
         if self.watches_wifi && free && self.now >= self.next_scan {
-            self.next_scan = self.now + SCANS;
+            self.next_scan = self.now + SCANS * self.patience();
             self.wifi_commands.push(WifiCommand::Scan);
         }
         std::mem::take(&mut self.wifi_commands)
@@ -482,6 +621,7 @@ impl System {
                 bars: 3,
                 address: "192.0.2.17".to_owned(),
             },
+            timed: true,
         };
         self.told = self.wifi.clone();
     }
@@ -494,6 +634,18 @@ impl System {
                 true
             }
             _ => false,
+        }
+    }
+
+    /// What rings, and since when.
+    pub fn bell(&self) -> Option<(Bell, f64)> {
+        let alarm = || {
+            let ring = self.alarms.rings.as_ref()?;
+            Some((Bell::Alarm(ring.minute), ring.since))
+        };
+        match self.timer {
+            Timer::Rings { since } => Some((Bell::Timer, since)),
+            _ => alarm(),
         }
     }
 

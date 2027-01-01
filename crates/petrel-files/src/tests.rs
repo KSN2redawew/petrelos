@@ -416,6 +416,52 @@ fn copying_can_be_stopped_and_leaves_nothing_behind() {
     assert_eq!(said, Ok(Some("Stopped. Nothing was moved".to_owned())));
 }
 
+/// Gives a name at home to something new, as somebody could while the slow thread works.
+fn replace(place: &Place, path: &str) {
+    look::rename(&place.disk, Path::new(path), OsStr::new("old")).unwrap();
+    fs::create_dir(place.real(path)).unwrap();
+    place.write(&format!("{path}/other"), "other");
+}
+
+#[test]
+fn a_stopped_copy_takes_back_only_itself() {
+    let place = Place::new();
+    fs::create_dir(place.real("home/a")).unwrap();
+    for name in ["one", "two", "three"] {
+        place.write(&format!("home/a/{name}"), name);
+    }
+    let said = place.carry_and(Verb::Copy, &["/home/a"], "/home/Documents", |_| {
+        if !place.stop.swap(true, Ordering::Relaxed) {
+            replace(&place, "/home/Documents/a");
+        }
+    });
+    assert_eq!(said, Ok(Some("Stopped. Nothing was copied".to_owned())));
+    assert_eq!(place.names("/home/Documents"), ["a"]);
+    assert_eq!(place.read("home/Documents/a/other"), "other");
+    assert_eq!(place.names("/home/a").len(), 3);
+}
+
+#[test]
+fn only_what_was_chosen_is_deleted_or_moved() {
+    for verb in [Verb::Delete, Verb::Move] {
+        let place = Place::new();
+        place.write("home/first", "first");
+        place.write("home/second", "second");
+        let done = std::cell::Cell::new(false);
+        let paths = ["/home/first", "/home/second"];
+        let said = place.carry_and(verb, &paths, "/home/Documents", |_| {
+            if !done.replace(true) {
+                replace(&place, "/home/second");
+            }
+        });
+        let why = said.unwrap_err();
+        assert!(why.contains("not there any more"), "{why}");
+        assert_eq!(place.read("home/second/other"), "other");
+        assert_eq!(place.read("home/old"), "second");
+        assert!(!place.real("home/first").exists());
+    }
+}
+
 #[test]
 fn a_full_disk_is_told_in_plain_words() {
     let full = Trouble::from(Errno::NOSPC);
@@ -535,4 +581,73 @@ fn saving_replaces_all_of_a_file_or_nothing() {
     place.carry(Verb::Delete, &["/home/Documents"], "").unwrap();
     look::save(&place.disk, folder, OsStr::new("Note.txt"), text("four")).unwrap();
     assert_eq!(place.read("home/Documents/Note.txt"), "four");
+}
+
+#[test]
+fn a_photo_is_read_and_made_small() {
+    let files: [&[u8]; 3] = [
+        include_bytes!("two-colours.jpg"),
+        include_bytes!("two-colours.webp"),
+        include_bytes!("two-colours-exact.webp"),
+    ];
+    for file in files {
+        let (whole, size, pixels) = crate::read_small(file.to_vec(), (8, 8)).unwrap();
+        assert_eq!((whole, size), ((16, 8), (8, 4)));
+        let near = |x: usize, color: [u8; 3]| {
+            let p = &pixels[(size.0 as usize + x) * 4..][..4];
+            let off = |i: usize| p[i].abs_diff(color[i]) < 24;
+            assert!((0..3).all(off) && p[3] == 255, "{p:?} at {x}");
+        };
+        near(1, [0xD0, 0x40, 0x20]);
+        near(6, [0x20, 0x40, 0xD0]);
+        // Damage everywhere, and never more than an error.
+        for at in 0..file.len() {
+            for bit in [1, 0x80] {
+                let mut bad = file.to_vec();
+                bad[at] ^= bit;
+                let _ = crate::read_small(bad, (640, 480));
+            }
+            let _ = crate::read_small(file[..at].to_vec(), (640, 480));
+        }
+    }
+}
+
+#[test]
+fn what_arrives_in_pieces_is_whole_or_not_there() {
+    let place = Place::new();
+    let begin = || crate::Saving::begin(place.root.clone(), "a.bin", 0).unwrap();
+    let names = || {
+        let folder = place.root.join("home/Downloads");
+        let all = std::fs::read_dir(folder).unwrap();
+        let mut all: Vec<_> = all.map(|entry| entry.unwrap().file_name()).collect();
+        all.sort();
+        all
+    };
+    for path in ["/home/Downloads/a.bin", "/home/Downloads/a (2).bin"] {
+        let mut saving = begin();
+        saving.write(b"one ").unwrap();
+        saving.write(b"two").unwrap();
+        assert_eq!(saving.finish().unwrap(), Path::new(path));
+        assert_eq!(
+            std::fs::read(place.root.join(&path[1..])).unwrap(),
+            b"one two"
+        );
+    }
+    let mut given_up = begin();
+    given_up.write(&[0; 9000]).unwrap();
+    assert_eq!(names().len(), 3);
+    drop(given_up);
+    assert_eq!(names(), ["a (2).bin", "a.bin"]);
+    for bad in ["../a", "", "a/b", ".."] {
+        assert!(crate::Saving::begin(place.root.clone(), bad, 0).is_err());
+    }
+    assert!(crate::Saving::begin(place.root.clone(), "b", u64::MAX / 2).is_err());
+}
+
+#[test]
+fn a_screenshot_can_be_the_first_file() {
+    let place = Place::new();
+    let save = || crate::save_picture(place.root.clone(), "a.png", (1, 1), &[1, 2, 3]);
+    assert_eq!(save().unwrap(), Path::new("/home/Pictures/a.png"));
+    assert_eq!(save().unwrap(), Path::new("/home/Pictures/a (2).png"));
 }

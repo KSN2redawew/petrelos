@@ -11,6 +11,7 @@ use super::files::TITLE;
 use super::sheet::Sheet;
 use crate::apps::FILES;
 use crate::files::{Contents, FileCommand, Opened, View, Zone, label, last};
+use crate::marking::tidy;
 use crate::ui::{Feel, Id, Key, Kind, Style, Ui, id, nth};
 use crate::wifi::fit;
 use crate::{HEAVY, HEIGHT, MARGIN, MEDIUM, Phase, REGULAR, WIDTH, faded, icons, lerp, part};
@@ -23,7 +24,7 @@ const TOP: f32 = 156.0;
 const BYTES: usize = 8;
 
 /// The part of the screen for a picture. The left edge belongs to the way back.
-const FRAME: Rect = Rect::new(0.0, HEAD, WIDTH, HEIGHT - HEAD - 32.0);
+const FRAME: Rect = Rect::new(0.0, HEAD, WIDTH, HEIGHT - HEAD - 108.0);
 
 enum Inside {
     /// It is still being read.
@@ -101,6 +102,11 @@ impl Viewer {
         };
     }
 
+    /// Whether it is being saved.
+    pub fn saves(&self) -> bool {
+        self.saves.is_some()
+    }
+
     /// Whether this answer was for saving it. What went wrong, if anything.
     pub fn saved(&mut self, number: u64, result: &Result<PathBuf, String>) -> Option<String> {
         if self.saves != Some(number) {
@@ -164,13 +170,30 @@ impl Viewer {
             && self.writes
         {
             for key in ui.typed(FIELD) {
-                let more = matches!(key, Key::Char(_) | Key::Enter);
-                if more && sheet.long() >= LONGEST {
+                let long = sheet.long() - sheet.selected().len();
+                let marking = &mut ui.memory.marking;
+                let new = match key {
+                    Key::Paste => tidy(&marking.clip, true),
+                    Key::Char(_) | Key::Enter => " ".to_owned(),
+                    _ => String::new(),
+                };
+                if !new.is_empty() && long + new.len() > LONGEST {
                     ui.feel(Feel::Heavy);
                     continue;
                 }
-                self.changed |= sheet.press(key);
-                moved = true;
+                let selected = sheet.selected();
+                if matches!(key, Key::Copy | Key::Cut) && !selected.is_empty() {
+                    marking.clip.clone_from(&selected);
+                }
+                self.changed |= match key {
+                    Key::Cut => !selected.is_empty() && sheet.press(Key::Delete),
+                    Key::Paste if !new.is_empty() => {
+                        sheet.put(&new);
+                        true
+                    }
+                    key => sheet.press(key),
+                };
+                moved |= !matches!(key, Key::Copy | Key::All);
             }
         }
         // Reading a file takes no time that anybody would notice, so nothing is said about it.
@@ -241,6 +264,7 @@ impl Viewer {
     }
 
     fn picture(&mut self, ui: &mut Ui, title: &str) -> bool {
+        let path = &self.path;
         let Inside::Picture { photo, size, zoom } = &mut self.inside else {
             return false;
         };
@@ -270,6 +294,20 @@ impl Viewer {
         let went = ui.tapped(key).is_some();
         let down = ui.pressed(key);
         ui.p.icon(34.0 - down * 4.0, 66.0, icons::BACK, 28.0, t.ink);
+        let taste = &mut ui.system.taste;
+        let is_wall = (taste.picture.as_ref()).is_some_and(|there| there.id() == photo.id());
+        let label = if is_wall {
+            "This is your wallpaper"
+        } else {
+            "Use as wallpaper"
+        };
+        let r = Rect::new(WIDTH / 2.0 - 112.0, HEIGHT - 92.0, 224.0, 50.0);
+        let style = if is_wall { Style::Quiet } else { Style::Accent };
+        if ui.button(nth(page, 3), r, label, style) && !is_wall {
+            ui.system.taste.picture = Some(Arc::clone(photo));
+            ui.system.taste.picture_path = Some(path.clone());
+            ui.feel(Feel::Click);
+        }
         went
     }
 }

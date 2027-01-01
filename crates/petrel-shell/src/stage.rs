@@ -7,12 +7,17 @@ use std::path::Path;
 use petrel_motion::{Spring, VelocityTracker, project, rubber_band};
 use petrel_render::{Align, Behind, Glass, Look, Painter, Rect, Veil, mix, rgb};
 
-use crate::apps::{self, ALL, APPS, App, CLOCK, FILES, SETTINGS, time_left};
+use crate::apps::{self, ALL, APPS, App, CLOCK, FILES, SETTINGS, WEATHER, WEB, time_left};
 use crate::controls::{self, Controls, Part};
-use crate::home::{Home, TILE};
+use crate::find::{Find, TRAVEL};
+use crate::home::Home;
 use crate::keyboard::Keyboard;
-use crate::system::{Charge, LIGHTS, Link, Request, System, Timer};
-use crate::ui::{Feel, Memory, Style, Theme, Ui, id, nth};
+use crate::marking;
+use crate::notices::{Goal, IN_CONTROLS, ON_LOCK, Scene};
+use crate::shortcuts::{CORNERS, PLACES, Shortcut};
+use crate::system::{Bell, Charge, LIGHTS, Link, Request, System, Timer};
+use crate::taste::CLOCKS;
+use crate::ui::{Feel, Kind, Memory, Style, Theme, Ui, id, nth};
 use crate::wifi::fit;
 use crate::{
     BOLD, FOAM, HEAVY, HEIGHT, INK, MARGIN, MEDIUM, WIDTH, ease, faded, icons, lerp, part, time,
@@ -112,8 +117,17 @@ enum Grip {
         up: Option<bool>,
     },
     Home,
+    /// The pages of the home screen.
+    Pages {
+        from: f64,
+    },
     /// From the bottom edge of the home screen.
     Rise,
+    /// The page that searches. `edge` is whether it was taken at the bottom edge.
+    Find {
+        from: f64,
+        edge: bool,
+    },
 }
 
 struct Touch {
@@ -136,6 +150,12 @@ pub(crate) struct Stage {
     /// The apps that were opened, the newest last.
     row: Vec<usize>,
     home: Home,
+    /// How wide the tiles there are, and the radius of their corners.
+    tile: (f32, f32),
+    /// Apps fade instead of flying.
+    calm: bool,
+    /// A finger that came down on an icon. It may turn the page or bring the controls all the same.
+    on_icon: Option<(usize, f32, f32, f64)>,
     /// 0 locked, 1 unlocked.
     lock: Spring,
     /// 1 while it asks for the passcode.
@@ -147,8 +167,28 @@ pub(crate) struct Stage {
     pull: Spring,
     pub controls: Controls,
     keyboard: Keyboard,
+    /// The keyboard is on the home screen, for the name of a folder.
+    names_folder: bool,
     /// The message at the top that something is over.
     alert: Spring,
+    /// The app whose passcode was typed. It is asked for again once that app is left.
+    cleared: Option<usize>,
+    /// The app that the passcode of the lock screen was typed for.
+    passed: Option<usize>,
+    /// When and where the last tap was that hit nothing.
+    tapped: Option<(f64, f32, f32)>,
+    /// Where a notice leads that was tapped before the passcode was typed.
+    then: Goal,
+    /// How many wrong passcodes were typed in a row, and until when there is no other try.
+    wrong: u32,
+    barred: f64,
+    /// What rings, or did last.
+    bell: Bell,
+    /// How far the page is there that searches.
+    search: Spring,
+    find: Find,
+    /// It was just opened.
+    begins: bool,
     /// The small sign at the top that something still runs.
     pill: Spring,
     /// What the held power key offers.
@@ -183,17 +223,36 @@ fn past(v: f64, room: f64) -> f64 {
     }
 }
 
-/// A small battery and its level, ending at `right`. Returns where it begins.
 /// Whose touches and pages are whose.
 fn scope(i: usize) -> crate::ui::Id {
     nth(id("app"), i)
 }
 
-fn battery(ui: &mut Ui, right: f32, charge: Charge, color: petrel_render::Color) -> f32 {
+/// How large the shortcuts on the lock screen are.
+const CORNER: f32 = 54.0;
+
+fn corner(place: usize) -> (f32, f32) {
+    let x = if place == CORNERS { 52.0 } else { WIDTH - 52.0 };
+    (x, HEIGHT - 62.0)
+}
+
+/// How many wrong passcodes in a row are for free.
+const TRIES: u32 = 5;
+
+/// A small battery and its level, ending at `right`. Returns where it begins.
+fn battery(
+    ui: &mut Ui,
+    right: f32,
+    charge: Charge,
+    color: petrel_render::Color,
+    percent: bool,
+    saves: bool,
+) -> f32 {
     let body = Rect::new(right - 27.0, 22.5, 24.0, 13.0);
     let level = f32::from(charge.percent.min(100)) / 100.0;
     let fill = match charge {
         Charge { charging: true, .. } => rgb(0x3FBF7F, 1.0),
+        _ if saves => rgb(0xE5B23C, 1.0),
         Charge { percent, .. } if percent <= 15 => rgb(0xFF7A4D, 1.0),
         _ => color,
     };
@@ -203,6 +262,9 @@ fn battery(ui: &mut Ui, right: f32, charge: Charge, color: petrel_render::Color)
     let full = Rect::new(body.x + 2.0, body.y + 2.0, body.w - 4.0, body.h - 4.0);
     let part = Rect::new(full.x, full.y, (full.w * level).max(2.5), full.h);
     ui.p.shape(part, Look::paint(fill, 2.2_f32.min(part.w / 2.0)));
+    if !percent {
+        return body.x;
+    }
     let text = format!("{}%", charge.percent);
     ui.p.text(body.x - 6.0, 34.0, &text, 14.0, BOLD, color, Align::Right);
     body.x - 6.0 - ui.p.width(&text, 14.0, BOLD)
@@ -227,6 +289,9 @@ impl Stage {
             front: 0,
             row: Vec::new(),
             home: Home::new(),
+            tile: (64.0, 21.0),
+            calm: false,
+            on_icon: None,
             lock: Spring::new(0.0, 0.42, 1.0),
             pad: Spring::new(0.0, 0.36, 0.95),
             typed: String::new(),
@@ -234,7 +299,18 @@ impl Stage {
             pull: Spring::new(0.0, 0.36, 0.88),
             controls: Controls::new(),
             keyboard: Keyboard::new(),
+            names_folder: false,
             alert: Spring::new(0.0, 0.42, 0.78),
+            then: None,
+            cleared: None,
+            passed: None,
+            tapped: None,
+            wrong: 0,
+            barred: 0.0,
+            bell: Bell::Timer,
+            search: Spring::new(0.0, 0.36, 0.92),
+            find: Find::default(),
+            begins: false,
             pill: Spring::new(0.0, 0.36, 0.8),
             menu: Spring::new(0.0, 0.36, 1.0),
             wake: Spring::new(1.0, 0.34, 1.0),
@@ -258,6 +334,122 @@ impl Stage {
 
     pub fn unlock(&mut self) {
         self.lock.set_target(1.0);
+    }
+
+    /// Goes where a notice leads. With a passcode, that has to be typed first.
+    pub fn follow(&mut self, goal: Goal, system: &mut System) {
+        if self.lock.target() == 1.0 {
+            system.visit = goal;
+        } else if system.passcode.is_some() {
+            self.then = goal;
+            self.pad.release(0.0);
+            self.pad.set_target(1.0);
+        } else {
+            self.lock.release(0.0);
+            self.lock.set_target(1.0);
+            system.visit = goal;
+        }
+    }
+
+    /// Does what was chosen for a place. An app on the lock screen asks for the passcode first.
+    pub fn run(&mut self, place: usize, system: &mut System) {
+        match system.shortcuts.of[place] {
+            Shortcut::Torch if system.can_light => system.torch = !system.torch,
+            Shortcut::App(app) => {
+                // Whatever is in front makes way.
+                self.pull.set_target(0.0);
+                self.search.set_target(0.0);
+                self.follow(Some((app, None)), system);
+            }
+            _ => {}
+        }
+    }
+
+    /// The shortcut in a corner of the lock screen under a finger.
+    fn corner(&self, system: &System, x: f32, y: f32) -> Option<usize> {
+        let free = self.pad.target() == 0.0 && self.pad.value() < 0.3;
+        let hit = |&place: &usize| {
+            let (cx, cy) = corner(place);
+            (x - cx).hypot(y - cy) < CORNER / 2.0 + 8.0
+        };
+        let places = (CORNERS..PLACES.len()).filter(|_| free);
+        let mut there = places.filter(|&i| system.shortcuts.of[i].icon(system).is_some());
+        there.find(hit)
+    }
+
+    /// A tap where nothing is. The second one shortly after the first switches the screen off.
+    fn tap_nothing(&mut self, system: &mut System, (x, y): (f32, f32), time: f64) {
+        let last = self.tapped.take();
+        let twice = last
+            .is_some_and(|(since, x0, y0)| time - since < 0.35 && (x - x0).hypot(y - y0) < 48.0);
+        if !system.shortcuts.taps {
+        } else if twice {
+            system.requests.push(Request::ScreenOff);
+        } else {
+            self.tapped = Some((time, x, y));
+        }
+    }
+
+    /// Where notices are now.
+    pub fn notices(&self, system: &System) -> Scene {
+        let pull = (self.pull.value() as f32).clamp(0.0, 1.0);
+        let free = self.alert.target() == 0.0 && self.menu.target() == 0.0;
+        if pull > 0.0 || self.pull.target() == 1.0 {
+            return Scene {
+                top: IN_CONTROLS + (self.pull.value() as f32 - 1.0).max(0.0) * 80.0,
+                come: part(pull, 0.45, 1.0),
+                open: free && self.pull.target() == 1.0 && pull > 0.8,
+                banner: false,
+                clears: true,
+            };
+        }
+        let lock = self.lock.value() as f32;
+        let shows = system.taste.tells_locked;
+        let pad = part(self.pad.value() as f32, 0.0, 0.5);
+        let locked = self.lock.target() == 0.0;
+        Scene {
+            top: ON_LOCK,
+            come: if shows {
+                (1.0 - part(lock, 0.08, 0.5))
+                    * (1.0 - pad)
+                    * self.wake.value().clamp(0.0, 1.0) as f32
+            } else {
+                0.0
+            },
+            open: free && shows && locked && self.pad.target() == 0.0,
+            banner: free && !locked,
+            clears: false,
+        }
+    }
+
+    pub fn places(&self) -> impl Iterator<Item = usize> {
+        self.home.places()
+    }
+
+    pub fn folders(&self) -> impl Iterator<Item = (usize, &str, &[usize])> {
+        self.home.folders()
+    }
+
+    pub fn restore_folders(&mut self, folders: Vec<(usize, String, Vec<usize>)>) {
+        self.home.restore_folders(folders);
+    }
+
+    /// Some weather, for pictures.
+    pub fn pose_sky(&mut self) {
+        self.apps[WEATHER].pose("weather-places");
+    }
+
+    /// What apps want to have back after the interface began anew.
+    pub fn kept(&self) -> impl Iterator<Item = (usize, String)> {
+        let apps = self.apps.iter().take(APPS.len()).enumerate();
+        apps.map(|(i, app)| (i, app.keep()))
+    }
+
+    pub fn restore(&mut self, places: &[(usize, usize)], kept: &[String]) {
+        self.home.restore(places);
+        for (app, kept) in self.apps.iter_mut().zip(kept) {
+            app.restore(kept);
+        }
     }
 
     pub fn launch(&mut self, i: usize) {
@@ -288,6 +480,8 @@ impl Stage {
             "power menu"
         } else if self.pull.target() == 1.0 {
             "controls"
+        } else if self.search.target() == 1.0 {
+            "search"
         } else if self.pad.target() == 1.0 {
             "passcode"
         } else if self.lock.target() == 0.0 {
@@ -310,9 +504,11 @@ impl Stage {
                 &mut self.pad,
                 &mut self.pull,
                 &mut self.rise,
+                &mut self.search,
             ];
             own.into_iter().for_each(|spring| spring.release(0.0));
             self.release(0.0, 0.0, 0.0);
+            self.home.settle();
             self.controls.let_go();
             // The app may have been caught while it opened, and others have come in beside it.
             let front = &mut self.windows[self.front];
@@ -327,14 +523,18 @@ impl Stage {
         }
     }
 
-    pub fn lock(&mut self) {
+    pub fn lock(&mut self, system: &System) {
         self.touch = None;
         self.controls.let_go();
+        self.home.settle();
+        self.home.finish(system);
         self.lock.jump(0.0);
         self.pad.jump(0.0);
         self.rise.jump(0.0);
         self.pull.jump(0.0);
+        self.search.jump(0.0);
         self.menu.jump(0.0);
+        self.then = None;
         self.typed.clear();
         let open = self.opened();
         for (i, window) in self.windows.iter_mut().enumerate() {
@@ -388,6 +588,8 @@ impl Stage {
             }
         }
         self.front = i;
+        self.typed.clear();
+        self.cleared = self.passed.take().filter(|&app| app == i);
         self.apps[i].opened();
         self.row.retain(|&app| app != i);
         self.row.push(i);
@@ -410,7 +612,10 @@ impl Stage {
     /// The app flies back to its icon, and those beside it move out. Cards all fly to their icons.
     fn go_home(&mut self, memory: &mut Memory, velocity: f64) {
         memory.focus = None;
-        let cards = self.windows[self.front].lift.target() == 1.0;
+        let front = &self.windows[self.front];
+        let cards = front.lift.target() == 1.0;
+        self.home
+            .turn_to(self.front, front.open.value() >= 1.0 && !cards);
         for (i, window) in self.windows.iter_mut().enumerate() {
             if !window.stays() {
                 continue;
@@ -499,12 +704,19 @@ impl Stage {
     /// What apps asked for while they were drawn.
     pub fn after(&mut self, memory: &mut Memory, system: &mut System) {
         let lit = self.wake.value() > 0.002;
+        let sky = system.sky.clone();
         for app in &mut self.apps {
             app.after(system, lit);
         }
-        let over = std::mem::take(&mut system.android.over);
-        if over && self.opened() && apps::slot(self.front).is_some() {
-            self.go_home(memory, 0.0);
+        memory.moving |= sky != system.sky; // the home screen shows it
+        for i in std::mem::take(&mut system.android.over) {
+            if self.opened() && self.front == i {
+                self.go_home(memory, 0.0);
+                // It ended by itself, so there is nothing to come back to.
+                self.row.retain(|&app| app != i);
+            } else {
+                self.forget(i);
+            }
             memory.wake();
         }
         if let Some(i) = system.android.leaves.take() {
@@ -517,6 +729,18 @@ impl Stage {
             memory.wake();
         }
         if let Some(i) = system.android.opens.take() {
+            self.open(i);
+            memory.wake();
+        }
+        // Whoever leaves an app has to type its passcode again.
+        let stays = self.opened() && !self.overview() && self.lock.target() == 1.0;
+        self.cleared.take_if(|app| !stays || *app != self.front);
+        if let Some((i, page)) = system.visit.take() {
+            if let Some(page) = page {
+                self.apps[i].visit(&page);
+            }
+            self.pull.release(0.0);
+            self.pull.set_target(0.0);
             self.open(i);
             memory.wake();
         }
@@ -545,7 +769,14 @@ impl Stage {
 
     /// Whether everything that moves was moved for `dt` seconds. False once it all rests.
     pub fn advance(&mut self, dt: f64, system: &System) -> bool {
-        let rings = matches!(system.timer, Timer::Rings { .. });
+        let wide = system.taste.tile();
+        self.tile = (wide, system.taste.radius(wide));
+        self.calm = system.calm;
+        let bell = system.bell();
+        let rings = bell.is_some();
+        if let Some((bell, _)) = bell {
+            self.bell = bell;
+        }
         self.alert.set_target(f64::from(u8::from(rings)));
         let runs = system.stopwatch.since.is_some() || matches!(system.timer, Timer::Runs { .. });
         let in_clock = self.opened() && self.front == CLOCK && !self.overview();
@@ -559,6 +790,7 @@ impl Stage {
             &mut self.pad,
             &mut self.rise,
             &mut self.pull,
+            &mut self.search,
             &mut self.alert,
             &mut self.pill,
             &mut self.menu,
@@ -629,6 +861,15 @@ impl Stage {
                     }
                 }
             }
+        } else if self.search.target() == 1.0 && y >= 52.0 {
+            let edge = y > HEIGHT - EDGE;
+            if !edge && memory.down(finger, x, y, time) {
+                return;
+            }
+            Grip::Find {
+                from: self.search.value(),
+                edge,
+            }
         } else if self.pad.target() == 1.0 {
             if memory.down(finger, x, y, time) {
                 return;
@@ -658,9 +899,19 @@ impl Stage {
                 memory.down(finger, x, y, time);
                 return;
             }
+        } else if self.home.is_open() {
+            // Only the folder can be touched. From the edge, a finger closes it.
+            if y > HEIGHT - EDGE {
+                memory.focus = None;
+                self.home.shut(false);
+            } else {
+                memory.down(finger, x, y, time);
+            }
+            return;
         } else if y > HEIGHT - EDGE {
             Grip::Rise
         } else if memory.down(finger, x, y, time) {
+            self.on_icon = Some((finger, x, y, time));
             return;
         } else {
             Grip::Home
@@ -671,6 +922,7 @@ impl Stage {
             Grip::Lock { .. } if system.passcode.is_some() => {}
             Grip::Lock { from } => self.lock.hold(from),
             Grip::Pull { from, .. } => self.pull.hold(from),
+            Grip::Find { from, .. } => self.search.hold(from),
             Grip::App | Grip::Cards { .. } => {
                 memory.let_go(time);
                 let app = matches!(grip, Grip::App);
@@ -716,7 +968,26 @@ impl Stage {
         time: f64,
     ) {
         if memory.moved(finger, x, y, time) {
-            return;
+            let started = self.on_icon.filter(|on| on.0 == finger);
+            let Some((_, x0, y0, since)) = started.filter(|_| memory.give_up(finger, x, y)) else {
+                return;
+            };
+            self.on_icon = None;
+            if self.touch.is_none() && !self.opened() && self.lock.target() == 1.0 {
+                let (mut vx, mut vy) = (VelocityTracker::new(), VelocityTracker::new());
+                vx.add(since, f64::from(x0));
+                vy.add(since, f64::from(y0));
+                self.touch = Some(Touch {
+                    finger,
+                    x0,
+                    y0,
+                    since,
+                    moved: true,
+                    grip: Grip::Home,
+                    vx,
+                    vy,
+                });
+            }
         }
         let Some(touch) = &mut self.touch else {
             return;
@@ -769,6 +1040,23 @@ impl Stage {
                 };
                 self.pull.hold(self.pull.value());
             }
+            Grip::Home if -my > 14.0 && -my > mx.abs() => {
+                touch.y0 = y;
+                let from = self.search.value();
+                touch.grip = Grip::Find { from, edge: false };
+                self.search.hold(from);
+            }
+            Grip::Find { from, edge } => {
+                let way = if edge { -my.abs() } else { -my };
+                self.search.hold(past(from + way / TRAVEL, 0.1).max(0.0));
+            }
+            Grip::Home if mx.abs() > 12.0 && mx.abs() > my.abs() => {
+                touch.x0 = x;
+                touch.grip = Grip::Pages {
+                    from: self.home.page(),
+                };
+            }
+            Grip::Pages { from } => self.home.swipe(system, from, mx),
             Grip::Rise if !self.row.is_empty() => {
                 let near = part(-my as f32, 0.0, RISE);
                 self.rise.hold(f64::from(near));
@@ -861,6 +1149,7 @@ impl Stage {
         time: f64,
         cancelled: bool,
     ) {
+        self.on_icon.take_if(|on| on.0 == finger);
         if memory.up(finger, time, cancelled) {
             return;
         }
@@ -882,6 +1171,16 @@ impl Stage {
         let tapped = !touch.moved && !cancelled;
         match touch.grip {
             Grip::Lock { .. } => {
+                if tapped {
+                    match self.corner(system, touch.x0, touch.y0) {
+                        Some(place) => {
+                            memory.feels.push(Feel::Click);
+                            self.run(place, system);
+                            return;
+                        }
+                        None => self.tap_nothing(system, (touch.x0, touch.y0), time),
+                    }
+                }
                 if system.passcode.is_some() {
                     settle(&mut self.pad, -vy / LOCK_TRAVEL);
                     self.typed.clear();
@@ -891,6 +1190,7 @@ impl Stage {
             }
             Grip::Pad => {
                 if tapped || vy > 200.0 {
+                    self.then = None;
                     self.pad.set_target(0.0);
                 }
             }
@@ -902,6 +1202,9 @@ impl Stage {
                         match self.controls.toggle(system, i, (touch.x0, touch.y0)) {
                             Some(Request::Lock) => {
                                 self.lock.set_target(0.0);
+                                // It would be in front of the lock screen.
+                                self.search.release(0.0);
+                                self.search.set_target(0.0);
                                 self.pull.release(0.0);
                                 self.pull.set_target(0.0);
                                 return;
@@ -910,7 +1213,9 @@ impl Stage {
                         }
                     }
                 }
-                if tapped {
+                if tapped && part == Some(Part::Battery) && self.lock.target() == 1.0 {
+                    self.settings("battery");
+                } else if tapped {
                     self.pull.release(0.0);
                     let stay = part.is_some() && from > 0.5;
                     self.pull.set_target(f64::from(u8::from(stay)));
@@ -945,7 +1250,7 @@ impl Stage {
                 match card.filter(|_| up == Some(true)) {
                     Some(i) => {
                         let goes = self.windows[i].y.value() + project(vy, FLICK);
-                        if goes < -170.0 {
+                        if goes < -170.0 && !cancelled {
                             memory.feels.push(Feel::Click);
                             self.close(i, vy);
                             if self.row.is_empty() {
@@ -965,8 +1270,30 @@ impl Stage {
                 }
             }
             Grip::Rise => self.rise.release(0.0),
+            Grip::Find { .. } if tapped => {
+                self.search.release(0.0);
+                self.stop_search(memory);
+            }
+            Grip::Find { edge, .. } => {
+                let speed = if edge { -vy.abs() } else { -vy };
+                let was = self.search.target() == 1.0;
+                settle(&mut self.search, speed / TRAVEL);
+                if self.search.target() == 0.0 {
+                    self.stop_search(memory);
+                } else if !was {
+                    self.begins = true;
+                }
+            }
+            Grip::Pages { from } => self.home.let_go(system, from, vx),
+            Grip::Home if tapped => self.tap_nothing(system, (touch.x0, touch.y0), time),
             Grip::Home => {}
         }
+    }
+
+    fn stop_search(&mut self, memory: &mut Memory) {
+        self.search.set_target(0.0);
+        self.begins = false;
+        memory.focus = None;
     }
 
     /// Takes the app as the front one that a flick would bring to the middle.
@@ -1038,14 +1365,15 @@ impl Stage {
         };
         let Grip::Pull {
             from: 0.5..,
-            part: Some(Part::Toggle(tile)),
+            part: Some(part),
         } = touch.grip
         else {
             return;
         };
-        let page = match tile {
-            controls::WIFI => "wifi",
-            controls::BLUETOOTH => "bluetooth",
+        let page = match part {
+            Part::Toggle(controls::WIFI) => "wifi",
+            Part::Toggle(controls::BLUETOOTH) => "bluetooth",
+            Part::Toggle(controls::SAVER) | Part::Battery => "battery",
             _ => return,
         };
         if touch.moved || self.lock.target() == 0.0 {
@@ -1056,12 +1384,19 @@ impl Stage {
             return;
         }
         self.touch = None;
-        self.controls.press(tile, false);
+        if let Part::Toggle(tile) = part {
+            self.controls.press(tile, false);
+        }
+        self.settings(page);
+        ui.feel(Feel::Click);
+    }
+
+    /// Opens a page of the settings.
+    fn settings(&mut self, page: &str) {
         self.pull.release(0.0);
         self.pull.set_target(0.0);
         self.apps[SETTINGS].visit(page);
         self.open(SETTINGS);
-        ui.feel(Feel::Click);
     }
 
     // Drawing
@@ -1073,7 +1408,12 @@ impl Stage {
         let a = open.clamp(0.0, 1.0);
         let lift = window.lift.value() as f32;
         let place = window.place.value() as f32;
-        let icon = self.home.icon(i).scaled(back, center);
+        let icon = if self.calm {
+            // It comes where it stays, and only fades.
+            Rect::new(0.0, 0.0, WIDTH, HEIGHT).scaled(0.94, (WIDTH / 2.0, HEIGHT / 2.0))
+        } else {
+            self.home.icon(i, self.tile.0).scaled(back, center)
+        };
         let (beside, size) = window.beside();
         let (cx, cy) = icon.center();
         let w = lerp(icon.w, WIDTH * size, open).max(20.0);
@@ -1082,7 +1422,15 @@ impl Stage {
         let y = lerp(cy, HEIGHT / 2.0 + window.y.value() as f32, open);
         // Square corners only when it fills the screen.
         let apart = part(place.abs(), 0.0, 0.06).max(part(lift, 0.0, 0.10));
-        let round = lerp(21.0 * back, 44.0 * size, part(a, 0.0, 0.6));
+        let round = lerp(
+            if self.calm {
+                44.0
+            } else {
+                self.tile.1 * icon.w / self.tile.0
+            },
+            44.0 * size,
+            part(a, 0.0, 0.6),
+        );
         let radius = round * (1.0 - part(a, 0.97, 1.0) * (1.0 - apart));
         (Rect::new(x - w / 2.0, y - h / 2.0, w, h), radius)
     }
@@ -1108,10 +1456,11 @@ impl Stage {
 
     pub fn world(&mut self, p: &mut Painter, memory: &mut Memory, system: &mut System, t: Theme) {
         let ui = &mut Ui::new(p, memory, system, t, id("stage"), false);
-        let blur = ui.system.blur;
+        let blur = ui.system.blurs();
         let lock = self.lock.value() as f32;
         let pad = self.pad.value() as f32;
-        let pull = (self.pull.value() as f32).clamp(0.0, 1.0);
+        // Both come in front of everything.
+        let pull = self.pull.value().max(self.search.value()).clamp(0.0, 1.0) as f32;
         let l = lock.clamp(0.0, 1.0);
         let shown = ease(part(lock, 0.30, 1.0));
         let a = self.most_open().clamp(0.0, 1.0) * shown;
@@ -1166,6 +1515,9 @@ impl Stage {
                 .show(ui, part(lock, 0.30, 1.0), written, front, away);
         });
         ui.deaf = false;
+        if covered {
+            self.home.shut(true);
+        }
 
         if !covered && blur {
             // The look moves from the lock screen to what is behind it, and focuses there.
@@ -1189,13 +1541,28 @@ impl Stage {
             // The front one last. Apps that close are in front of cards.
             let others = (0..ALL).filter(|&i| i != self.front);
             for i in others.chain([self.front]).collect::<Vec<_>>() {
-                if self.windows[i].open.value() > 0.002 {
-                    self.app(ui, i, (back, center), pull);
+                let open = self.windows[i].open.value() as f32;
+                if open > 0.002 {
+                    let come = if self.calm { part(open, 0.0, 0.8) } else { 1.0 };
+                    ui.group((0.0, 0.0), 1.0, (0.0, 0.0), come, |ui| {
+                        self.app(ui, i, (back, center), pull);
+                    });
                 }
             }
             self.close_all(ui, cards);
         });
         ui.scope = id("stage");
+        self.names_folder |= self.home.is_naming();
+        if self.names_folder {
+            ui.front = true;
+            if Keyboard::hides(ui) {
+                ui.unfocus();
+            }
+            marking::show(ui);
+            self.keyboard.show(ui);
+            ui.front = false;
+            self.names_folder = self.home.is_naming() || ui.memory.board.value() > 0.002;
+        }
         if let Some(i) = tapped {
             self.open(i);
         }
@@ -1208,7 +1575,9 @@ impl Stage {
     fn cover(&self, p: &mut Painter, rise: f32, back: (f32, (f32, f32))) {
         let mut largest = (0.0, Rect::default());
         for i in 0..ALL {
-            if self.windows[i].open.value() <= 0.002 {
+            let open = self.windows[i].open.value();
+            // What fades lets through what is behind.
+            if open <= 0.002 || self.calm && open < 0.995 {
                 continue;
             }
             let (frame, radius) = self.shape(i, back);
@@ -1247,6 +1616,28 @@ impl Stage {
             |ui| {
                 let color = faded(FOAM, clear);
                 ui.p.text(34.0, 252.0, &day, 21.0, MEDIUM, color, Align::Left);
+                // The alarm that comes within a day.
+                let wall = ui.system.wall.unwrap_or(0);
+                let next = ui.system.alarms.next(wall);
+                if let Some(next) = next.filter(|next| next - wall < 86_400) {
+                    let x = 34.0 + ui.p.width(&day, 21.0, MEDIUM) + 26.0;
+                    ui.p.icon(x, 245.0, icons::BELL, 19.0, color);
+                    let text = time::minute(next, ui.system.long_hours);
+                    ui.p.text(x + 14.0, 252.0, &text, 21.0, MEDIUM, color, Align::Left);
+                }
+                let message = fit(ui.p, &ui.system.taste.message, 17.0, MEDIUM, WIDTH - 68.0);
+                let soft = faded(FOAM, 0.85 * clear);
+                ui.p.text(34.0, 280.0, &message, 17.0, MEDIUM, soft, Align::Left);
+                // What comes next is private in the same way as notices.
+                let long = ui.system.long_hours;
+                let tells = ui.system.taste.tells_locked && !ui.system.is_private(apps::CALENDAR);
+                let next = ui.system.events.next_text(wall, long);
+                if let Some((text, _)) = next.filter(|_| tells) {
+                    let y = if message.is_empty() { 280.0 } else { 306.0 };
+                    ui.p.icon(43.0, y - 6.0, icons::CALENDAR, 18.0, soft);
+                    let text = fit(ui.p, &text, 17.0, MEDIUM, WIDTH - 98.0);
+                    ui.p.text(60.0, y, &text, 17.0, MEDIUM, soft, Align::Left);
+                }
                 let soft = faded(FOAM, 0.75 * clear);
                 let y = HEIGHT - 44.0;
                 ui.p.text(
@@ -1258,6 +1649,7 @@ impl Stage {
                     soft,
                     Align::Center,
                 );
+                self.corners(ui, clear);
                 if pad > 0.002 {
                     self.ask(ui, pad);
                 }
@@ -1265,35 +1657,123 @@ impl Stage {
         );
     }
 
+    /// Two round shortcuts at the bottom of the lock screen.
+    fn corners(&mut self, ui: &mut Ui, clear: f32) {
+        let held = self
+            .touch
+            .as_ref()
+            .filter(|touch| matches!(touch.grip, Grip::Lock { .. }) && !touch.moved);
+        let held = held.and_then(|touch| self.corner(ui.system, touch.x0, touch.y0));
+        for place in CORNERS..PLACES.len() {
+            let shortcut = ui.system.shortcuts.of[place];
+            let Some(icon) = shortcut.icon(ui.system) else {
+                continue;
+            };
+            let key = nth(id("corner"), place);
+            let down = ui.to(key, f32::from(u8::from(held == Some(place))), 0.12, 1.0);
+            let lit = shortcut == Shortcut::Torch && ui.system.torch;
+            let lit = ui.to(nth(key, 1), f32::from(u8::from(lit)), 0.2, 1.0);
+            let (x, y) = corner(place);
+            let size = CORNER * (1.0 - 0.08 * down);
+            let r = Rect::new(x - size / 2.0, y - size / 2.0, size, size);
+            let back = faded(FOAM, lerp(0.16, 0.95, lit.max(down * 0.2)) * clear);
+            ui.p.shape(r, Look::paint(back, size / 2.0));
+            let color = mix(FOAM, rgb(0x0A222C, 1.0), lit);
+            ui.p.icon(x, y, icon, 25.0, faded(color, clear));
+        }
+    }
+
     fn ask(&mut self, ui: &mut Ui, pad: f32) {
         let come = ease(pad.clamp(0.0, 1.0));
         let deaf = ui.deaf;
         ui.deaf |= self.pad.target() == 0.0;
         ui.group((0.0, (1.0 - pad) * 130.0), 1.0, (0.0, 0.0), come, |ui| {
-            let x = WIDTH / 2.0;
-            let key = nth(controls::PAD, 1);
-            ui.p.text(x, 296.0, "Passcode", 19.0, MEDIUM, FOAM, Align::Center);
-            controls::dots(ui, key, (x, 334.0), self.typed.len(), FOAM);
-            let pressed = controls::pad(ui, controls::PAD, 382.0, faded(FOAM, 0.16), FOAM);
-            match pressed {
-                Some('<') => {
-                    self.typed.pop();
-                }
-                Some(digit) if self.typed.len() < 4 => self.typed.push(digit),
-                _ => {}
-            }
-            if self.typed.len() == 4 {
-                if ui.system.passcode.as_ref() == Some(&self.typed) {
-                    self.pad.set_target(0.0);
-                    self.lock.set_target(1.0);
-                } else {
-                    ui.feel(Feel::Heavy);
-                    ui.kick(nth(key, 99), 1100.0);
-                }
-                self.typed.clear();
+            if self.passcode(ui, FOAM, 0.16) {
+                self.pad.set_target(0.0);
+                self.lock.set_target(1.0);
+                // It counts for what comes next, too.
+                self.cleared = self.opened().then_some(self.front);
+                self.passed = self.then.as_ref().map(|then| then.0);
+                ui.system.visit = self.then.take();
             }
         });
         ui.deaf = deaf;
+    }
+
+    /// Dots and keys for the passcode. True once it was typed.
+    fn passcode(&mut self, ui: &mut Ui, ink: petrel_render::Color, fill: f32) -> bool {
+        let x = WIDTH / 2.0;
+        let key = nth(controls::PAD, 1);
+        let long = ui.system.passcode.as_ref().map_or(4, String::len);
+        ui.p.text(x, 296.0, "Passcode", 19.0, MEDIUM, ink, Align::Center);
+        controls::dots(ui, key, (x, 334.0), (self.typed.len(), long), ink);
+        let wait = self.barred - ui.now();
+        if wait > 0.0 {
+            ui.each_second();
+            let text = format!("Too many tries. Wait {}", time_left(wait));
+            let soft = faded(ink, 0.8);
+            ui.p.text(x, 366.0, &text, 15.0, MEDIUM, soft, Align::Center);
+        }
+        let free = ui.to(nth(key, 98), f32::from(u8::from(wait <= 0.0)), 0.3, 1.0);
+        let mut pressed = Vec::new();
+        ui.group((0.0, 0.0), 1.0, (0.0, 0.0), lerp(0.55, 1.0, free), |ui| {
+            pressed = controls::pad(ui, controls::PAD, 382.0, faded(ink, fill), ink);
+        });
+        // Its keys still catch fingers, which would put it away otherwise.
+        for key in pressed.into_iter().filter(|_| wait <= 0.0) {
+            match key {
+                '<' => {
+                    self.typed.pop();
+                }
+                digit if self.typed.len() < long => self.typed.push(digit),
+                _ => {}
+            }
+        }
+        if self.typed.len() < long {
+            return false;
+        }
+        let typed = std::mem::take(&mut self.typed);
+        if ui.system.passcode.as_ref() == Some(&typed) {
+            (self.wrong, self.barred) = (0, 0.0);
+            return true;
+        }
+        self.wrong += 1;
+        if self.wrong >= TRIES {
+            // Half a minute, and twice as long after every other wrong one.
+            let more = (self.wrong - TRIES).min(5);
+            self.barred = ui.now() + 30.0 * f64::from(1 << more);
+        }
+        ui.feel(Feel::Heavy);
+        ui.kick(nth(key, 99), 1100.0);
+        false
+    }
+
+    /// What an app that asks for the passcode shows until it was typed, also as a card.
+    fn locked_app(&mut self, ui: &mut Ui, i: usize, info: &apps::Face) {
+        let t = ui.theme;
+        let all = Rect::new(0.0, 0.0, WIDTH, HEIGHT);
+        ui.p.shape(all, Look::paint(t.paper, 0.0));
+        ui.hot(id("cover"), all, Kind::Wall);
+        let (x, y) = (WIDTH / 2.0, 176.0);
+        let tile = Rect::new(x - 32.0, y - 32.0, 64.0, 64.0);
+        let skin = apps::skin(ui.system, info, tile.w, false);
+        apps::tile(ui.p, info, tile, skin, 1.0);
+        let text = format!("{} is locked", info.name);
+        let text = fit(ui.p, &text, 19.0, MEDIUM, WIDTH - 60.0);
+        ui.p.text(x, 248.0, &text, 19.0, MEDIUM, t.soft, Align::Center);
+        let asks = i == self.front && !self.overview();
+        let come = ui.to(id("cover pad"), f32::from(u8::from(asks)), 0.24, 1.0);
+        ui.group((0.0, 0.0), 1.0, (0.0, 0.0), come, |ui| {
+            if self.passcode(ui, t.ink, 0.08) {
+                self.cleared = Some(i);
+                ui.feel(Feel::Click);
+            }
+        });
+    }
+
+    #[cfg(test)]
+    pub fn is_cleared(&self, app: usize) -> bool {
+        self.cleared == Some(app)
     }
 
     /// An open app is its icon, only larger.
@@ -1309,7 +1789,8 @@ impl Stage {
         let front = i == self.front;
         let rests = window.place.value().abs() < 0.08 && lift < 0.04;
         let ready = front && a > 0.6 && window.open.target() == 1.0 && rests;
-        let locked = self.lock.target() == 0.0 || self.alert.target() == 1.0;
+        let hidden = self.alert.target() == 1.0 || self.menu.target() == 1.0;
+        let locked = self.lock.target() == 0.0 || hidden;
         let page = ease(part(a, 0.04, 0.34));
         if radius > 0.5 {
             let dark = rgb(0x02090D, 0.45 * part(a, 0.0, 0.3));
@@ -1319,25 +1800,26 @@ impl Stage {
             return;
         };
         let theme = ui.theme;
-        let tile = if info.stamp.is_some() {
-            FOAM
-        } else {
-            rgb(info.color, 1.0)
-        };
+        let tile = apps::color(ui.system, &info);
+        let wide = self.tile.0;
         let color = mix(tile, theme.paper, page);
         ui.p.shape(frame, Look::paint(color, radius));
         let (x, y) = frame.center();
         ui.group(
             (0.0, 0.0),
-            frame.w / TILE,
+            frame.w / wide,
             (x, y),
-            1.0 - part(a, 0.02, 0.26),
+            if self.calm {
+                0.0
+            } else {
+                1.0 - part(a, 0.02, 0.26)
+            },
             |ui| match &info.stamp {
                 Some(stamp) => {
-                    let r = Rect::new(x - TILE / 2.0, y - TILE / 2.0, TILE, TILE);
-                    ui.p.stamped(r.grow(-TILE * 0.13), TILE * 0.1, stamp);
+                    let r = Rect::new(x - wide / 2.0, y - wide / 2.0, wide, wide);
+                    ui.p.stamped(r.grow(-wide * 0.13), wide * 0.1, stamp);
                 }
-                None => ui.p.icon(x, y, info.icon, 32.0, FOAM),
+                None => ui.p.icon(x, y, info.icon, wide / 2.0, FOAM),
             },
         );
         ui.scope = scope(i);
@@ -1346,11 +1828,24 @@ impl Stage {
         ui.rounded(frame, radius, |ui| {
             let size = frame.w / WIDTH;
             ui.group((frame.x, frame.y), size, (0.0, 0.0), page, |ui| {
-                self.apps[i].show(ui);
+                let hides = ui.system.is_private(i) && self.cleared != Some(i);
+                let covers = ui.to(id("covers"), f32::from(u8::from(hides)), 0.24, 1.0);
+                if hides && front {
+                    ui.memory.focus = None;
+                }
+                if covers < 0.998 && !hides {
+                    self.apps[i].show(ui);
+                }
+                if covers > 0.002 {
+                    ui.group((0.0, 0.0), 1.0, (0.0, 0.0), covers, |ui| {
+                        self.locked_app(ui, i, &info)
+                    });
+                }
                 if front {
                     if Keyboard::hides(ui) {
                         ui.unfocus();
                     }
+                    marking::show(ui);
                     self.keyboard.show(ui);
                 }
             });
@@ -1361,7 +1856,8 @@ impl Stage {
         let named = part(lift, 0.55, 1.0) * a;
         if named > 0.0 {
             let tile = Rect::new(frame.x + 6.0, frame.y - 40.0, 28.0, 28.0);
-            apps::tile(ui.p, &info, tile, 9.0, named);
+            let skin = apps::skin(ui.system, &info, tile.w, false);
+            apps::tile(ui.p, &info, tile, skin, named);
             let y = tile.center().1;
             let name = fit(ui.p, &info.name, 16.0, BOLD, frame.w - 60.0);
             let ink = faded(FOAM, named);
@@ -1393,7 +1889,10 @@ impl Stage {
 
     /// Whether something is in front of everything else.
     pub fn has_front(&self) -> bool {
-        self.pull.value() > 0.001 || self.alert.value() > 0.002 || self.menu.value() > 0.002
+        self.pull.value() > 0.001
+            || self.search.value() > 0.001
+            || self.alert.value() > 0.002
+            || self.menu.value() > 0.002
     }
 
     /// The controls and messages, over a blurred picture of the rest.
@@ -1402,16 +1901,24 @@ impl Stage {
         self.held_tile(ui);
         let pull = self.pull.value() as f32;
         let menu = (self.menu.value() as f32).clamp(0.0, 1.0);
-        let q = pull.clamp(0.0, 1.0).max(menu);
+        let search = (self.search.value() as f32).clamp(0.0, 1.0);
+        let q = pull.clamp(0.0, 1.0).max(menu).max(search);
         // White pages need more shade than the wallpaper does.
         let shade = lerp(0.40, 0.66, self.covered());
-        let shade = if ui.system.blur { shade } else { shade + 0.2 };
+        let shade = if ui.system.blurs() {
+            shade
+        } else {
+            shade + 0.2
+        };
         let near = soon(q);
         let veil = Veil {
             strength: near * BEHIND_FRONT,
             tint: rgb(0x04161E, near * shade),
         };
         ui.p.veil(Behind::Front, veil);
+        if search > 0.001 {
+            self.searching(ui, search, pull);
+        }
         if pull > 0.001 {
             let day = day(ui.system);
             self.controls.draw(ui.p, pull, &day);
@@ -1419,6 +1926,36 @@ impl Stage {
         self.status(ui);
         self.power_menu(ui, menu);
         self.ring(ui);
+    }
+
+    /// The page that searches comes from below, and makes way for the controls.
+    fn searching(&mut self, ui: &mut Ui, search: f32, pull: f32) {
+        let free = self.alert.target() == 0.0 && self.menu.target() == 0.0;
+        let free = free && self.lock.target() == 1.0;
+        let open = self.search.target() == 1.0 && self.pull.target() == 0.0 && free;
+        let accent = ui.theme.accent;
+        let theme = std::mem::replace(&mut ui.theme, Theme::new(1.0, accent));
+        ui.deaf = !open || pull > 0.1;
+        ui.front = true;
+        if std::mem::take(&mut self.begins) {
+            self.find.open(ui);
+        }
+        let come = ease(part(search, 0.1, 0.9)) * (1.0 - part(pull, 0.0, 0.4));
+        let mut goal = None;
+        ui.group((0.0, (1.0 - search) * 120.0), 1.0, (0.0, 0.0), come, |ui| {
+            goal = self.find.show(ui, &self.apps);
+        });
+        if Keyboard::hides(ui) {
+            ui.unfocus();
+        }
+        marking::show(ui);
+        self.keyboard.show(ui);
+        (ui.front, ui.deaf, ui.theme) = (false, false, theme);
+        if goal.is_some() {
+            ui.unfocus();
+            self.search.set_target(0.0);
+            ui.system.visit = goal;
+        }
     }
 
     /// The buttons come out of the edge where the power key is, one after the other.
@@ -1430,6 +1967,7 @@ impl Stage {
         ui.deaf = !open || self.alert.target() == 1.0;
         let all = id("power menu");
         let screen = Rect::new(0.0, 0.0, WIDTH, HEIGHT);
+        ui.hot_unseen(nth(all, 8), screen, Kind::Wall);
         let mut close = ui.tap(nth(all, 9), screen);
         ui.theme = Theme::new(1.0, ui.theme.accent);
         let buttons = [
@@ -1465,51 +2003,58 @@ impl Stage {
         ui.deaf = false;
     }
 
-    /// The timer is over.
+    /// The timer is over, or it is time to get up.
     fn ring(&mut self, ui: &mut Ui) {
         let come = self.alert.value() as f32;
         if come < 0.002 {
             return;
         }
-        let Timer::Rings { since } = ui.system.timer else {
-            let r = Rect::new(MARGIN - 6.0, 14.0 - (1.0 - come) * 190.0, 0.0, 0.0);
-            self.ring_card(ui, r.y, 0.0);
-            return;
-        };
-        let time = (ui.now() - since) as f32;
-        // The bell swings twice a second, and rests in between.
-        let beat = (time * 1.1).fract();
-        let swing = (beat * 30.0).sin() * (1.0 - part(beat, 0.0, 0.55));
-        if (time * 1.1).fract() < (ui.dt() * 1.1) as f32 {
-            ui.feel(Feel::Heavy);
+        let mut swing = 0.0;
+        let bell = ui.system.bell();
+        if let Some((_, since)) = bell {
+            let time = (ui.now() - since) as f32;
+            // The bell swings about once a second, and rests in between.
+            let beat = (time * 1.1).fract();
+            swing = (beat * 30.0).sin() * (1.0 - part(beat, 0.0, 0.55));
+            if beat < (ui.dt() * 1.1) as f32 {
+                ui.feel(Feel::Heavy);
+            }
         }
-        self.ring_card(ui, 14.0 - (1.0 - come) * 190.0, swing);
-    }
-
-    fn ring_card(&mut self, ui: &mut Ui, y: f32, swing: f32) {
+        let y = 14.0 - (1.0 - come) * 190.0;
         let r = Rect::new(MARGIN - 6.0, y, WIDTH - MARGIN * 2.0 + 12.0, 132.0);
         ui.p.shadow(r, 34.0, 26.0, rgb(0x02090D, 0.45));
         ui.p.shape(r, Look::glass(rgb(0x0C2933, 0.72), 34.0, Glass::Own(5.0)));
-        let key = id("stop");
-        ui.p.icon(
-            r.x + 40.0 + swing * 4.0,
-            r.y + 40.0,
-            icons::HOURGLASS,
-            30.0,
-            crate::ALERT,
-        );
-        ui.p.text(
-            r.x + 68.0,
-            r.y + 47.0,
-            "The timer is over",
-            20.0,
-            BOLD,
-            FOAM,
-            Align::Left,
-        );
+        let (icon, title) = match self.bell {
+            Bell::Timer => (icons::HOURGLASS, "The timer is over".to_owned()),
+            Bell::Alarm(minute) => {
+                let (time, long) = (i64::from(minute) * 60, ui.system.long_hours);
+                let half = if long { "" } else { time::half(time) };
+                let text = format!("It is {}{half}", time::minute(time, long));
+                (icons::BELL, text)
+            }
+        };
+        let (x, y) = (r.x + 40.0 + swing * 4.0, r.y + 40.0);
+        ui.p.icon(x, y, icon, 30.0, crate::ALERT);
+        let (x, y) = (r.x + 68.0, r.y + 47.0);
+        ui.p.text(x, y, &title, 20.0, BOLD, FOAM, Align::Left);
         let button = Rect::new(r.x + 14.0, r.y + 70.0, r.w - 28.0, 48.0);
-        if ui.button(key, button, "Stop", Style::Accent) {
-            ui.system.timer = Timer::Off;
+        if self.bell == Bell::Timer {
+            if ui.button(id("stop"), button, "Stop", Style::Accent) && bell.is_some() {
+                ui.system.timer = Timer::Off;
+            }
+            return;
+        }
+        let half = (button.w - 10.0) / 2.0;
+        let left = Rect::new(button.x, button.y, half, button.h);
+        let right = Rect::new(button.x + half + 10.0, button.y, half, button.h);
+        let dark = Theme::new(1.0, ui.theme.accent);
+        let theme = std::mem::replace(&mut ui.theme, dark);
+        if ui.button(id("later"), left, "In 10 minutes", Style::Quiet) {
+            ui.system.alarms.put_off(ui.system.wall);
+        }
+        ui.theme = theme;
+        if ui.button(id("stop"), right, "Stop", Style::Accent) {
+            ui.system.alarms.stop();
         }
     }
 
@@ -1544,12 +2089,28 @@ impl Stage {
         if let Some(wall) = ui.system.wall {
             let text = time::minute(wall, ui.system.long_hours);
             ui.group(at, size / 64.0, (0.0, 0.0), 1.0, |ui| {
-                ui.p.text(0.0, 0.0, &text, 64.0, HEAVY, color, Align::Left)
+                // The letters of the lock screen become those of everything else on the way.
+                let (_, face, much) = CLOCKS[ui.system.taste.clock];
+                let t = if face == HEAVY {
+                    1.0
+                } else {
+                    part(l, 0.28, 0.46)
+                };
+                if t < 1.0 {
+                    let size = 64.0 * lerp(much, 1.0, l);
+                    let color = faded(color, 1.0 - t);
+                    ui.p.text(0.0, 0.0, &text, size, face, color, Align::Left);
+                }
+                if t > 0.0 {
+                    ui.p.text(0.0, 0.0, &text, 64.0, HEAVY, faded(color, t), Align::Left);
+                }
             });
         }
         let mut right = WIDTH - 28.0;
         if let Some(charge) = ui.system.charge {
-            right = battery(ui, right, charge, color) - 14.0;
+            let percent = ui.system.taste.percent;
+            let saves = ui.system.saver.on;
+            right = battery(ui, right, charge, color, percent, saves) - 14.0;
         }
         let radio = &ui.system.wifi;
         if let Link::Joined { bars, .. } = radio.link
@@ -1620,31 +2181,55 @@ impl Stage {
             None => (name, None),
         };
         let app = match name {
-            "clock" | "stopwatch" | "timer" => Some(0),
-            "notes" | "writing" => Some(1),
+            "clock" | "stopwatch" | "timer" | "alarm" | "alarm-edit" => Some(0),
+            "notes" | "writing" | "locked-app" => Some(1),
             "draw" => Some(2),
-            "settings" | "display" | "look" | "wallpaper" | "movement" | "locking" | "passcode"
-            | "time" | "wifi" | "wifi-password" | "bluetooth" | "gadget" | "pairing"
-            | "pairing-code" | "pairing-type" | "developer" | "about" | "power" => Some(3),
-            "calendar" => Some(4),
-            "calculator" | "opening" | "lifting" | "covering" => Some(5),
+            "settings" | "display" | "look" | "looks" | "tiles" | "wallpaper" | "movement"
+            | "access" | "private" | "telling" | "gestures" | "shortcut" | "locking"
+            | "passcode" | "time" | "wifi" | "wifi-password" | "bluetooth" | "gadget"
+            | "pairing" | "pairing-code" | "pairing-type" | "developer" | "about" | "power"
+            | "battery" => Some(3),
+            "calendar" | "event" => Some(4),
+            "calculator" | "calculator-used" | "opening" | "lifting" | "covering" => Some(5),
             "monitor" => Some(6),
             "glide" | "flying" => Some(7),
             "test" | "touch" => Some(8),
             "files" => Some(9),
+            _ if name.starts_with("weather") => Some(WEATHER),
+            _ if name.starts_with("web") => Some(WEB),
             _ => None,
         };
         let (mut lock, mut pull) = (1.0, 0.0);
         self.pad.jump(0.0);
+        self.search.jump(0.0);
         match name {
             "lock" => lock = 0.0,
+            "search" | "search-typed" => {
+                self.search.jump(1.0);
+                self.begins = name == "search";
+                if name == "search-typed" {
+                    for c in "ca".chars() {
+                        self.find.typed.press(crate::Key::Char(c));
+                    }
+                }
+            }
             "asking" => {
                 lock = 0.0;
                 self.pad.jump(far.unwrap_or(1.0));
                 self.typed = "12".to_owned();
             }
             "unlocking" => lock = far.unwrap_or(0.55),
-            "home" | "alert" | "beside" | "recents" | "rising" => {}
+            "folder" | "folder-open" | "folder-name" => {
+                let folders = vec![
+                    (8, "Play".to_owned(), vec![2, 7]),
+                    (9, "Tools".to_owned(), vec![5, 6, 8, 9, 4]),
+                ];
+                self.home.restore_folders(folders);
+                if name != "folder" {
+                    self.home.pose(memory, 1, name == "folder-name");
+                }
+            }
+            "home" | "alert" | "alarm-rings" | "beside" | "recents" | "rising" => {}
             "menu" => {
                 self.show_menu(memory);
                 self.menu.jump(far.unwrap_or(1.0));
@@ -1711,6 +2296,10 @@ impl Stage {
                 window.place.jump(at as f64 - 1.0 + aside);
             }
         }
+        if name == "locked-app" {
+            system.passcode = Some("258025".to_owned());
+            system.private[apps::NOTES] = true;
+        }
         if name == "writing" {
             memory.board.jump(1.0);
             memory.focus = Some(id("field") ^ nth(id("app"), 1));
@@ -1719,7 +2308,7 @@ impl Stage {
             memory.board.jump(1.0);
             memory.focus = Some(id("wifi password") ^ nth(id("app"), SETTINGS));
         }
-        if name == "alert" {
+        if name == "alert" || name == "alarm-rings" {
             self.alert.jump(1.0);
         }
         self.controls.set_brightness(system.brightness);
@@ -1769,8 +2358,12 @@ impl Stage {
         self.apps[i].text()
     }
 
+    pub fn has_open_folder(&self) -> bool {
+        self.home.is_open()
+    }
+
     pub fn icon(&self, i: usize) -> (f32, f32) {
-        self.home.icon(i).center()
+        self.home.icon(i, 64.0).center()
     }
 
     pub fn card(&self, i: usize) -> Rect {

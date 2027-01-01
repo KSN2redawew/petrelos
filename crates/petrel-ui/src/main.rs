@@ -12,11 +12,14 @@
 //! takes a virtual screen instead of the built-in one. It ends with the frame times it measured.
 
 mod blue;
+mod buttons;
 mod feel;
 mod files;
 mod frame;
 mod hand;
+mod kept;
 mod mouse;
+mod net;
 mod phone;
 mod radio;
 mod shots;
@@ -29,18 +32,21 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use petrel_display::{Fences, Image, Screen, Which};
 use petrel_gpu::{Format, Gpu, LINEAR, Options, SharedImage};
-use petrel_input::{Desk, DeskEvent, Key, Keys, Touch};
+use petrel_input::{Desk, DeskEvent, Key, Keys, Report, Touch};
 use petrel_shell::{Request, Shell};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::system::{RebootCommand, reboot};
 use rustix::time::{ClockId, clock_settime};
 
 use blue::Blue;
+use buttons::{Buttons, Press};
 use feel::{Found, Hardware};
 use files::Files;
 use frame::Painter;
 use hand::Hand;
+use kept::Kept;
 use mouse::Mouse;
+use net::Net;
 use phone::{Backlight, Phone, Speed};
 use radio::Radio;
 use shots::Shots;
@@ -119,6 +125,8 @@ struct Ui<'a> {
     shell: Shell,
     hand: Hand,
     touch: Option<Touch>,
+    /// What the fingers did that the shell has not heard yet.
+    reports: Vec<Report>,
     keys: Option<Keys>,
     phone: Phone,
     radio: Radio,
@@ -127,18 +135,23 @@ struct Ui<'a> {
     mouse: Mouse,
     shots: Shots,
     files: Files,
+    net: Net,
     torch: bool,
     times: Times,
     began: Instant,
+    kept: Kept,
     /// Something changed that is not on the screen yet.
     stale: bool,
-    /// Since when the power key is down.
-    held: Option<Instant>,
-    /// Volume down is down.
-    low: bool,
+    buttons: Buttons,
     /// A finger was there.
     used: bool,
     measuring: Option<Measuring>,
+    /// Since when the picture sinks, because the screen shall go off.
+    sinks: Option<Instant>,
+    /// When the power key was pressed last.
+    pressed: Option<Instant>,
+    /// It was pressed twice, the second time in the dark.
+    twice: bool,
 }
 
 /// While smoothness is measured, a fresh shell is on the screen and the user's own one waits here.
@@ -150,24 +163,15 @@ struct Measuring {
     rush: bool,
 }
 
-/// What the power key did.
-enum Press {
-    Short,
-    /// It is still down.
-    Long,
-    /// Together with volume down.
-    Both,
-}
-
-/// A key held for this long is not a press any more.
-const LONG: Duration = Duration::from_millis(500);
-
 /// Pictures that take the GPU longer than this part of the time there is are heavy: the display wants
 /// them some time before it shows them.
-const HEAVY: f64 = 0.6;
+const HEAVY: f64 = 0.5;
 
 /// So many pictures after a new speed, their times tell about that speed.
-const SETTLED: u32 = 6;
+const SETTLED: u32 = 3;
+
+/// Two presses of the power key within this time belong together.
+const TWICE: Duration = Duration::from_millis(500);
 
 /// The screen goes off after this time, even if the picture is still sinking.
 const SINK: Duration = Duration::from_millis(500);
@@ -248,6 +252,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     shell.set_measurement("");
     shell.set_zone(arguments.zone);
     shell.set_refresh_rate(hertz);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let now = now.map_or(0, |time| time.as_secs() as i64);
+    shell.set_time(0.0, (now > EARLIEST).then_some(now));
+    let kept = Kept::restore("/run/petrel/kept".into(), &mut shell);
     if let Some(level) = Backlight::find().and_then(|light| light.get()) {
         shell.set_brightness(level);
     }
@@ -259,6 +267,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         hand: Hand::new(arguments.play.then_some(hand::TOUR)),
         // The phone's touch driver starts only after the screen is on, so this is tried again.
         touch: Touch::open().ok(),
+        reports: Vec::new(),
         keys: find_keys(),
         hardware: Hardware::new(),
         torch: false,
@@ -267,15 +276,19 @@ fn main() -> Result<(), Box<dyn Error>> {
         blue: Blue::default(),
         desk: Desk::default(),
         shots: Shots::new(),
-        low: false,
         mouse: Mouse::default(),
         files: Files::new("/".into())?,
+        net: Net::new("/".into())?,
         times: Times::new(hertz),
         began: Instant::now(),
+        kept,
         stale: false,
-        held: None,
+        buttons: Buttons::default(),
         used: false,
         measuring: None,
+        sinks: None,
+        pressed: None,
+        twice: false,
         arguments,
     };
     if ui.arguments.measure {
@@ -297,8 +310,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         })();
         // The screen is off now.
         ui.phone.set_speed(Speed::Rest);
+        let sinks = ui.sinks.take().is_some();
         let end = match result {
             Ok(end) => end,
+            // It was to go off anyway, and then the phone has to be locked.
+            Err(error) if sinks => {
+                println!("the screen failed on its way off: {error}");
+                End::Asleep
+            }
             // Starting this program again would lose everything that is open in it.
             Err(error) => {
                 screen = None;
@@ -324,7 +343,12 @@ fn main() -> Result<(), Box<dyn Error>> {
                 println!("{}", ui.times.summary());
                 ui.shell.lock();
                 ui.shell.wake();
-                if !ui.asleep()? {
+                ui.phone.set_lit(false);
+                ui.own_shell().set_lit(false);
+                let on = ui.asleep()?;
+                ui.phone.set_lit(true);
+                ui.own_shell().set_lit(true);
+                if !on {
                     break End::Finished;
                 }
             }
@@ -335,6 +359,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     };
     drop(screen);
+    ui.stop_measuring();
+    ui.kept.save(&ui.shell);
     println!("{}", ui.times.summary());
     if let Some(rest) = ui.times.rest() {
         println!("at rest for {:.1} s", rest.as_secs_f64());
@@ -377,6 +403,8 @@ impl Ui<'_> {
                 return Ok(false);
             }
             tell_alive();
+            self.hear_battery();
+            self.keep();
             self.desk.look();
             let second = Timespec {
                 tv_sec: 1,
@@ -392,11 +420,15 @@ impl Ui<'_> {
                 .collect();
             rustix::io::retry_on_intr(|| poll(&mut sources, Some(&second)))?;
             // It comes on when the key goes down, and that is all this press does.
-            let pressed = self.power().is_some() | self.held.take().is_some();
+            let pressed = !self.power().is_empty() | self.buttons.forget();
+            if pressed {
+                self.twice = self.pressed_twice(); // or it is the first of two
+            }
             self.tell_time();
             let pressed = pressed | self.desk.events().iter().any(wakes);
-            if pressed || self.shell.rings() {
+            if pressed || self.shell.rings() || self.shell.lights_up() {
                 self.fingers_changed(); // whatever happened in the dark
+                self.reports.clear();
                 self.hand.forget();
                 self.mouse = Mouse::default();
                 return Ok(true);
@@ -410,15 +442,27 @@ impl Ui<'_> {
             self.touch = Touch::open().ok();
             return false;
         };
-        let changed = panel.update().unwrap_or_else(|_| {
+        let new = panel.reports().unwrap_or_else(|_| {
             self.touch = None;
-            true
+            // No finger is there any more.
+            let (time, fingers) = (Instant::now(), Vec::new());
+            vec![Report { time, fingers }]
         });
-        let touches = |panel: &Touch| panel.fingers().next().is_some();
-        if changed && self.touch.as_ref().is_some_and(touches) {
+        if new.iter().any(|report| !report.fingers.is_empty()) {
             self.tell_used();
         }
+        let changed = !new.is_empty();
+        self.reports.extend(new);
         changed
+    }
+
+    /// Whether a finger is on the panel, or was since the shell heard of them last.
+    fn touched(&self) -> bool {
+        let mut reports = self.reports.iter();
+        self.touch
+            .as_ref()
+            .is_some_and(|panel| panel.fingers().next().is_some())
+            || reports.any(|report| !report.fingers.is_empty())
     }
 
     /// Somebody uses the interface: PID 1 need not restart the phone by itself.
@@ -428,40 +472,33 @@ impl Ui<'_> {
         }
     }
 
-    fn power(&mut self) -> Option<Press> {
-        let keys = self.keys.as_mut()?;
+    /// The power key was pressed. True if that was the second time in a row, and if that does something.
+    fn pressed_twice(&mut self) -> bool {
+        let now = Instant::now();
+        let last = self.pressed.take();
+        let twice = last.is_some_and(|last| now - last < TWICE) && self.shell.has_double_press();
+        if !twice {
+            self.pressed = Some(now);
+        }
+        twice
+    }
+
+    /// What the power key did since the last call, in order.
+    fn power(&mut self) -> Vec<Press> {
+        let Some(keys) = &mut self.keys else {
+            return Vec::new();
+        };
         let events = keys.events().unwrap_or_else(|_| {
             self.keys = None;
             Vec::new()
         });
-        let mut press = None;
-        for event in events {
-            // While something rings, any key only stops that.
-            let low = event.key == Key::VolumeDown;
-            if low {
-                self.low = event.pressed;
-            }
-            if event.pressed && self.shell.stop_ringing() {
-                self.stale = true;
-            } else if event.pressed
-                && (low && self.held.is_some() || event.key == Key::Power && self.low)
-            {
-                // Whichever came first. Letting go of them does nothing more.
-                self.held = None;
-                press = Some(Press::Both);
-            } else if event.key == Key::Power {
-                if event.pressed {
-                    self.held = Some(event.time);
-                } else if self.held.take().is_some() {
-                    press = Some(Press::Short);
-                }
-            }
-        }
-        if self.held.is_some_and(|since| since.elapsed() >= LONG) {
-            self.held = None;
-            press = Some(Press::Long);
-        }
-        press
+        // While something rings, any key only stops that.
+        let (shell, stale) = (&mut self.shell, &mut self.stale);
+        self.buttons.take(events, Instant::now(), || {
+            let stopped = shell.stop_ringing();
+            *stale |= stopped;
+            stopped
+        })
     }
 
     /// Saves one of the pictures as a file.
@@ -519,11 +556,35 @@ impl Ui<'_> {
         self.stale = true;
     }
 
+    fn keep(&mut self) {
+        let shell = match &self.measuring {
+            Some(measuring) => &measuring.shell,
+            None => &self.shell,
+        };
+        self.kept.look(shell);
+    }
+
     /// The user's own shell, which waits elsewhere while smoothness is measured.
     fn own_shell(&mut self) -> &mut Shell {
         match &mut self.measuring {
             Some(measuring) => &mut measuring.shell,
             None => &mut self.shell,
+        }
+    }
+
+    fn hear_battery(&mut self) -> bool {
+        let Some((charge, cell)) = self.phone.charge() else {
+            return false;
+        };
+        let shell = self.own_shell();
+        shell.set_charge(charge) | shell.set_cell(cell)
+    }
+
+    /// How fast the GPU has to be while something moves.
+    fn moving(&self) -> Speed {
+        match self.shell.saves() && self.shell.refresh_rate() <= 60 {
+            true => Speed::Calm,
+            false => Speed::Smooth,
         }
     }
 
@@ -552,13 +613,15 @@ impl Ui<'_> {
         // A picture is queued for the next refresh, something has to be drawn, and the time since
         // the last picture.
         let (mut queued, mut stale, mut dt) = (false, true, period);
-        let (mut started, mut speed, mut settled) = (false, Speed::Smooth, 0);
+        // A frame already drawn into a free buffer while the previous one waits for its flip.
+        let mut drawn: Option<(usize, Option<std::os::fd::OwnedFd>)> = None;
+        let (mut started, mut speed, mut settled) = (false, self.moving(), 0);
         let mut last_turn: Option<Duration> = None;
         let mut touched = Instant::now();
         let mut second = Instant::now();
         let (mut asked, mut measured): (Option<Instant>, Option<Instant>) = (None, None);
         let mut brightness = self.shell.brightness();
-        let mut sinks: Option<Instant> = None;
+        self.sinks = None;
         // The picture that was drawn last.
         let mut newest: Option<usize> = None;
         // It sinks because nobody touched it, not because of the key.
@@ -570,6 +633,7 @@ impl Ui<'_> {
             if now >= second {
                 second = now + Duration::from_secs(1);
                 tell_alive();
+                self.keep();
                 self.desk.look();
                 if self.over() {
                     return Ok(End::Finished);
@@ -590,53 +654,54 @@ impl Ui<'_> {
                 }
                 let limit = self.shell.timeout().map(Duration::from_secs);
                 if !self.arguments.play && limit.is_some_and(|limit| touched.elapsed() > limit) {
-                    tired |= sinks.is_none();
-                    sinks.get_or_insert(now);
+                    tired |= self.sinks.is_none();
+                    self.sinks.get_or_insert(now);
                 }
                 if let Some(text) = self.times.second() {
                     stale |= self.shell.set_frames(&text);
                 }
             }
-            if self.shell.wants_readings()
-                && asked.is_none_or(|at| at.elapsed() > Duration::from_secs(1))
-            {
+            let pause = Duration::from_secs_f64(self.shell.patience());
+            if self.shell.wants_readings() && asked.is_none_or(|at| at.elapsed() > pause) {
                 asked = Some(now);
                 self.phone.ask_readings();
             }
             if let Some(readings) = self.phone.readings() {
                 stale |= self.shell.set_readings(readings);
             }
-            if self.shell.wants_health()
-                && measured.is_none_or(|at| at.elapsed() > Duration::from_secs(1))
-            {
+            if self.shell.wants_health() && measured.is_none_or(|at| at.elapsed() > pause) {
                 measured = Some(now);
                 self.phone.ask_health();
             }
             if let Some(health) = self.phone.health() {
                 stale |= self.shell.set_health(health);
             }
-            if let Some(charge) = self.phone.charge() {
-                stale |= self.own_shell().set_charge(charge);
-            }
+            stale |= self.hear_battery();
             let own = match &mut self.measuring {
                 Some(measuring) => &mut measuring.shell,
                 None => &mut self.shell,
             };
             stale |= self.radio.exchange(own);
+            stale |= self.net.exchange(own);
             stale |= self.blue.exchange(own);
             // A shell that is only measured gets no files: its fingers are not real ones.
             stale |= self.files.exchange(&mut self.shell);
+            if self.shell.lights_up() {
+                touched = now;
+            }
             if self.shell.rings() {
                 touched = now; // it stays on until somebody stops it
             }
-            let mut press = self.power();
+            if std::mem::take(&mut self.twice) {
+                self.shell.press_twice();
+                stale = true;
+            }
+            let mut presses = self.power();
             let mut events = self.desk.events();
             let measured_now = self.measuring.is_some();
             if let Some(measuring) = &self.measuring {
-                let touches = |panel: &Touch| panel.fingers().next().is_some();
-                let touched_now = self.touch.as_ref().is_some_and(touches);
-                if press.take().is_some()
-                    || touched_now
+                if !std::mem::take(&mut presses).is_empty()
+                    || self.touched()
                     || events.iter().any(wakes)
                     || now >= measuring.until
                     || measuring.shell.rings()
@@ -645,30 +710,39 @@ impl Ui<'_> {
                 }
                 touched = now;
             }
-            match press {
-                // A second press while it sinks brings it back.
-                Some(Press::Short) if sinks.take().is_some() => {
-                    self.shell.rise();
-                    touched = now;
-                    stale = true;
-                }
-                Some(Press::Short) => (sinks, tired) = (Some(now), false),
-                Some(Press::Long) => {
-                    self.shell.show_power_menu();
-                    touched = now;
-                    stale = true;
-                }
-                Some(Press::Both) => {
-                    touched = now;
-                    if let Some(newest) = newest {
-                        self.take_shot(newest)?;
+            for press in presses {
+                match press {
+                    Press::Short if self.pressed_twice() => {
+                        if self.sinks.take().is_some() {
+                            self.shell.rise();
+                        }
+                        self.shell.press_twice();
+                        touched = now;
                         stale = true;
                     }
+                    // A second press while it sinks brings it back.
+                    Press::Short if self.sinks.take().is_some() => {
+                        self.shell.rise();
+                        touched = now;
+                        stale = true;
+                    }
+                    Press::Short => (self.sinks, tired) = (Some(now), false),
+                    Press::Long => {
+                        self.shell.show_power_menu();
+                        touched = now;
+                        stale = true;
+                    }
+                    Press::Both => {
+                        touched = now;
+                        if let Some(newest) = newest {
+                            self.take_shot(newest)?;
+                            stale = true;
+                        }
+                    }
                 }
-                None => {}
             }
             stale |= self.shots.exchange(&mut self.shell);
-            if let Some(since) = sinks {
+            if let Some(since) = self.sinks {
                 if self.shell.is_dark() || since.elapsed() > SINK {
                     return Ok(End::Asleep);
                 }
@@ -687,24 +761,30 @@ impl Ui<'_> {
             }
             if self.fingers_changed() | worked {
                 touched = now;
-                if std::mem::take(&mut tired) && sinks.take().is_some() {
+                if std::mem::take(&mut tired) && self.sinks.take().is_some() {
                     self.shell.rise();
                     stale = true;
                 }
                 if speed == Speed::Rest {
-                    (speed, settled) = (Speed::Smooth, 0);
+                    (speed, settled) = (self.moving(), 0);
                     self.phone.set_speed(speed);
                 }
             }
 
-            if !queued && let Some(&next) = free.last() {
+            if drawn.is_none()
+                && let Some(&next) = free.last()
+            {
                 let time = self.began.elapsed().as_secs_f64();
                 stale |= self.tell_time();
-                let fingers = self.touch.iter().flat_map(|touch| touch.fingers());
-                stale |= self.hand.guide(&mut self.shell, fingers, time);
+                let finger = self.touched();
+                // While it is measured they wait for the user's own shell.
+                let reports = match self.measuring {
+                    None => std::mem::take(&mut self.reports),
+                    Some(_) => Vec::new(),
+                };
+                let began = self.began;
+                stale |= self.hand.guide(&mut self.shell, reports, began, time);
                 if self.measuring.is_none() {
-                    let touches = |panel: &Touch| panel.fingers().next().is_some();
-                    let finger = self.touch.as_ref().is_some_and(touches);
                     stale |= self.mouse.guide(&mut self.shell, finger, time);
                 }
                 for request in self.shell.requests() {
@@ -715,7 +795,7 @@ impl Ui<'_> {
                             stale = true;
                             break;
                         }
-                        Request::ScreenOff => sinks = Some(now),
+                        Request::ScreenOff => self.sinks = Some(now),
                         Request::Restart => return Ok(End::Restart),
                         Request::PowerOff => return Ok(End::PowerOff),
                         Request::Lock => self.shell.lock(),
@@ -727,7 +807,7 @@ impl Ui<'_> {
                     brightness = self.shell.brightness();
                     self.phone.set_brightness(brightness);
                 }
-                if !stale && started && self.shell.refresh_rate() != rate {
+                if !queued && !stale && started && self.shell.refresh_rate() != rate {
                     return Ok(End::Rate);
                 }
                 if stale {
@@ -738,7 +818,7 @@ impl Ui<'_> {
                     let wanted = if speed == Speed::Full || heavy {
                         Speed::Full
                     } else {
-                        Speed::Smooth
+                        self.moving()
                     };
                     settled += 1;
                     if speed != wanted {
@@ -763,20 +843,24 @@ impl Ui<'_> {
                         self.painter.finish()?;
                         waited = start.elapsed();
                     }
-                    let fence = fence.as_ref().map(|fence| fence.as_fd());
-                    if started {
-                        screen.show_image(next, fence)?;
+                    if !queued {
+                        let fence_fd = fence.as_ref().map(|fence| fence.as_fd());
+                        if started {
+                            screen.show_image(next, fence_fd)?;
+                        } else {
+                            screen.start_image(next, fence_fd)?;
+                            started = true;
+                            // Switching on brings back the driver's own brightness.
+                            self.phone.set_brightness(brightness);
+                        }
+                        queued = true;
+                        newest = Some(next);
                     } else {
-                        screen.start_image(next, fence)?;
-                        started = true;
-                        // Switching on brings back the driver's own brightness.
-                        self.phone.set_brightness(brightness);
+                        drawn = Some((next, fence));
                     }
-                    queued = true;
-                    newest = Some(next);
                     let cpu = start.elapsed().saturating_sub(waited);
                     self.times.drawn(cpu, self.painter.gpu_time());
-                } else {
+                } else if !queued {
                     // At rest. The next picture starts a new movement.
                     last_turn = None;
                     dt = period;
@@ -789,7 +873,7 @@ impl Ui<'_> {
 
             let most = if queued {
                 Duration::from_secs(2)
-            } else if self.held.is_some() {
+            } else if self.buttons.is_held() {
                 Duration::from_millis(20)
             } else if self.arguments.play || self.measuring.is_some() || self.mouse.scrolls() {
                 Duration::from_millis(4)
@@ -805,7 +889,7 @@ impl Ui<'_> {
                 tv_sec: most.as_secs() as i64,
                 tv_nsec: most.subsec_nanos().into(),
             };
-            let mut sources = Vec::with_capacity(7);
+            let mut sources = Vec::with_capacity(8);
             // The screen only answers to a queued picture, and a finger can wait until it is shown.
             if queued {
                 sources.push(PollFd::new(&*screen, PollFlags::IN));
@@ -815,6 +899,7 @@ impl Ui<'_> {
                 }
                 sources.push(PollFd::new(&self.radio, PollFlags::IN));
                 sources.push(PollFd::new(&self.files, PollFlags::IN));
+                sources.push(PollFd::new(&self.net, PollFlags::IN));
                 let extra = self.blue.fd().into_iter().chain(self.desk.fds());
                 sources.extend(extra.map(|fd| PollFd::from_borrowed_fd(fd, PollFlags::IN)));
                 let keys = self.keys.iter().flat_map(Keys::fds);
@@ -828,6 +913,13 @@ impl Ui<'_> {
                 if let Some(turn) = screen.turned()? {
                     queued = false;
                     free.extend(turn.free);
+                    // Hand the already-rendered frame to the display before any housekeeping runs.
+                    if let Some((next, fence)) = drawn.take() {
+                        let fence_fd = fence.as_ref().map(AsFd::as_fd);
+                        screen.show_image(next, fence_fd)?;
+                        queued = true;
+                        newest = Some(next);
+                    }
                     if let Some(last) = last_turn {
                         let passed = (turn.at.saturating_sub(last)).as_secs_f64();
                         self.times.shown(passed);

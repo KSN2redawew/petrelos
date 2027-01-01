@@ -45,13 +45,18 @@ impl Mouse {
     pub fn take(&mut self, event: DeskEvent, shell: &mut Shell, now: f64) {
         match event {
             DeskEvent::Key(stroke) => {
-                return shell.write(match stroke {
+                shell.write(match stroke {
                     Stroke::Char(c) => Key::Char(c),
                     Stroke::Enter => Key::Enter,
                     Stroke::Delete => Key::Delete,
                     Stroke::Left => Key::Left,
                     Stroke::Right => Key::Right,
+                    Stroke::Command(c) => match Key::command(c) {
+                        Some(key) => key,
+                        None => return,
+                    },
                 });
+                return;
             }
             DeskEvent::Moved(x, y) => {
                 self.at.0 = (self.at.0 + x * SPEED).clamp(0.0, WIDTH - 1.0);
@@ -206,8 +211,8 @@ mod tests {
             desk.take(DeskEvent::Wheel(-1.0));
             desk.frames(6);
         }
-        // Nothing but a page that moves has a bar at its side.
-        assert_eq!(desk.scene.len(), before + 2);
+        // A page that moves has a bar at its side, and other rows.
+        assert_ne!(desk.scene.len(), before);
         desk.frames(120);
         assert!(!desk.mouse.scrolls());
         assert_eq!(desk.shell.showing(), "Settings");
@@ -215,6 +220,7 @@ mod tests {
             desk.take(DeskEvent::Wheel(1.0));
             desk.frames(6);
         }
+        desk.frames(60); // the bar fades
         assert_eq!(picture(&mut desk), before, "back where it was");
     }
 

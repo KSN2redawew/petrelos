@@ -4,25 +4,29 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
 use petrel_power::{Battery, Gauge, State};
-use petrel_shell::{Charge, Health, Meter};
+use petrel_shell::{Cell, Charge, Health, Meter};
 
 const GPU: &str = "/sys/class/kgsl/kgsl-3d0";
 /// The slowest GPU speed while something moves. On a OnePlus 13 at 660 MHz, one frame in a hundred took
 /// 7.7 of the 8.3 ms there are, and 2.3% came late. The driver's own governor stays at 222 MHz and
 /// misses almost every second frame.
 const SMOOTH: u64 = 800_000_000;
+/// The same at 60 Hz with the battery saver: each picture has twice the time.
+const CALM: u64 = 450_000_000;
 
 /// How fast the GPU has to be at least.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Speed {
     /// As slow as its driver likes.
     Rest,
+    /// Something moves, and the battery shall last.
+    Calm,
     /// Something moves.
     Smooth,
     /// The pictures are so heavy that some would come late: as fast as PID 1 allows.
@@ -42,8 +46,13 @@ pub struct Phone {
     tasks: Sender<Task>,
     readings: Receiver<Readings>,
     health: Receiver<Health>,
-    charge: Receiver<Option<Charge>>,
+    charge: Receiver<(Option<Charge>, Cell)>,
+    lit: Sender<bool>,
 }
+
+/// How often the battery's gauge is asked while the screen is on, and while it is off.
+const LIT: Duration = Duration::from_secs(10);
+const DARK: Duration = Duration::from_secs(60);
 
 impl Phone {
     pub fn new(screen: String) -> Self {
@@ -51,15 +60,17 @@ impl Phone {
         let (answers, readings) = channel();
         let (measured, health) = channel();
         let (levels, charge) = channel();
+        let (lit, light) = channel();
         let battery = Arc::new(Mutex::new(Battery::default()));
         let shared = Arc::clone(&battery);
         thread::spawn(move || work(&todo, &answers, &measured, &screen, &shared));
-        thread::spawn(move || watch(&levels, &battery));
+        thread::spawn(move || watch(&levels, &battery, &light));
         Self {
             tasks,
             readings,
             health,
             charge,
+            lit,
         }
     }
 
@@ -71,6 +82,11 @@ impl Phone {
 
     pub fn set_speed(&self, speed: Speed) {
         let _ = self.tasks.send(Task::Speed(speed));
+    }
+
+    /// Whether the screen is on. When it comes on, the battery is asked at once.
+    pub fn set_lit(&self, lit: bool) {
+        let _ = self.lit.send(lit);
     }
 
     pub fn ask_readings(&self) {
@@ -85,8 +101,8 @@ impl Phone {
         self.health.try_iter().last()
     }
 
-    /// News from the battery's gauge. The inner `None`: it does not answer any more.
-    pub fn charge(&self) -> Option<Option<Charge>> {
+    /// News from the battery's gauge. Without a level it does not answer any more.
+    pub fn charge(&self) -> Option<(Option<Charge>, Cell)> {
         self.charge.try_iter().last()
     }
 
@@ -97,9 +113,9 @@ impl Phone {
 
 /// Asks the battery's gauge now and then. It has a thread of its own, because the firmware behind it
 /// can be slow. Without that firmware this only looks whether it has come.
-fn watch(levels: &Sender<Option<Charge>>, shared: &Mutex<Battery>) {
+fn watch(levels: &Sender<(Option<Charge>, Cell)>, shared: &Mutex<Battery>, lit: &Receiver<bool>) {
     let mut gauge = None;
-    let mut last = None;
+    let (mut last, mut pause) = (None, LIT);
     loop {
         let sysfs = petrel_power::battery().filter(|battery| battery.percent.is_some());
         let found = if let Some(battery) = sysfs {
@@ -129,11 +145,31 @@ fn watch(levels: &Sender<Option<Charge>>, shared: &Mutex<Battery>) {
             percent,
             charging: found.state == Some(State::Charging),
         });
-        if charge != last && levels.send(charge).is_err() {
+        let cell = Cell {
+            millivolts: found.millivolts,
+            celsius: found.celsius,
+        };
+        if last != Some((charge, cell)) && levels.send((charge, cell)).is_err() {
             return;
         }
-        last = charge;
-        thread::sleep(Duration::from_secs(10));
+        last = Some((charge, cell));
+        pause = match next_pause(pause, lit) {
+            Some(pause) => pause,
+            None => return,
+        };
+    }
+}
+
+/// Waits until the battery is to be asked again, and returns how long the next wait may be. `None`:
+/// nobody is interested any more.
+fn next_pause(mut pause: Duration, lit: &Receiver<bool>) -> Option<Duration> {
+    loop {
+        match lit.recv_timeout(pause) {
+            Ok(true) => return Some(LIT),
+            Ok(false) => pause = DARK,
+            Err(RecvTimeoutError::Timeout) => return Some(pause),
+            Err(RecvTimeoutError::Disconnected) => return None,
+        }
     }
 }
 
@@ -186,6 +222,7 @@ fn set_speed(gpu: &Path, speed: Speed) {
     };
     let step = match speed {
         Speed::Rest => count(1).checked_sub(1),
+        Speed::Calm => count(CALM).checked_sub(1),
         Speed::Smooth => count(SMOOTH).checked_sub(1),
         Speed::Full => text(gpu.join("max_pwrlevel")).and_then(|step| step.parse().ok()),
     };
@@ -342,6 +379,18 @@ mod tests {
     }
 
     #[test]
+    fn the_battery_is_asked_when_the_screen_comes_on() {
+        let (tell, lit) = channel();
+        tell.send(false).unwrap();
+        tell.send(true).unwrap();
+        assert_eq!(next_pause(LIT, &lit), Some(LIT));
+        let soon = Duration::from_millis(1);
+        assert_eq!(next_pause(soon, &lit), Some(soon));
+        drop(tell);
+        assert_eq!(next_pause(DARK, &lit), None);
+    }
+
+    #[test]
     fn brightness_stays_visible() {
         assert_eq!(steps(1.0, 4094.0), 4094);
         assert_eq!(steps(0.0, 4094.0), 16);
@@ -355,6 +404,8 @@ mod tests {
         fs::write(dir.join("gpu_available_frequencies"), steps).unwrap();
         set_speed(&dir, Speed::Smooth);
         assert_eq!(text(dir.join("min_pwrlevel")).unwrap(), "2");
+        set_speed(&dir, Speed::Calm);
+        assert_eq!(text(dir.join("min_pwrlevel")).unwrap(), "3");
         set_speed(&dir, Speed::Rest);
         assert_eq!(text(dir.join("min_pwrlevel")).unwrap(), "4");
         fs::write(dir.join("max_pwrlevel"), "1\n").unwrap();

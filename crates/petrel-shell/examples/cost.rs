@@ -55,6 +55,13 @@ fn main() {
     );
     for pose in [
         "home",
+        "folder",
+        "folder-open",
+        "weather",
+        "weather-places",
+        "web",
+        "web-page",
+        "calculator-used",
         "opening@0.1",
         "opening@0.4",
         "opening@0.8",
@@ -75,6 +82,12 @@ fn main() {
         "unlocking@0.3",
         "unlocking@0.8",
         "alert",
+        "told-lock",
+        "told-home",
+        "told-controls",
+        "search@0.3",
+        "search",
+        "styled-home",
     ] {
         for name in [pose.to_owned(), format!("plain-{pose}")] {
             let mut shell = Shell::new();

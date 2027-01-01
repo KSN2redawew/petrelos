@@ -74,6 +74,26 @@ pub fn scan() -> io::Result<()> {
     Ok(())
 }
 
+/// Requests a regulatory domain change using an ISO 3166-1 alpha-2 code (or `00`).
+pub fn country(code: &str) -> io::Result<()> {
+    let alpha2 = parse_alpha2(code)?;
+    let (_, _, mut radio) = open()?;
+    radio.set_country(alpha2)?;
+    Ok(())
+}
+
+fn parse_alpha2(code: &str) -> io::Result<[u8; 2]> {
+    let bytes = code.as_bytes();
+    if bytes.len() == 2 && bytes.iter().all(u8::is_ascii_alphanumeric) {
+        Ok([bytes[0].to_ascii_uppercase(), bytes[1].to_ascii_uppercase()])
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "country code must be two ASCII letters or digits",
+        ))
+    }
+}
+
 pub fn status() -> io::Result<()> {
     let (mut routes, interface, mut radio) = open()?;
     println!("{INTERFACE} is {}", if interface.up { "on" } else { "off" });
@@ -165,4 +185,19 @@ fn read_password() -> io::Result<String> {
     read?;
     line.truncate(line.trim_end_matches(['\r', '\n']).len());
     Ok(line)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn country_codes_are_parsed() {
+        assert_eq!(parse_alpha2("US").unwrap(), *b"US");
+        assert_eq!(parse_alpha2("de").unwrap(), *b"DE");
+        assert_eq!(parse_alpha2("00").unwrap(), *b"00");
+        assert!(parse_alpha2("").is_err());
+        assert!(parse_alpha2("USA").is_err());
+        assert!(parse_alpha2("U-").is_err());
+    }
 }

@@ -38,8 +38,14 @@ pub fn keep_port_awake(port: &OwnedFd, awake: bool) -> io::Result<()> {
     const TIOCPMGET: c_ulong = 0x54ed;
     const TIOCPMPUT: c_ulong = 0x54ee;
     match request(port.as_fd(), if awake { TIOCPMGET } else { TIOCPMPUT }, 0) {
-        Err(error) if error.raw_os_error() != Some(libc::ENOTTY) => Err(error),
-        _ => Ok(()),
+        Err(error) if error.raw_os_error() == Some(libc::ENOTTY) => {
+            if awake {
+                eprintln!("bluetooth: serial port does not support TIOCPMGET");
+            }
+            Ok(())
+        }
+        Err(error) => Err(error),
+        Ok(_) => Ok(()),
     }
 }
 
