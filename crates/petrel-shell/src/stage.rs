@@ -7,7 +7,7 @@ use std::path::Path;
 use petrel_motion::{Spring, VelocityTracker, project, rubber_band};
 use petrel_render::{Align, Behind, Glass, Look, Painter, Rect, Veil, mix, rgb};
 
-use crate::apps::{self, ALL, APPS, App, CLOCK, FILES, SETTINGS, WEATHER, time_left};
+use crate::apps::{self, ALL, APPS, App, CLOCK, FILES, SETTINGS, WEATHER, WEB, time_left};
 use crate::controls::{self, Controls, Part};
 use crate::home::Home;
 use crate::keyboard::Keyboard;
@@ -1828,6 +1828,7 @@ impl Stage {
             "test" | "touch" => Some(8),
             "files" => Some(9),
             _ if name.starts_with("weather") => Some(WEATHER),
+            _ if name.starts_with("web") => Some(WEB),
             _ => None,
         };
         let (mut lock, mut pull) = (1.0, 0.0);

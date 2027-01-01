@@ -19,7 +19,7 @@ use crate::utc;
 use crate::vulkan::{Context, host_buffer};
 
 const SIZE: (u32, u32) = (1440, 3168);
-const STATES: [&str; 73] = [
+const STATES: [&str; 82] = [
     "lock",
     "asking",
     "unlocking",
@@ -93,6 +93,15 @@ const STATES: [&str; 73] = [
     "weather-snow",
     "weather-sun",
     "weather-trouble",
+    "web",
+    "web-new",
+    "web-page",
+    "web-loading",
+    "web-failed",
+    "web-file",
+    "web-saving",
+    "web-saved",
+    "web-empty",
 ];
 
 /// A finger on the glass: where, and for how many frames.
@@ -317,7 +326,8 @@ pub fn save(folder: &Path, states: &[String]) -> Result<(), Box<dyn Error>> {
                 _ if let Some(words) = live => match (words.split(':').next(), state != named) {
                     (Some("weather"), true) => "dark-weather-empty",
                     (Some("weather"), false) => "weather-empty",
-                    _ => "home",
+                    (_, true) => "dark-web-new",
+                    _ => "web-new",
                 },
                 _ if package.is_some() => state.split_once("apk:").map_or("files", |(dark, _)| {
                     if dark.is_empty() {
@@ -483,7 +493,7 @@ pub fn save(folder: &Path, states: &[String]) -> Result<(), Box<dyn Error>> {
             device.queue_wait_idle(context.queue)?;
             let pixels = std::slice::from_raw_parts(map, bytes);
             let name = state.rsplit('/').next().unwrap_or(state);
-            let name = name.replace([':', '>', '|', '?', '\n'], "_");
+            let name = name.replace([':', '>', '|', '?', '/', ' ', '\n'], "_");
             let path = folder.join(format!("{name}.png"));
             let mut encoder = png::Encoder::new(File::create(&path)?, SIZE.0, SIZE.1);
             encoder.set_color(png::ColorType::Rgba);

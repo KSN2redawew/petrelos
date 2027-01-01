@@ -3,10 +3,12 @@
 
 use std::sync::Arc;
 
-use crate::apps::{WEATHER, weather};
+use crate::apps::{FILES, WEATHER, WEB, weather, web};
 use crate::files::Asker;
 use crate::tests::Phone;
-use crate::{Key, Link, NetAnswer, NetCommand, Spot, WIDTH, Wifi};
+use crate::{
+    Found, HEIGHT, Key, Link, NetAnswer, NetCommand, Offer, Phase, Spot, WIDTH, WebPage, Wifi,
+};
 
 const PLUS: (f32, f32) = (WIDTH - 62.0, 785.0);
 
@@ -168,4 +170,202 @@ fn only_the_last_search_counts() {
     phone.tap((200.0, 248.0));
     assert!(phone.asks().is_empty());
     assert_eq!(phone.says(WEATHER), "");
+}
+
+/// The way to other pages, at the bottom.
+fn foot(i: usize) -> (f32, f32) {
+    (WIDTH / 2.0 - 85.0 + i as f32 * 57.0, HEIGHT - 66.0)
+}
+
+/// Opens an address in the web app. Returns the question for it.
+fn with_an_address(text: &str) -> (Phone, Asker, String) {
+    let mut phone = Phone::new("home");
+    phone.shell.set_net(Vec::new());
+    phone.shell.stage.launch(WEB);
+    assert_eq!(phone.asks(), []);
+    phone.tap((200.0, 175.0));
+    phone.rest();
+    phone.spell(text);
+    phone.shell.write(Key::Enter);
+    let asked = phone.asks();
+    let [(asker, NetCommand::Page(url))] = asked.as_slice() else {
+        panic!("{asked:?}");
+    };
+    (phone, *asker, url.clone())
+}
+
+fn a_page(change: impl FnOnce(&mut WebPage)) -> NetAnswer {
+    let mut page = web::example();
+    change(&mut page);
+    NetAnswer::Page(Ok(Found::Page(page.into())))
+}
+
+fn page_of(asked: &[(Asker, NetCommand)]) -> (Asker, &str) {
+    let page = |(asker, command): &(Asker, NetCommand)| match command {
+        NetCommand::Page(url) => Some((*asker, url.clone())),
+        _ => None,
+    };
+    let found = asked.iter().position(|one| page(one).is_some());
+    match &asked[found.unwrap_or_else(|| panic!("no page in {asked:?}"))] {
+        (asker, NetCommand::Page(url)) => (*asker, url),
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn a_page_is_read_and_its_links_lead_on_and_back() {
+    let (mut phone, asker, url) = with_an_address("example.com");
+    assert_eq!(url, "https://example.com");
+    phone.tell(asker, a_page(|_| {}));
+    let birds = "https://www.example.com/birds (Birds of the open sea)";
+    assert_eq!(phone.says(WEB), birds);
+    // Its picture is asked for, and nothing else.
+    let asked = phone.asks();
+    assert!(
+        matches!(asked.as_slice(), [(_, NetCommand::Picture(url, false))] if url.ends_with("petrel.jpg")),
+        "{asked:?}"
+    );
+    phone.tell(asked[0].0, NetAnswer::Picture(Err("No.".to_owned())));
+    // "breed" is the first word of the second line.
+    phone.tap((40.0, 210.0));
+    let asked = phone.asks();
+    let (asker, url) = page_of(&asked);
+    assert_eq!(url, "https://www.example.com/breed");
+    phone.tell(
+        asker,
+        a_page(|page| (page.url, page.title) = (url.to_owned(), "Two".to_owned())),
+    );
+    assert_eq!(phone.says(WEB), "https://www.example.com/breed (Two)");
+    // Back with the arrow and with a finger from the edge, and forward again.
+    phone.tap(foot(0));
+    phone.rest();
+    assert_eq!(phone.says(WEB), birds);
+    phone.tap(foot(1));
+    phone.rest();
+    assert_eq!(phone.says(WEB), "https://www.example.com/breed (Two)");
+    phone.swipe((5.0, 500.0), (350.0, 500.0), 0.1);
+    phone.rest();
+    assert_eq!(phone.says(WEB), birds);
+    phone.swipe((5.0, 500.0), (350.0, 500.0), 0.1);
+    phone.rest();
+    assert_eq!(phone.says(WEB), "start");
+    assert!(
+        phone
+            .asks()
+            .iter()
+            .all(|(_, command)| matches!(command, NetCommand::Picture(..)))
+    );
+}
+
+#[test]
+fn what_is_held_is_saved_with_progress_and_shown_in_files() {
+    let (mut phone, asker, _) = with_an_address("example.com");
+    phone.tell(asker, a_page(|_| {}));
+    phone.shell.touch(0, Phase::Down, 40.0, 210.0, phone.now);
+    phone.frames(70);
+    phone.shell.touch(0, Phase::Up, 40.0, 210.0, phone.now);
+    phone.asks();
+    assert_eq!(phone.says(WEB), "file breed");
+    phone.tap((200.0, 317.0));
+    let asked = phone.asks();
+    let [(asker, NetCommand::Save(url))] = asked.as_slice() else {
+        panic!("{asked:?}");
+    };
+    assert_eq!(url, "https://www.example.com/breed");
+    phone.tell(*asker, NetAnswer::Saving(70, Some(100)));
+    assert_eq!(phone.says(WEB), "file breed, breed 70");
+    // It goes on while somebody reads something else.
+    phone.tap(foot(3));
+    phone.rest();
+    assert_eq!(phone.says(WEB), "start, breed 70");
+    phone.tell(
+        *asker,
+        NetAnswer::Saved(Ok("/home/Downloads/breed.png".into())),
+    );
+    assert_eq!(phone.says(WEB), "start, /home/Downloads/breed.png");
+    phone.tap((150.0, 265.0));
+    phone.rest();
+    assert_eq!(phone.shell.stage.showing(), crate::apps::APPS[FILES].name);
+}
+
+#[test]
+fn a_download_can_be_stopped_and_fail() {
+    let (mut phone, asker, _) = with_an_address("example.com/a.apk");
+    let offer = Offer {
+        url: "https://example.com/a.apk".to_owned(),
+        name: "a.apk".to_owned(),
+        size: Some(100),
+    };
+    phone.tell(asker, NetAnswer::Page(Ok(Found::File(offer))));
+    phone.tap((200.0, 317.0));
+    let first = phone.asks()[0].0;
+    phone.tap((WIDTH - 54.0, 308.0));
+    assert!(
+        matches!(phone.asks().as_slice(), [(_, NetCommand::Cancel(number))] if *number == first.number)
+    );
+    assert_eq!(phone.says(WEB), "file a.apk");
+    phone.tap((200.0, 317.0));
+    let second = phone.asks()[0].0;
+    // What was on its way for the first one means nothing.
+    phone
+        .shell
+        .set_net(vec![(first, NetAnswer::Saving(9, None))]);
+    phone.tell(
+        second,
+        NetAnswer::Saved(Err("There is no space left.".to_owned())),
+    );
+    assert_eq!(
+        phone.says(WEB),
+        "file a.apk, a.apk: There is no space left."
+    );
+}
+
+#[test]
+fn a_notice_tells_of_a_download_that_nobody_looks_at() {
+    let (mut phone, asker, _) = with_an_address("example.com");
+    phone.shell.set_net(vec![(
+        asker,
+        NetAnswer::Saved(Ok("/home/Downloads/a.png".into())),
+    )]);
+    assert_eq!(phone.shell.notices.titles().len(), 0);
+    phone.shell.stage.launch(WEATHER);
+    phone.rest();
+    phone.shell.set_net(vec![(
+        asker,
+        NetAnswer::Saved(Ok("/home/Downloads/a.png".into())),
+    )]);
+    assert_eq!(phone.shell.notices.titles().len(), 1);
+}
+
+#[test]
+fn a_page_without_encryption_is_only_opened_if_somebody_wants_it() {
+    let (mut phone, asker, _) = with_an_address("example.com");
+    phone.tell(asker, NetAnswer::Page(Err("No.".to_owned())));
+    assert_eq!(phone.says(WEB), "https://example.com: No.");
+    phone.tap((200.0, 300.0));
+    let asked = phone.asks();
+    assert_eq!(page_of(&asked).1, "http://example.com");
+}
+
+#[test]
+fn a_very_long_page_is_laid_out_and_keeps_its_place() {
+    let (mut phone, asker, _) = with_an_address("example.com");
+    let long = |page: &mut WebPage| {
+        let block = page.blocks[1].clone();
+        page.blocks.extend(std::iter::repeat_n(block, 15_000));
+        page.front = page.blocks.len();
+    };
+    phone.tell(asker, a_page(long));
+    for _ in 0..4 {
+        phone.swipe((200.0, 700.0), (200.0, 200.0), 0.1);
+    }
+    phone.rest();
+    let before = phone.shell.memory.scrolled();
+    assert!(before > 1000.0, "{before}");
+    // Loading it again leads back to where it was.
+    phone.tap((WIDTH - 39.0, 72.0));
+    let asked = phone.asks();
+    phone.tell(page_of(&asked).0, a_page(long));
+    let after = phone.shell.memory.scrolled();
+    assert!((before - after).abs() < 2.0, "{before} and {after}");
 }

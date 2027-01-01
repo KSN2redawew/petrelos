@@ -8,9 +8,13 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::files::Asker;
+use crate::apps::{APPS, FILES, WEB};
+use crate::files::{Asker, label};
+use crate::icons;
+use crate::notices::Notice;
 use crate::reading::{Found, WebPicture};
 use crate::system::{Link, System};
+use crate::wifi::plain;
 
 /// A place on a map that people have a name for.
 #[derive(Clone, Debug, PartialEq)]
@@ -96,6 +100,29 @@ pub enum NetAnswer {
     Saving(u64, Option<u64>),
     /// It is saved, and this is where.
     Saved(Result<PathBuf, String>),
+}
+
+/// What there is to say to somebody who is not looking at a download.
+pub(crate) fn notice(answer: &NetAnswer) -> Option<Notice> {
+    let NetAnswer::Saved(result) = answer else {
+        return None;
+    };
+    let (title, text, goal) = match result {
+        Ok(path) => (
+            label(path.file_name().unwrap_or_default()),
+            "Saved in Downloads".to_owned(),
+            (FILES, Some(path.to_string_lossy().into_owned())),
+        ),
+        Err(why) => ("A download failed".to_owned(), plain(why), (WEB, None)),
+    };
+    Some(Notice {
+        about: "download",
+        icon: icons::SAVE,
+        color: APPS[WEB].color,
+        title,
+        text,
+        goal: Some(goal),
+    })
 }
 
 /// What apps asked for and did not hear about yet.

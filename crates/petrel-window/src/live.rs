@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Uses an app with the real internet before its picture is taken: "net:weather:Riga" looks for a
-//! place, chooses the first one and opens it. What follows is done with fingers: "200,300" taps there,
+//! place, chooses the first one and opens it, and "net:web:example.com" opens a page. What follows is done with fingers: "200,300" taps there,
 //! "200,700>200,300" swipes.
 
 use std::error::Error;
@@ -41,6 +41,10 @@ impl Live {
                 self.tap(shell, (200.0, 248.0), draw);
                 self.tap(shell, (200.0, 200.0), draw);
             }
+            "web" => {
+                self.tap(shell, (200.0, 175.0), draw);
+                self.write(shell, &format!("{text}\n"), draw);
+            }
             _ => return Err(format!("{app} does not use the internet").into()),
         }
         for step in steps.split('|').filter(|step| !step.is_empty()) {
@@ -62,6 +66,8 @@ impl Live {
         loop {
             let news = self.net.exchange(shell);
             let (moves, now) = draw(shell);
+            // What this frame asked for is part of it.
+            let news = news | self.net.exchange(shell);
             if !moves && !news && !self.net.is_busy() {
                 return now;
             }

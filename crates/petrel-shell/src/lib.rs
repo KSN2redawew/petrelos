@@ -436,6 +436,11 @@ impl Shell {
     /// What came back. Before the first call there is no internet for the shell. True if the picture
     /// changes with it.
     pub fn set_net(&mut self, answers: Vec<(Asker, NetAnswer)>) -> bool {
+        if self.stage.showing() != apps::APPS[apps::WEB].name {
+            for notice in answers.iter().filter_map(|(_, answer)| net::notice(answer)) {
+                self.notices.post(notice, &self.system, false);
+            }
+        }
         self.system.net.tell(answers)
     }
 

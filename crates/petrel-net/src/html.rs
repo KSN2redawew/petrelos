@@ -22,7 +22,7 @@ const MOST_IN_BLOCK: usize = 8192;
 const LITTLE: usize = 200;
 
 /// So many links one below the other are a menu, if they come before anything to read.
-const MENU: usize = 8;
+const MENU: usize = 5;
 /// A paragraph with more text than this is something to read.
 const PROSE: usize = 120;
 
