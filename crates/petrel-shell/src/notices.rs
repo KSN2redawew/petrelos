@@ -10,6 +10,7 @@ use std::borrow::Cow;
 use petrel_motion::Spring;
 use petrel_render::{Align, Color, Glass, Icon, Look, Painter, Rect, rgb};
 
+use crate::apps::SETTINGS;
 use crate::system::{Charge, System};
 use crate::wifi::fit;
 use crate::{BOLD, FOAM, MARGIN, MEDIUM, WIDTH, ease, faded, icons, lerp, part, time};
@@ -177,20 +178,25 @@ impl Notices {
         self.arrange();
     }
 
-    /// Looks at the battery, and says so when it is nearly empty or full.
-    pub fn watch(&mut self, charge: Option<Charge>, system: &System) {
+    /// Looks at the battery, and says so when it is nearly empty or full, or when the saver `begins`.
+    pub fn watch(&mut self, charge: Option<Charge>, begins: bool, system: &System) {
         let before = std::mem::replace(&mut self.charge, charge);
-        let (Some(was), Some(now)) = (before, charge) else {
+        let Some(now) = charge else {
             return;
         };
+        let was = before.unwrap_or(now);
         if now.charging && !was.charging {
             self.withdraw("battery");
         }
         let fell = |to: u8| !now.charging && was.percent > to && now.percent <= to;
         let (title, text, color) = if fell(5) {
             ("Battery almost empty", "It switches off soon", 0xC8503A)
-        } else if fell(15) {
-            ("Battery low", "Time to plug it in", 0xC8503A)
+        } else if begins {
+            ("Battery saver is on", "It ends on the charger", 0xA87A28)
+        } else if fell(10) {
+            ("Battery very low", "Time to plug it in", 0xC8503A)
+        } else if fell(20) {
+            ("Battery low", "A tap leads to the battery saver", 0xC8503A)
         } else if now.charging && was.percent < 100 && now.percent == 100 {
             ("Battery full", "It can come off the cable", 0x3B7350)
         } else {
@@ -202,7 +208,7 @@ impl Notices {
             color,
             title: title.to_owned(),
             text: format!("{}%. {text}", now.percent),
-            goal: None,
+            goal: Some((SETTINGS, Some("battery".to_owned()))),
         };
         self.post(notice, system, false);
     }

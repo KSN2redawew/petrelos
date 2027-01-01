@@ -241,6 +241,7 @@ impl Monkey {
                         percent: self.random.below(101) as u8,
                         charging: self.random.below(2) == 0,
                     };
+                    self.phone.shell.system.saver.at = self.random.below(4);
                     self.phone.shell.set_charge(Some(charge));
                 }
                 3 => {

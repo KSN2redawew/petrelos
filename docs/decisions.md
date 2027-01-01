@@ -2,6 +2,16 @@
 
 Newest first. Each entry says what was decided, why, and what it rests on.
 
+## 2027-01-01: The battery page says only what was measured
+
+`battery.rs` keeps what the phone said about its battery since it started, and when the screen was on. The page in the settings draws exactly that. Voltage, temperature and the like are left out if the phone does not name them, and there is no "health" and no share for each app, because nothing measures those.
+
+- **Time left.** It is worked out from the last stretch without a charger, and only once that has at least 15 minutes and three whole steps of the level. Before that the page says that it does not know yet. Charging is estimated only up to 80 %, since it slows down after that in a way that we have not measured.
+- **Saver.** It lowers the frame rate to 60 Hz, leaves out the blur, dims, shortens the time until the screen goes off, asks less often in the background, and lowers the floor for the GPU. None of it writes over a setting: each value is worked out from what the user set and whether the saver is on, so nothing has to be put back when it ends. Whoever turns one of them up again while it is on keeps that.
+- **By itself.** At 15, 20 or 30 %, and it ends with the charger. Switched off by hand, it stays off until the next charge.
+
+Tested on the PC. What it saves was not measured on the phone.
+
 ## 2027-01-01: Web pages are read, not run
 
 A browser engine is millions of lines, and none fits here. So `Web` shows what a page says and not how it looks: headings, text, lists, links, pictures, and files to save. It runs no scripts, keeps no cookies and sends no forms, and says so on pages that need them.

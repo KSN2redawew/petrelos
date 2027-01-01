@@ -132,6 +132,7 @@ impl App {
 
     fn sleep(&mut self) {
         self.asleep = true;
+        self.shell.set_lit(false);
         self.shell.fall_asleep();
     }
 
@@ -159,6 +160,7 @@ impl App {
             }
         } else if self.asleep {
             self.asleep = false;
+            self.shell.set_lit(true);
             if self.shell.is_dark() {
                 self.shell.lock();
                 self.shell.wake();
@@ -192,6 +194,7 @@ impl App {
                 Request::Lock => self.shell.lock(),
                 Request::ScreenOff => {
                     self.asleep = true;
+                    self.shell.set_lit(false);
                     self.shell.fall_asleep();
                 }
                 // A window has no phone to switch off.

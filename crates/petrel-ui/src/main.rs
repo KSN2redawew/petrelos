@@ -311,8 +311,10 @@ fn main() -> Result<(), Box<dyn Error>> {
                 ui.shell.lock();
                 ui.shell.wake();
                 ui.phone.set_lit(false);
+                ui.own_shell().set_lit(false);
                 let on = ui.asleep()?;
                 ui.phone.set_lit(true);
+                ui.own_shell().set_lit(true);
                 if !on {
                     break End::Finished;
                 }
@@ -365,6 +367,7 @@ impl Ui<'_> {
                 return Ok(false);
             }
             tell_alive();
+            self.hear_battery();
             self.keep();
             self.desk.look();
             let second = Timespec {
@@ -519,6 +522,22 @@ impl Ui<'_> {
         }
     }
 
+    fn hear_battery(&mut self) -> bool {
+        let Some((charge, cell)) = self.phone.charge() else {
+            return false;
+        };
+        let shell = self.own_shell();
+        shell.set_charge(charge) | shell.set_cell(cell)
+    }
+
+    /// How fast the GPU has to be while something moves.
+    fn moving(&self) -> Speed {
+        match self.shell.saves() && self.shell.refresh_rate() <= 60 {
+            true => Speed::Calm,
+            false => Speed::Smooth,
+        }
+    }
+
     fn tell_time(&mut self) -> bool {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -553,7 +572,7 @@ impl Ui<'_> {
         // A picture is queued for the next refresh, something has to be drawn, and the time since
         // the last picture.
         let (mut queued, mut stale, mut dt) = (false, true, period);
-        let (mut started, mut speed, mut settled) = (false, Speed::Smooth, 0);
+        let (mut started, mut speed, mut settled) = (false, self.moving(), 0);
         let mut last_turn: Option<Duration> = None;
         let mut touched = Instant::now();
         let mut second = Instant::now();
@@ -599,27 +618,22 @@ impl Ui<'_> {
                     stale |= self.shell.set_frames(&text);
                 }
             }
-            if self.shell.wants_readings()
-                && asked.is_none_or(|at| at.elapsed() > Duration::from_secs(1))
-            {
+            let pause = Duration::from_secs_f64(self.shell.patience());
+            if self.shell.wants_readings() && asked.is_none_or(|at| at.elapsed() > pause) {
                 asked = Some(now);
                 self.phone.ask_readings();
             }
             if let Some(readings) = self.phone.readings() {
                 stale |= self.shell.set_readings(readings);
             }
-            if self.shell.wants_health()
-                && measured.is_none_or(|at| at.elapsed() > Duration::from_secs(1))
-            {
+            if self.shell.wants_health() && measured.is_none_or(|at| at.elapsed() > pause) {
                 measured = Some(now);
                 self.phone.ask_health();
             }
             if let Some(health) = self.phone.health() {
                 stale |= self.shell.set_health(health);
             }
-            if let Some(charge) = self.phone.charge() {
-                stale |= self.own_shell().set_charge(charge);
-            }
+            stale |= self.hear_battery();
             let own = match &mut self.measuring {
                 Some(measuring) => &mut measuring.shell,
                 None => &mut self.shell,
@@ -697,7 +711,7 @@ impl Ui<'_> {
                     stale = true;
                 }
                 if speed == Speed::Rest {
-                    (speed, settled) = (Speed::Smooth, 0);
+                    (speed, settled) = (self.moving(), 0);
                     self.phone.set_speed(speed);
                 }
             }
@@ -747,7 +761,7 @@ impl Ui<'_> {
                     let wanted = if speed == Speed::Full || heavy {
                         Speed::Full
                     } else {
-                        Speed::Smooth
+                        self.moving()
                     };
                     settled += 1;
                     if speed != wanted {

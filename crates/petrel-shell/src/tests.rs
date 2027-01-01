@@ -360,7 +360,7 @@ fn settings_lead_to_pages_and_back() {
     phone.rest();
     assert_eq!(phone.showing(), "Settings");
     assert!(phone.scene.len().abs_diff(still.len()) < 4);
-    phone.tap((200.0, 238.0)); // Look
+    phone.tap((200.0, 298.0)); // Look
     phone.rest();
     phone.tap((290.0, 180.0)); // Dark
     phone.rest();
@@ -1838,10 +1838,10 @@ fn charge(percent: u8, charging: bool) -> Option<Charge> {
 #[test]
 fn a_notice_comes_waits_and_leads_somewhere() {
     let mut phone = Phone::new("home");
-    phone.shell.set_charge(charge(16, false));
+    phone.shell.set_charge(charge(21, false));
     phone.rest();
     assert!(phone.shell.notices.is_empty());
-    phone.shell.set_charge(charge(15, false));
+    phone.shell.set_charge(charge(20, false));
     phone.rest();
     assert_eq!(phone.shell.notices.banner(), Some("Battery low"));
     // It stands still without a single frame, and then it leaves.
@@ -1853,6 +1853,8 @@ fn a_notice_comes_waits_and_leads_somewhere() {
     assert_eq!(phone.shell.notices.banner(), None);
     assert_eq!(phone.shell.notices.titles(), ["Battery low"]);
     // The same news twice is one notice, and the cable takes it away.
+    phone.shell.set_charge(charge(10, false));
+    assert_eq!(phone.shell.notices.titles(), ["Battery very low"]);
     phone.shell.set_charge(charge(5, false));
     assert_eq!(phone.shell.notices.titles(), ["Battery almost empty"]);
     phone.shell.set_charge(charge(6, true));
@@ -2189,4 +2191,51 @@ fn the_line_on_the_lock_screen_stays() {
     phone.shell.system.visit = Some((crate::apps::SETTINGS, Some("locking".to_owned())));
     phone.rest();
     assert_eq!(phone.shell.system.taste.message, "Found it? Call me");
+}
+
+#[test]
+fn the_saver_lowers_and_gives_everything_back() {
+    let mut phone = Phone::new("home");
+    phone.shell.set_brightness(0.8);
+    phone.shell.system.saver.at = 2;
+    phone.shell.set_charge(charge(21, false));
+    let all = |shell: &Shell| {
+        let blur = shell.system.blurs();
+        (
+            shell.refresh_rate(),
+            blur,
+            shell.timeout(),
+            shell.patience(),
+        )
+    };
+    let before = all(&phone.shell);
+    phone.shell.set_charge(charge(20, false));
+    phone.rest();
+    assert_eq!(phone.shell.notices.banner(), Some("Battery saver is on"));
+    assert_eq!(all(&phone.shell), (60, false, Some(30), 3.0));
+    assert!((phone.shell.brightness() - 0.6).abs() < 0.01);
+    // The next shell finds the screen as dark as it is, and the slider where it was.
+    let mut next = Shell::new();
+    next.set_time(0.0, Some(1_798_744_500));
+    next.restore(&phone.shell.keep());
+    next.set_brightness(phone.shell.brightness());
+    assert!(next.saves() && (next.system.brightness - 0.8).abs() < 0.01);
+    // What is chosen while it is on counts, and the rest comes back.
+    phone.shell.system.set_blur(true);
+    assert_eq!(all(&phone.shell), (60, true, Some(30), 3.0));
+    phone.shell.set_charge(charge(20, true));
+    phone.rest();
+    assert_eq!(all(&phone.shell), before);
+    assert!((phone.shell.brightness() - 0.8).abs() < 0.01);
+}
+
+#[test]
+fn the_battery_in_the_controls_leads_to_its_page() {
+    let mut phone = Phone::new("controls");
+    phone.shell.set_charge(charge(60, false));
+    phone.frame();
+    phone.tap((WIDTH - 40.0, 28.0));
+    phone.rest();
+    assert_eq!(phone.showing(), "Settings");
+    assert!(phone.shell.system.watches_battery);
 }

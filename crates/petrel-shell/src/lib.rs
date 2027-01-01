@@ -8,6 +8,7 @@
 mod alarm;
 mod android;
 mod apps;
+mod battery;
 mod bluetooth;
 mod controls;
 mod events;
@@ -46,6 +47,7 @@ use ui::Memory;
 pub use android::{
     ANDROID_SIZE, AndroidCommand, AndroidDraw, AndroidFrame, AndroidInfo, AndroidNews, android_face,
 };
+pub use battery::Cell;
 pub use bluetooth::{
     Bluetooth, BluetoothCommand, BluetoothPower, Gadget, GadgetKind, GadgetLink, PairingAsk,
 };
@@ -112,6 +114,8 @@ pub struct Shell {
     accent: Color,
     /// How warm the light of the screen is.
     warm: Spring,
+    /// How bright the screen is, as a part of what the slider says.
+    bright: Spring,
     /// The photo on the wallpaper, and for how many frames it is still on its way to the GPU.
     backdrop: (u64, u8),
     /// Where each finger is, to show it.
@@ -137,6 +141,7 @@ impl Shell {
             dark: Spring::new(0.0, 0.4, 1.0),
             accent: system.accent(),
             warm: Spring::new(0.0, 0.9, 1.0),
+            bright: Spring::new(1.0, 0.6, 1.0),
             backdrop: (0, 0),
             system,
             fingers: HashMap::new(),
@@ -153,6 +158,7 @@ impl Shell {
         let before = std::mem::replace(&mut self.system.wall, wall);
         self.memory.now = now;
         self.system.now = now;
+        self.system.battery.tick(now, utc);
         let answered = self.system.check_wifi() | self.system.blue.check(now);
         let leaves = self.shot.check(now) | self.notices.check(now);
         let minute = |time: Option<i64>| time.map(|time| time.div_euclid(60));
@@ -231,8 +237,32 @@ impl Shell {
 
     /// True if the picture changes with it.
     pub fn set_charge(&mut self, charge: Option<Charge>) -> bool {
-        self.notices.watch(charge, &self.system);
+        let system = &mut self.system;
+        system.battery.hear(system.now, charge);
+        let begins = system.saver.watch(charge);
+        self.notices.watch(charge, begins, &self.system);
         std::mem::replace(&mut self.system.charge, charge) != charge
+    }
+
+    /// What else the gauge says. True if somebody looks at it.
+    pub fn set_cell(&mut self, cell: Cell) -> bool {
+        let changed = std::mem::replace(&mut self.system.cell, cell) != cell;
+        changed && self.system.watches_battery
+    }
+
+    /// Tells that the screen goes on or off.
+    pub fn set_lit(&mut self, lit: bool) {
+        self.system.battery.light(self.system.now, lit);
+    }
+
+    /// Whether everything shall need less, as far as it can.
+    pub fn saves(&self) -> bool {
+        self.system.saver.on
+    }
+
+    /// How many times longer than usual questions in the background can wait.
+    pub fn patience(&self) -> f64 {
+        self.system.patience()
     }
 
     pub fn wants_health(&self) -> bool {
@@ -250,7 +280,7 @@ impl Shell {
 
     /// How many pictures a second the screen shall show.
     pub fn refresh_rate(&self) -> u32 {
-        self.system.hertz
+        self.system.rate()
     }
 
     pub fn set_refresh_rate(&mut self, hertz: u32) {
@@ -265,13 +295,15 @@ impl Shell {
         changed
     }
 
-    /// From 0 to 1, as the slider shows it.
+    /// From 0 to 1, as the slider shows it. The battery saver makes it darker than that.
     pub fn brightness(&self) -> f64 {
-        self.system.brightness
+        self.system.brightness * self.bright.value()
     }
 
+    /// Tells how bright the screen is now.
     pub fn set_brightness(&mut self, level: f64) {
-        self.system.brightness = level.clamp(0.0, 1.0);
+        self.bright.jump(self.system.dimmed());
+        self.system.brightness = (level / self.bright.value()).clamp(0.0, 1.0);
         self.stage.controls.set_brightness(self.system.brightness);
     }
 
@@ -279,7 +311,7 @@ impl Shell {
     pub fn timeout(&self) -> Option<u64> {
         let pairs = self.system.blue.state.pairing.is_some();
         let stays_on = self.system.stay_on || self.rings() || pairs;
-        (!stays_on).then_some(self.system.timeout)
+        (!stays_on).then_some(self.system.rests_after())
     }
 
     /// What the radio says about Wi-Fi. True if the picture changes with it.
@@ -704,6 +736,14 @@ impl Shell {
         };
         self.system.dark = dark;
         self.dark.jump(f64::from(u8::from(dark)));
+        if name == "battery" {
+            self.system.battery.pose(self.system.now);
+            let (millivolts, celsius) = (Some(3874), Some(27.4));
+            self.set_cell(Cell {
+                millivolts,
+                celsius,
+            });
+        }
         if name == "alert" {
             self.system.timer = Timer::Rings { since: -0.6 };
         }
@@ -855,6 +895,7 @@ impl Shell {
         self.memory.begin(dt);
         self.system.wants_readings = false;
         self.system.wants_health = false;
+        self.system.watches_battery = false;
         self.system.photo = None;
         let watched = std::mem::take(&mut self.system.watches_wifi);
         let looked = std::mem::take(&mut self.system.blue.looks);
@@ -883,6 +924,9 @@ impl Shell {
             .set_target(if warm { f64::from(taste.warmth) } else { 0.0 });
         self.warm.advance(dt);
         moving |= !self.warm.settled(0.002);
+        self.bright.set_target(self.system.dimmed());
+        self.bright.advance(dt);
+        moving |= !self.bright.settled(0.002);
         scene.set_tone(taste.tone(self.warm.value().clamp(0.0, 1.0) as f32));
         // A few rows of it go to the GPU with each frame.
         let photo = taste.picture.as_ref().map_or(0, |photo| photo.id());
@@ -899,7 +943,7 @@ impl Shell {
         scene.set_paper(Paper::at(self.system.hour(), land, 0.0));
         let theme = ui::Theme::new(self.dark.value() as f32, self.accent);
         let density = size.0 as f32 / WIDTH;
-        let blur = self.system.blur;
+        let blur = self.system.blurs();
         let mut p = Painter::new(scene, text, size, density, blur);
         let (memory, system) = (&mut self.memory, &mut self.system);
         self.stage.world(&mut p, memory, system, theme);

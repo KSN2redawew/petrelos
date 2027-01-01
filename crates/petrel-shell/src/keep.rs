@@ -11,6 +11,7 @@ use std::str::{FromStr, SplitWhitespace};
 use crate::alarm::{self, Alarm, Ring};
 use crate::android::{AndroidCommand, GUESTS};
 use crate::apps::APPS;
+use crate::battery::Saver;
 use crate::controls::{KINDS, SLOTS};
 use crate::events::{self, Event, REMINDS, REPEATS};
 use crate::files::FileCommand;
@@ -91,6 +92,11 @@ fn system(s: &System, page: &mut Page) {
         page.put("light", light);
     }
     page.put("pace", s.pace);
+    page.put("saver", s.saver.keep());
+    if let Some((points, lit)) = s.battery.keep() {
+        page.put("battery", points);
+        page.put("screen-on", lit);
+    }
     page.put("vibrate", s.vibrate);
     if let Some(code) = &s.passcode {
         page.put("passcode", code);
@@ -217,6 +223,9 @@ fn take(s: &mut System, name: &str, value: &str) {
         "light" => s.light = choice(value, LIGHTS.len()),
         "pace" => set(&mut s.pace, choice(value, PACES.len())),
         "vibrate" => set(&mut s.vibrate, flag(value)),
+        "saver" => set(&mut s.saver, Saver::restore(value)),
+        "battery" => s.battery.restore_points(value, now),
+        "screen-on" => s.battery.restore_lit(value, now),
         "passcode" => {
             let whole = value.len() == 4 && value.bytes().all(|digit| digit.is_ascii_digit());
             s.passcode = whole.then(|| value.to_owned());
@@ -446,6 +455,7 @@ impl Shell {
         self.stage.restore(&places, &apps);
         self.stage.restore_folders(folders);
         self.accent = self.system.accent();
+        self.bright.jump(self.system.dimmed());
         self.dark.jump(f64::from(u8::from(self.system.dark)));
     }
 }
@@ -541,6 +551,8 @@ mod tests {
         s.taste.switch_layout(0);
         s.taste.full_stop = false;
         s.taste.tiles = [11, 12, 13, 0, 1, 2, 3, 4];
+        s.saver.at = 2;
+        s.saver.switch(true);
         s.taste.warm = crate::taste::When::AtNight;
         s.timer = Timer::Paused {
             left: 61.5,
@@ -558,6 +570,7 @@ mod tests {
         assert_eq!(keys(&t.taste), keys(&phone.shell.system.taste));
         assert_eq!(t.taste.layout, 1);
         assert_eq!(t.taste.tiles, [11, 12, 13, 0, 1, 2, 3, 4]);
+        assert_eq!(t.saver, phone.shell.system.saver);
         assert_eq!(t.alarms.list, phone.shell.system.alarms.list);
         assert_eq!(t.timer, phone.shell.system.timer);
         assert!(t.stopwatch.since.is_some() && t.stopwatch.laps == [1.5, 2.25]);

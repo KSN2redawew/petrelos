@@ -228,11 +228,13 @@ fn battery(
     charge: Charge,
     color: petrel_render::Color,
     percent: bool,
+    saves: bool,
 ) -> f32 {
     let body = Rect::new(right - 27.0, 22.5, 24.0, 13.0);
     let level = f32::from(charge.percent.min(100)) / 100.0;
     let fill = match charge {
         Charge { charging: true, .. } => rgb(0x3FBF7F, 1.0),
+        _ if saves => rgb(0xE5B23C, 1.0),
         Charge { percent, .. } if percent <= 15 => rgb(0xFF7A4D, 1.0),
         _ => color,
     };
@@ -1134,7 +1136,9 @@ impl Stage {
                         }
                     }
                 }
-                if tapped {
+                if tapped && part == Some(Part::Battery) && self.lock.target() == 1.0 {
+                    self.settings("battery");
+                } else if tapped {
                     self.pull.release(0.0);
                     let stay = part.is_some() && from > 0.5;
                     self.pull.set_target(f64::from(u8::from(stay)));
@@ -1283,14 +1287,15 @@ impl Stage {
         };
         let Grip::Pull {
             from: 0.5..,
-            part: Some(Part::Toggle(tile)),
+            part: Some(part),
         } = touch.grip
         else {
             return;
         };
-        let page = match tile {
-            controls::WIFI => "wifi",
-            controls::BLUETOOTH => "bluetooth",
+        let page = match part {
+            Part::Toggle(controls::WIFI) => "wifi",
+            Part::Toggle(controls::BLUETOOTH) => "bluetooth",
+            Part::Toggle(controls::SAVER) | Part::Battery => "battery",
             _ => return,
         };
         if touch.moved || self.lock.target() == 0.0 {
@@ -1301,12 +1306,19 @@ impl Stage {
             return;
         }
         self.touch = None;
-        self.controls.press(tile, false);
+        if let Part::Toggle(tile) = part {
+            self.controls.press(tile, false);
+        }
+        self.settings(page);
+        ui.feel(Feel::Click);
+    }
+
+    /// Opens a page of the settings.
+    fn settings(&mut self, page: &str) {
         self.pull.release(0.0);
         self.pull.set_target(0.0);
         self.apps[SETTINGS].visit(page);
         self.open(SETTINGS);
-        ui.feel(Feel::Click);
     }
 
     // Drawing
@@ -1357,7 +1369,7 @@ impl Stage {
 
     pub fn world(&mut self, p: &mut Painter, memory: &mut Memory, system: &mut System, t: Theme) {
         let ui = &mut Ui::new(p, memory, system, t, id("stage"), false);
-        let blur = ui.system.blur;
+        let blur = ui.system.blurs();
         let lock = self.lock.value() as f32;
         let pad = self.pad.value() as f32;
         // Both come in front of everything.
@@ -1714,7 +1726,11 @@ impl Stage {
         let q = pull.clamp(0.0, 1.0).max(menu).max(search);
         // White pages need more shade than the wallpaper does.
         let shade = lerp(0.40, 0.66, self.covered());
-        let shade = if ui.system.blur { shade } else { shade + 0.2 };
+        let shade = if ui.system.blurs() {
+            shade
+        } else {
+            shade + 0.2
+        };
         let near = soon(q);
         let veil = Veil {
             strength: near * BEHIND_FRONT,
@@ -1913,7 +1929,8 @@ impl Stage {
         let mut right = WIDTH - 28.0;
         if let Some(charge) = ui.system.charge {
             let percent = ui.system.taste.percent;
-            right = battery(ui, right, charge, color, percent) - 14.0;
+            let saves = ui.system.saver.on;
+            right = battery(ui, right, charge, color, percent, saves) - 14.0;
         }
         let radio = &ui.system.wifi;
         if let Link::Joined { bars, .. } = radio.link
@@ -1990,7 +2007,7 @@ impl Stage {
             "settings" | "display" | "look" | "looks" | "tiles" | "wallpaper" | "movement"
             | "locking" | "passcode" | "time" | "wifi" | "wifi-password" | "bluetooth"
             | "gadget" | "pairing" | "pairing-code" | "pairing-type" | "developer" | "about"
-            | "power" => Some(3),
+            | "power" | "battery" => Some(3),
             "calendar" | "event" => Some(4),
             "calculator" | "calculator-used" | "opening" | "lifting" | "covering" => Some(5),
             "monitor" => Some(6),

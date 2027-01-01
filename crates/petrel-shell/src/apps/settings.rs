@@ -4,6 +4,7 @@
 use petrel_render::{Align, Look, Rect, rgb};
 
 use crate::apps::App;
+use crate::apps::battery;
 use crate::apps::bluetooth::{self, BluetoothPages, Way};
 use crate::apps::notes::Writing;
 use crate::apps::style;
@@ -24,6 +25,7 @@ enum Page {
     Gadget,
     Pairing,
     Display,
+    Battery,
     Wallpaper,
     Look,
     Home,
@@ -56,6 +58,8 @@ pub(crate) struct Settings {
     message: Writing,
     /// The place for a tile that is being changed.
     slot: usize,
+    /// Where a finger is on the graph of the battery.
+    finger: Option<f32>,
 }
 
 enum Step {
@@ -77,6 +81,7 @@ impl Settings {
             bluetooth: BluetoothPages::default(),
             message: Writing::default(),
             slot: 0,
+            finger: None,
         }
     }
 
@@ -89,6 +94,7 @@ impl Settings {
             Page::Gadget => ("Device", Self::gadget),
             Page::Pairing => ("Pairing", Self::pairing),
             Page::Display => ("Display", Self::display),
+            Page::Battery => ("Battery", Self::battery),
             Page::Wallpaper => ("Wallpaper", Self::wallpaper),
             Page::Look => ("Look", Self::look),
             Page::Home => ("Home screen", Self::home),
@@ -116,7 +122,9 @@ impl Settings {
 
     fn main(&mut self, ui: &mut Ui) {
         let s = &*ui.system;
-        let hertz = format!("{} Hz", s.hertz);
+        let hertz = format!("{} Hz", s.rate());
+        let level = s.charge.map(|charge| format!("{}%", charge.percent));
+        let level = level.unwrap_or_default();
         let look = if s.dark { "Dark" } else { "Light" };
         let land = match s.taste.picture {
             Some(_) => "Yours",
@@ -143,7 +151,7 @@ impl Settings {
         let mut to = None;
         let radio = ui.system.wifi.present;
         let blue = ui.system.blue.state.present;
-        ui.card(6 + usize::from(radio) + usize::from(blue));
+        ui.card(7 + usize::from(radio) + usize::from(blue));
         if radio {
             let state = wifi::state(&ui.system.wifi);
             let state = wifi::fit(ui.p, &state, 15.5, REGULAR, 196.0);
@@ -162,6 +170,14 @@ impl Settings {
             0xC07A24,
             "Display",
             &hertz,
+        ));
+        to = to.or(link(
+            ui,
+            Page::Battery,
+            icons::BATTERY,
+            0x3B7350,
+            "Battery",
+            &level,
         ));
         to = to.or(link(ui, Page::Look, icons::MOON, 0x4F5C9A, "Look", look));
         to = to.or(link(
@@ -192,7 +208,7 @@ impl Settings {
             ui,
             Page::Movement,
             icons::WAVE,
-            0x3B7350,
+            0x4F7D78,
             "Movement",
             pace,
         ));
@@ -313,21 +329,23 @@ impl Settings {
         ui.space(14.0);
         ui.card_of(200.0);
         let names = RATES.map(|rate| rate.0);
-        let now = RATES.iter().position(|rate| rate.1 == ui.system.hertz);
+        let now = RATES.iter().position(|rate| rate.1 == ui.system.rate());
         if let Some(i) = ui.choice(id("rate"), "Refresh rate", &names, now.unwrap_or(1)) {
-            ui.system.hertz = RATES[i].1;
+            ui.system.set_rate(RATES[i].1);
         }
         let names = TIMES.map(|time| time.0);
-        let now = TIMES.iter().position(|time| time.1 == ui.system.timeout);
+        let now = TIMES
+            .iter()
+            .position(|time| time.1 == ui.system.rests_after());
         if let Some(i) = ui.choice(id("timeout"), "Screen off after", &names, now.unwrap_or(1)) {
-            ui.system.timeout = TIMES[i].1;
+            ui.system.set_timeout(TIMES[i].1);
         }
         ui.space(14.0);
         ui.card_of(72.0 * 2.0);
-        let on = ui.system.blur;
+        let on = ui.system.blurs();
         let detail = "What is behind goes out of focus";
         if ui.switch(id("blur"), "Blur", detail, on) {
-            ui.system.blur = !on;
+            ui.system.set_blur(!on);
         }
         let on = ui.system.stay_on;
         if ui.switch(
@@ -348,6 +366,10 @@ impl Settings {
         ui.note("120 Hz makes movement smoother. 60 Hz and no blur need less power.");
         ui.space(14.0);
         style::colours(ui);
+    }
+
+    fn battery(&mut self, ui: &mut Ui) {
+        battery::show(ui, &mut self.finger);
     }
 
     fn keyboard(&mut self, ui: &mut Ui) {
@@ -730,6 +752,7 @@ impl App for Settings {
                 return self.pages.jump(&pages);
             }
             "display" => Page::Display,
+            "battery" => Page::Battery,
             "look" => Page::Look,
             "looks" => Page::Home,
             "tiles" => Page::Tiles,

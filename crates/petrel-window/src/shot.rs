@@ -19,7 +19,8 @@ use crate::utc;
 use crate::vulkan::{Context, host_buffer};
 
 const SIZE: (u32, u32) = (1440, 3168);
-const STATES: [&str; 101] = [
+const STATES: [&str; 102] = [
+    "battery",
     "event",
     "tiles",
     "looks",

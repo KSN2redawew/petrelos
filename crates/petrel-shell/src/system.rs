@@ -8,6 +8,7 @@ use petrel_render::{Color, Land, Photo, rgb};
 use crate::WALLPAPER;
 use crate::alarm::Alarms;
 use crate::android::Guests;
+use crate::battery::{Cell, DIM, Log, REST, Saver};
 use crate::bluetooth::Blue;
 use crate::events::Events;
 use crate::files::{Asker, FileAnswer, FileCommand, View, Work};
@@ -282,6 +283,11 @@ pub(crate) struct System {
     pub wants_health: bool,
     /// Empty as long as nothing measures it. Then no battery is shown.
     pub charge: Option<Charge>,
+    pub cell: Cell,
+    pub battery: Log,
+    pub saver: Saver,
+    /// The page about it is on the screen.
+    pub watches_battery: bool,
     pub requests: Vec<Request>,
     /// An app that shall be opened at one of its pages.
     pub visit: Option<(usize, Option<String>)>,
@@ -351,6 +357,10 @@ impl System {
             wants_readings: false,
             wants_health: false,
             charge: None,
+            cell: Cell::default(),
+            battery: Log::default(),
+            saver: Saver::default(),
+            watches_battery: false,
             requests: Vec::new(),
             visit: None,
             now: 0.0,
@@ -376,6 +386,54 @@ impl System {
     pub fn accent(&self) -> Color {
         let chosen = || rgb(ACCENTS[self.accent].1, 1.0);
         self.taste.hue.map_or_else(chosen, hued)
+    }
+
+    // The battery saver lowers what was chosen, as long as nobody chooses anew.
+
+    /// How many pictures a second.
+    pub fn rate(&self) -> u32 {
+        match self.saver.on && !self.saver.freed[0] {
+            true => self.hertz.min(60),
+            false => self.hertz,
+        }
+    }
+
+    pub fn set_rate(&mut self, hertz: u32) {
+        self.hertz = hertz;
+        self.saver.freed[0] = self.saver.on;
+    }
+
+    /// Whether what is behind something goes out of focus.
+    pub fn blurs(&self) -> bool {
+        self.blur && (!self.saver.on || self.saver.freed[1])
+    }
+
+    pub fn set_blur(&mut self, on: bool) {
+        self.blur = on;
+        self.saver.freed[1] = self.saver.on;
+    }
+
+    /// After how many seconds without a touch the screen goes off.
+    pub fn rests_after(&self) -> u64 {
+        match self.saver.on && !self.saver.freed[2] {
+            true => self.timeout.min(REST),
+            false => self.timeout,
+        }
+    }
+
+    pub fn set_timeout(&mut self, seconds: u64) {
+        self.timeout = seconds;
+        self.saver.freed[2] = self.saver.on;
+    }
+
+    /// How bright the screen is, as a part of what the slider says.
+    pub fn dimmed(&self) -> f64 {
+        if self.saver.on { DIM } else { 1.0 }
+    }
+
+    /// How many times longer than usual questions in the background can wait.
+    pub fn patience(&self) -> f64 {
+        if self.saver.on { 3.0 } else { 1.0 }
     }
 
     /// UTC, if the time is known.
@@ -495,7 +553,7 @@ impl System {
         let free = wifi.present && wifi.on && !wifi.scanning;
         let free = free && !matches!(wifi.link, Link::Joining(_));
         if self.watches_wifi && free && self.now >= self.next_scan {
-            self.next_scan = self.now + SCANS;
+            self.next_scan = self.now + SCANS * self.patience();
             self.wifi_commands.push(WifiCommand::Scan);
         }
         std::mem::take(&mut self.wifi_commands)
