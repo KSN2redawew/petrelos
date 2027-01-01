@@ -259,7 +259,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         low: false,
         mouse: Mouse::default(),
         files: Files::new("/".into())?,
-        net: Net::new()?,
+        net: Net::new("/".into())?,
         times: Times::new(hertz),
         began: Instant::now(),
         stale: false,

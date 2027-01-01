@@ -32,6 +32,8 @@ pub enum Trouble {
     /// It answers, but not as it should.
     Nonsense(&'static str),
     Other(String),
+    /// Somebody else has put it into words already.
+    Said(String),
 }
 
 impl std::error::Error for Trouble {}
@@ -115,6 +117,7 @@ impl fmt::Display for Trouble {
                 return write!(f, "The answer of the server is not right: {why}");
             }
             Self::Other(why) => return write!(f, "It did not work: {why}"),
+            Self::Said(why) => why,
         })
     }
 }

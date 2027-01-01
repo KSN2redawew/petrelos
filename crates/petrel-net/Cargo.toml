@@ -13,6 +13,7 @@ encoding_rs = "0.8"
 flate2 = "1.2"
 httparse = "1.10"
 petrel-files = { path = "../petrel-files" }
+petrel-render = { path = "../petrel-render" }
 petrel-shell = { path = "../petrel-shell" }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
 rustls-graviola = "0.4"

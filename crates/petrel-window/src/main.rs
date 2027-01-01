@@ -55,7 +55,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let android = folder.android(move || {
         let _ = other.send_event(());
     })?;
-    let net = Net::start(move || {
+    let net = Net::start(folder.path().to_owned(), move || {
         let _ = third.send_event(());
     });
     events.set_control_flow(ControlFlow::Wait);

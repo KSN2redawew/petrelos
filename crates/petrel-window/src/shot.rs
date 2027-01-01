@@ -295,6 +295,7 @@ pub fn save(folder: &Path, states: &[String]) -> Result<(), Box<dyn Error>> {
                 || named.starts_with("writing")
                 || named.starts_with("draw")
                 || package.is_some()
+                || named.starts_with("net:")
             {
                 let folder = Folder::new()?;
                 fill(folder.path())?;
@@ -391,7 +392,8 @@ pub fn save(folder: &Path, states: &[String]) -> Result<(), Box<dyn Error>> {
                     time = frames(shell, &mut scene, 1);
                     (moves.get(), time)
                 };
-                Live::new().play(&mut shell, words, &mut draw)?;
+                let root = files.as_ref().map(|(_, folder)| folder.path().to_owned());
+                Live::new(root.unwrap_or_default()).play(&mut shell, words, &mut draw)?;
             }
             let mut way = way(named);
             let mut swipes = HashMap::new();

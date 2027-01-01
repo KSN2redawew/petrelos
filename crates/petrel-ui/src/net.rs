@@ -2,6 +2,7 @@
 //! The internet, as the main loop sees it: something that wakes it up when there is an answer.
 
 use std::os::fd::{AsFd, BorrowedFd};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use petrel_shell::Shell;
@@ -15,10 +16,11 @@ pub struct Net {
 }
 
 impl Net {
-    pub fn new() -> rustix::io::Result<Self> {
+    /// `root` is the folder that is shown as "/".
+    pub fn new(root: PathBuf) -> rustix::io::Result<Self> {
         let news = Arc::new(eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?);
         let bell = Arc::clone(&news);
-        let net = petrel_net::Net::start(move || {
+        let net = petrel_net::Net::start(root, move || {
             // It fails only if it rings already.
             let _ = write(&*bell, &1_u64.to_ne_bytes());
         });

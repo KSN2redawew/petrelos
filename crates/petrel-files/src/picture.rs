@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Pictures: PNG and JPEG are read for the screen, and the lines of a drawing become PNG.
+//! Pictures: PNG, JPEG and WebP are read for the screen, and the lines of a drawing become PNG.
 
 use std::io::{Cursor, Read};
 
+use image_webp::WebPDecoder;
 use petrel_shell::{Drawing, Photo};
 use png::{BitDepth, ColorType, Compression, Decoder, Encoder, Limits, Transformations};
 use zune_jpeg::JpegDecoder;
@@ -29,7 +30,11 @@ type Result<T> = std::result::Result<T, String>;
 
 /// Whether a file begins like a picture that can be read.
 pub fn is_one(start: &[u8]) -> bool {
-    start.starts_with(SIGNATURE) || start.starts_with(JPEG)
+    start.starts_with(SIGNATURE) || start.starts_with(JPEG) || is_webp(start)
+}
+
+fn is_webp(start: &[u8]) -> bool {
+    start.starts_with(b"RIFF") && start.get(8..12) == Some(b"WEBP")
 }
 
 /// Reads a picture that begins with `start`, small enough for the screen. Also returns its real size.
@@ -47,10 +52,14 @@ pub fn read(mut start: Vec<u8>, rest: impl Read, size: u64) -> Result<(Photo, (u
     Ok((photo, raw.size))
 }
 
-/// Reads a picture that came from anywhere, to show it in a box of `most` pixels. Returns its size,
-/// and red, green, blue and opacity of each pixel.
-pub fn read_small(file: Vec<u8>, most: (u32, u32)) -> Result<((u32, u32), Vec<u8>)> {
-    Ok(unpack(file, MOST_PIXELS / 2)?.shrink(most))
+/// How large a picture is, how large it was made, and red, green, blue and opacity of each pixel.
+pub type Small = ((u32, u32), (u32, u32), Vec<u8>);
+
+/// Reads a picture that came from anywhere, to show it in a box of `most` pixels.
+pub fn read_small(file: Vec<u8>, most: (u32, u32)) -> Result<Small> {
+    let raw = unpack(file, MOST_PIXELS / 2)?;
+    let (small, pixels) = raw.shrink(most);
+    Ok((raw.size, small, pixels))
 }
 
 /// Pixels as they come out of a file.
@@ -65,6 +74,9 @@ struct Raw {
 fn unpack(file: Vec<u8>, most: u64) -> Result<Raw> {
     if file.starts_with(JPEG) {
         return unpack_jpeg(file, most);
+    }
+    if is_webp(&file) {
+        return unpack_webp(file, most);
     }
     let broken = |error: png::DecodingError| match error {
         png::DecodingError::LimitsExceeded => LARGE.to_owned(),
@@ -112,6 +124,30 @@ fn unpack_jpeg(file: Vec<u8>, most: u64) -> Result<Raw> {
         pixels,
         channels: 3,
         row: width * 3,
+    })
+}
+
+/// Of a moving picture, only the first one.
+fn unpack_webp(file: Vec<u8>, most: u64) -> Result<Raw> {
+    let mut decoder = WebPDecoder::new(Cursor::new(file)).map_err(|_| DAMAGED)?;
+    let size = decoder.dimensions();
+    if u64::from(size.0) * u64::from(size.1) > most {
+        return Err(LARGE.to_owned());
+    }
+    decoder.set_memory_limit(most as usize * 4);
+    let channels = if decoder.has_alpha() { 4 } else { 3 };
+    let mut pixels = vec![0; decoder.output_buffer_size().ok_or(LARGE)?];
+    let read = if decoder.is_animated() {
+        decoder.read_frame(&mut pixels).map(|_| ())
+    } else {
+        decoder.read_image(&mut pixels)
+    };
+    read.map_err(|_| DAMAGED)?;
+    Ok(Raw {
+        size,
+        row: size.0 as usize * channels,
+        pixels,
+        channels,
     })
 }
 

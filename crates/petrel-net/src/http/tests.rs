@@ -13,12 +13,12 @@ const RULES: Rules = Rules {
     secure: false,
 };
 
-fn client() -> Client {
+pub(crate) fn client() -> Client {
     Client::new(Arc::new(AtomicBool::new(true))).unwrap()
 }
 
 /// Gives one answer after the other, and then what it was asked.
-fn serve(answers: Vec<Vec<u8>>) -> (Url, thread::JoinHandle<Vec<String>>) {
+pub(crate) fn serve(answers: Vec<Vec<u8>>) -> (Url, thread::JoinHandle<Vec<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}/first?a=b c", listener.local_addr().unwrap());
     let serving = thread::spawn(move || {

@@ -5,9 +5,11 @@
 //! Problems are said in plain words, and everything else that comes back is only data: the other side
 //! has looked at it already, and nothing in it is trusted to be short, true or well-meant.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::files::Asker;
+use crate::reading::{Found, WebPicture};
 use crate::system::{Link, System};
 
 /// A place on a map that people have a name for.
@@ -73,6 +75,12 @@ pub enum NetCommand {
     Places(String),
     /// The weather at a place, by its latitude and longitude.
     Weather(f64, f64),
+    /// What is at this address.
+    Page(String),
+    /// A picture on a page, and whether that page is from a network at home.
+    Picture(String, bool),
+    /// Something to keep. It goes to the downloads.
+    Save(String),
     /// The answer to this question is not wanted any more.
     Cancel(u64),
 }
@@ -82,6 +90,12 @@ pub enum NetCommand {
 pub enum NetAnswer {
     Places(Result<Vec<Spot>, String>),
     Weather(Result<Arc<Weather>, String>),
+    Page(Result<Found, String>),
+    Picture(Result<WebPicture, String>),
+    /// It is not over: so many bytes are there, of so many.
+    Saving(u64, Option<u64>),
+    /// It is saved, and this is where.
+    Saved(Result<PathBuf, String>),
 }
 
 /// What apps asked for and did not hear about yet.

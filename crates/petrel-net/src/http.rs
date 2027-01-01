@@ -94,6 +94,8 @@ pub struct Answer {
     pub attached: bool,
     /// How long it is, if that is known.
     pub length: Option<u64>,
+    /// It came from a network at home.
+    pub local: bool,
     pub body: Body,
 }
 
@@ -122,7 +124,7 @@ impl Client {
             if rules.secure && url.scheme() != "https" {
                 return Err(Trouble::Downgrade);
             }
-            let (head, body) = self.ask(&url, rules, stop, until)?;
+            let (head, body, local) = self.ask(&url, rules, stop, until)?;
             match head.status {
                 301 | 302 | 303 | 307 | 308 => {
                     let to = head.place.ok_or(Trouble::Nonsense("it leads nowhere"))?;
@@ -140,6 +142,7 @@ impl Client {
                         file: head.file,
                         attached: head.attached,
                         length: head.length.filter(|_| !head.packed),
+                        local,
                         body,
                     });
                 }
@@ -149,8 +152,15 @@ impl Client {
         Err(Trouble::TooManyTurns)
     }
 
-    fn ask(&self, url: &Url, rules: Rules, stop: &Stop, until: Instant) -> Result<(Head, Body)> {
+    fn ask(
+        &self,
+        url: &Url,
+        rules: Rules,
+        stop: &Stop,
+        until: Instant,
+    ) -> Result<(Head, Body, bool)> {
         let socket = connect(url, rules.local, stop, until)?;
+        let local = is_local(socket.peer_addr()?.ip());
         // Both only so long that it notices when it shall stop.
         socket.set_read_timeout(Some(BLINK))?;
         socket.set_write_timeout(Some(BLINK))?;
@@ -180,7 +190,7 @@ impl Client {
         } else {
             Body::Plain(Box::new(plain))
         };
-        Ok((head, body))
+        Ok((head, body, local))
     }
 
     /// After Wi-Fi has joined, the time comes a moment later.
@@ -704,4 +714,4 @@ impl Read for Body {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

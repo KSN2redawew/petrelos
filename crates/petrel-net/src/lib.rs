@@ -4,12 +4,17 @@
 
 #[cfg(test)]
 mod chance;
+pub mod html;
 pub mod http;
+mod signs;
+mod tags;
 pub mod trouble;
 mod weather;
+mod web;
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -22,8 +27,11 @@ use url::Url;
 use http::{Client, Rules, Stop};
 use trouble::{Result, Trouble};
 
-/// So many questions are answered at the same time.
-const THREADS: usize = 3;
+/// So many questions of each sort are answered at the same time. A slow download does not hold up a
+/// page, and pictures do not either.
+const READERS: usize = 3;
+const PAINTERS: usize = 4;
+const SAVERS: usize = 2;
 
 /// Small answers from a service that is known.
 const DATA: Rules = Rules {
@@ -37,7 +45,10 @@ const DATA: Rules = Rules {
 type Question = (Asker, NetCommand, Stop);
 
 pub struct Net {
-    questions: Sender<Question>,
+    /// For pages and data, for pictures, and for files.
+    readers: Sender<Question>,
+    painters: Sender<Question>,
+    savers: Sender<Question>,
     answers: Receiver<(Asker, NetAnswer)>,
     desk: Arc<Desk>,
 }
@@ -49,22 +60,30 @@ struct Desk {
     clock: Arc<AtomicBool>,
     /// What is asked and not answered yet, by its number.
     open: Mutex<HashMap<u64, Stop>>,
+    /// The folder that the shell knows as "/".
+    root: PathBuf,
+    tell: Sender<(Asker, NetAnswer)>,
     wake: Box<dyn Fn() + Send + Sync>,
 }
 
 impl Net {
-    /// `wake` is called from other threads whenever there is something for `exchange`.
-    pub fn start(wake: impl Fn() + Send + Sync + 'static) -> Self {
+    /// `root` is the folder that the shell knows as "/", and downloads go to one in it. `wake` is
+    /// called from other threads whenever there is something for `exchange`.
+    pub fn start(root: PathBuf, wake: impl Fn() + Send + Sync + 'static) -> Self {
         let clock = Arc::new(AtomicBool::new(false));
+        let (tell, answers) = channel();
         let desk = Arc::new(Desk {
             client: Client::new(Arc::clone(&clock)),
             clock,
             open: Mutex::default(),
+            root,
+            tell,
             wake: Box::new(wake),
         });
-        let (tell, answers) = channel();
         Self {
-            questions: desks(THREADS, &desk, &tell),
+            readers: start_threads(READERS, &desk),
+            painters: start_threads(PAINTERS, &desk),
+            savers: start_threads(SAVERS, &desk),
             answers,
             desk,
         }
@@ -89,8 +108,13 @@ impl Net {
             }
             let stop = Stop::default();
             self.desk.open().insert(asker.number, stop.clone());
+            let threads = match command {
+                NetCommand::Picture(..) => &self.painters,
+                NetCommand::Save(_) => &self.savers,
+                _ => &self.readers,
+            };
             // If all threads are gone, the interface goes on without them.
-            let _ = self.questions.send((asker, command, stop));
+            let _ = threads.send((asker, command, stop));
         }
         shell.set_net(self.answers.try_iter().collect())
     }
@@ -106,11 +130,11 @@ impl Drop for Net {
 }
 
 /// Starts threads that take one question after the other.
-fn desks(count: usize, desk: &Arc<Desk>, tell: &Sender<(Asker, NetAnswer)>) -> Sender<Question> {
+fn start_threads(count: usize, desk: &Arc<Desk>) -> Sender<Question> {
     let (ask, asked) = channel::<Question>();
     let asked = Arc::new(Mutex::new(asked));
     for _ in 0..count {
-        let (asked, desk, tell) = (Arc::clone(&asked), Arc::clone(desk), tell.clone());
+        let (asked, desk) = (Arc::clone(&asked), Arc::clone(desk));
         let thread = thread::Builder::new().name("net".into());
         // With fewer threads it takes longer, and without any nothing is answered.
         let _ = thread.spawn(move || {
@@ -119,11 +143,10 @@ fn desks(count: usize, desk: &Arc<Desk>, tell: &Sender<(Asker, NetAnswer)>) -> S
                 let Ok((asker, command, stop)) = next else {
                     return;
                 };
-                let answer = desk.answer(command, &stop);
+                let answer = desk.answer(asker, command, &stop);
                 let wanted = desk.open().remove(&asker.number).is_some();
                 if wanted && let Some(answer) = answer {
-                    let _ = tell.send((asker, answer));
-                    (desk.wake)();
+                    desk.say(asker, answer);
                 }
             }
         });
@@ -136,7 +159,13 @@ impl Desk {
         self.open.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn answer(&self, command: NetCommand, stop: &Stop) -> Option<NetAnswer> {
+    fn say(&self, asker: Asker, answer: NetAnswer) {
+        // If nobody listens any more, there is nobody to tell.
+        let _ = self.tell.send((asker, answer));
+        (self.wake)();
+    }
+
+    fn answer(&self, asker: Asker, command: NetCommand, stop: &Stop) -> Option<NetAnswer> {
         Some(match command {
             NetCommand::Places(name) => NetAnswer::Places(said(|| {
                 let bytes = self.data(&weather::ask_places(&name)?, stop)?;
@@ -146,18 +175,29 @@ impl Desk {
                 let bytes = self.data(&weather::ask_weather(latitude, longitude)?, stop)?;
                 weather::read_weather(&bytes).map(Arc::new)
             })),
+            NetCommand::Page(url) => {
+                NetAnswer::Page(said(|| web::page(self.client_for(stop)?, &url, stop)))
+            }
+            NetCommand::Picture(url, local) => NetAnswer::Picture(said(|| {
+                web::picture(self.client_for(stop)?, &url, local, stop)
+            })),
+            NetCommand::Save(url) => NetAnswer::Saved(said(|| {
+                let tell = |done, all| self.say(asker, NetAnswer::Saving(done, all));
+                web::save(self.client_for(stop)?, &self.root, &url, stop, tell)
+            })),
             NetCommand::Cancel(_) => return None,
         })
     }
 
-    fn client(&self) -> Result<&Client> {
+    /// None for a question that nobody has any more when its turn comes.
+    fn client_for(&self, stop: &Stop) -> Result<&Client> {
+        stop.check()?;
         let failed = |error: &rustls::Error| Trouble::Other(error.to_string());
         self.client.as_ref().map_err(failed)
     }
 
     fn data(&self, url: &Url, stop: &Stop) -> Result<Vec<u8>> {
-        stop.check()?;
-        let mut answer = self.client()?.get(url, DATA, stop)?;
+        let mut answer = self.client_for(stop)?.get(url, DATA, stop)?;
         match answer.body.read_all(weather::MOST)? {
             (_, true) => Err(Trouble::TooLarge),
             (bytes, false) => Ok(bytes),

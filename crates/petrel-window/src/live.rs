@@ -4,6 +4,7 @@
 //! "200,700>200,300" swipes.
 
 use std::error::Error;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use petrel_net::Net;
@@ -19,9 +20,10 @@ pub struct Live {
 type Draw<'a> = &'a mut dyn FnMut(&mut Shell) -> (bool, f64);
 
 impl Live {
-    pub fn new() -> Self {
+    /// Downloads go to a folder in `root`.
+    pub fn new(root: PathBuf) -> Self {
         Self {
-            net: Net::start(|| {}),
+            net: Net::start(root, || {}),
         }
     }
 

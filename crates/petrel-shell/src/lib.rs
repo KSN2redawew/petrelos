@@ -17,6 +17,7 @@ mod keyboard;
 mod meter;
 mod net;
 mod notices;
+mod reading;
 mod shot;
 mod stage;
 mod system;
@@ -51,6 +52,7 @@ pub use files::{
 pub use meter::Meter;
 pub use net::{Day, Hour, NetAnswer, NetCommand, Now, Spot, Weather};
 pub use petrel_render::{Photo, Stamp};
+pub use reading::{Block, BlockKind, Found, Offer, Picture, Run, WebPage, WebPicture};
 pub use system::{Charge, Health, Link, Network, Problem, Request, Security, Wifi, WifiCommand};
 pub use ui::{Feel, Key};
 

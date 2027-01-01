@@ -139,6 +139,7 @@ impl Weather {
                         Err(why) => place.trouble = Some(why),
                     }
                 }
+                _ => {} // nobody asked for that here
             }
         }
     }
