@@ -17,6 +17,7 @@ mod meter;
 mod shot;
 mod stage;
 mod system;
+mod taste;
 mod time;
 mod ui;
 mod wifi;
@@ -94,6 +95,10 @@ pub struct Shell {
     /// 0 light, 1 dark.
     dark: Spring,
     accent: Color,
+    /// How warm the light of the screen is.
+    warm: Spring,
+    /// The photo on the wallpaper, and for how many frames it is still on its way to the GPU.
+    backdrop: (u64, u8),
     /// Where each finger is, to show it.
     fingers: HashMap<usize, (f32, f32)>,
     /// Where the arrow of a mouse is.
@@ -115,6 +120,8 @@ impl Shell {
             stage: Stage::new(),
             dark: Spring::new(0.0, 0.4, 1.0),
             accent: system.accent(),
+            warm: Spring::new(0.0, 0.9, 1.0),
+            backdrop: (0, 0),
             system,
             fingers: HashMap::new(),
             pointer: None,
@@ -133,6 +140,10 @@ impl Shell {
         let leaves = self.shot.check(now);
         let minute = |time: Option<i64>| time.map(|time| time.div_euclid(60));
         let rings = self.system.check_timer(now);
+        let (was, is) = (taste::is_night(before), taste::is_night(wall));
+        if self.system.taste.follows_night && was != is {
+            self.system.dark = is;
+        }
         rings
             || answered
             || leaves
@@ -456,6 +467,32 @@ impl Shell {
             self.shot.show(small);
             return self.pose("clock");
         }
+        let name = match name.strip_prefix("styled-") {
+            Some(name) => {
+                let taste = &mut self.system.taste;
+                (taste.shape, taste.size, taste.paint) = (1, 2, 2);
+                (taste.clock, taste.message) = (2, "If found, please call home".to_owned());
+                taste.hue = Some(0.86);
+                name
+            }
+            None => name,
+        };
+        let name = match name.strip_prefix("warm-") {
+            Some(name) => {
+                self.system.taste.warm = taste::When::Always;
+                self.warm.jump(f64::from(self.system.taste.warmth));
+                name
+            }
+            None => name,
+        };
+        let name = match name.strip_prefix("photo-") {
+            Some(name) => {
+                self.system.taste.picture = taste::example();
+                self.system.taste.tone = 1;
+                name
+            }
+            None => name,
+        };
         self.system.dark = dark;
         self.dark.jump(f64::from(u8::from(dark)));
         if name == "alert" {
@@ -523,6 +560,22 @@ impl Shell {
         }
         moving |= self.stage.advance(dt, &self.system);
         self.stage.end_closed(&mut self.memory);
+
+        let taste = &self.system.taste;
+        let warm = taste.warm.now(self.system.wall);
+        self.warm
+            .set_target(if warm { f64::from(taste.warmth) } else { 0.0 });
+        self.warm.advance(dt);
+        moving |= !self.warm.settled(0.002);
+        scene.set_tone(taste.tone(self.warm.value().clamp(0.0, 1.0) as f32));
+        // A few rows of it go to the GPU with each frame.
+        let photo = taste.picture.as_ref().map_or(0, |photo| photo.id());
+        if self.backdrop.0 != photo {
+            self.backdrop = (photo, 12);
+        }
+        self.backdrop.1 = self.backdrop.1.saturating_sub(1);
+        moving |= self.backdrop.1 > 0;
+        scene.set_backdrop(taste.picture.clone());
 
         scene.clear();
         text.begin();

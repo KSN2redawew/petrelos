@@ -422,8 +422,8 @@ pub fn save(folder: &Path, states: &[String]) -> Result<(), Box<dyn Error>> {
                 shell.touch(0, Phase::Up, 300.0, 412.0, time);
                 frames(&mut shell, &mut scene, 120);
             }
-            for _ in 0..if named.starts_with("files-picture") {
-                8
+            for _ in 0..if named.contains("files-picture") || named.contains("photo-") {
+                10
             } else {
                 0
             } {

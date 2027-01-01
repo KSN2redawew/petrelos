@@ -1525,3 +1525,93 @@ fn a_card_whose_finger_was_taken_away_stays() {
     phone.rest();
     assert_eq!(phone.shell.stage.card(6).center().0.round(), WIDTH / 2.0);
 }
+
+/// Takes an icon and carries it along some points, half a second at each.
+fn carry(phone: &mut Phone, from: (f32, f32), way: &[(f32, f32)]) {
+    phone.shell.touch(0, Phase::Down, from.0, from.1, phone.now);
+    phone.frames(60);
+    let mut last = from;
+    for &to in way {
+        for i in 1..=12 {
+            let t = i as f32 / 12.0;
+            let (x, y) = (lerp(last.0, to.0, t), lerp(last.1, to.1, t));
+            phone.shell.touch(0, Phase::Move, x, y, phone.now);
+            phone.frame();
+        }
+        phone.frames(80);
+        last = to;
+    }
+    phone.shell.touch(0, Phase::Up, last.0, last.1, phone.now);
+    phone.rest();
+}
+
+#[test]
+fn an_icon_goes_to_the_next_page_and_opens_from_there() {
+    let mut phone = Phone::new("home");
+    phone.rest();
+    let from = phone.shell.stage.icon(5);
+    carry(
+        &mut phone,
+        from,
+        &[(WIDTH - 6.0, 600.0), (WIDTH / 2.0, 560.0)],
+    );
+    let there = phone.shell.stage.icon(5);
+    assert!((0.0..WIDTH).contains(&there.0), "{there:?}");
+    assert!(phone.shell.stage.icon(6).0 < 0.0, "it is another page");
+    // The dock is on all of them.
+    assert!((0.0..WIDTH).contains(&phone.shell.stage.icon(0).0));
+    // Back to the first page, and no farther.
+    for _ in 0..2 {
+        phone.swipe((60.0, 300.0), (330.0, 300.0), 0.12);
+        phone.rest();
+    }
+    assert!((0.0..WIDTH).contains(&phone.shell.stage.icon(6).0));
+    assert!(phone.shell.stage.icon(5).0 > WIDTH);
+    // A swipe may begin on an icon, and does not open it.
+    let on = phone.shell.stage.icon(6);
+    phone.swipe(on, (on.0 - 200.0, on.1), 0.12);
+    phone.rest();
+    assert_eq!(phone.showing(), "home");
+    assert_eq!(phone.shell.stage.icon(5), there);
+    phone.open(5);
+    phone.rest();
+    assert_eq!(phone.showing(), "Calculator");
+    phone.close();
+    phone.rest();
+    assert_eq!(phone.shell.stage.icon(5), there);
+    // An app from the first page goes home to the first page.
+    phone.swipe((60.0, 300.0), (330.0, 300.0), 0.12);
+    phone.rest();
+    phone.open(6);
+    phone.rest();
+    phone.close();
+    phone.rest();
+    assert!((0.0..WIDTH).contains(&phone.shell.stage.icon(6).0));
+}
+
+#[test]
+fn an_icon_moves_between_the_dock_and_a_page() {
+    let mut phone = Phone::new("home");
+    phone.rest();
+    let from = phone.shell.stage.icon(0);
+    carry(
+        &mut phone,
+        from,
+        &[(WIDTH - 6.0, 600.0), (WIDTH / 2.0, 560.0)],
+    );
+    let there = phone.shell.stage.icon(0);
+    assert!((0.0..WIDTH).contains(&there.0) && there.1 < 700.0);
+    phone.swipe((60.0, 300.0), (330.0, 300.0), 0.12);
+    phone.rest();
+    assert_eq!(phone.shell.stage.icon(0).0, there.0 + WIDTH);
+}
+
+#[test]
+fn controls_come_down_from_an_icon_too() {
+    let mut phone = Phone::new("home");
+    phone.rest();
+    let (x, y) = phone.shell.stage.icon(9);
+    phone.swipe((x, y), (x, y + 300.0), 0.2);
+    phone.rest();
+    assert_eq!(phone.showing(), "controls");
+}

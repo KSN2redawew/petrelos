@@ -12,8 +12,8 @@ use crate::android::AndroidCommand;
 use crate::apps::viewer::Viewer;
 use crate::apps::{App, FILES};
 use crate::files::{
-    Details, FileAnswer, FileCommand, FileEntry, FileKind, HOME, Listing, Sort, Verb, Work, Zone,
-    bytes, count, example, label, last,
+    DOWNLOADS, Details, FileAnswer, FileCommand, FileEntry, FileKind, HOME, Listing, PICTURES,
+    Sort, Verb, Work, Zone, bytes, count, example, label, last,
 };
 use crate::system::System;
 use crate::ui::{Feel, Id, Key, Kind, Stack, Style, Ui, id, nth};
@@ -127,6 +127,7 @@ pub(crate) struct Files {
     step: Option<Step>,
     /// Somebody outside wants to see this file.
     wanted: Option<PathBuf>,
+    wants_folder: bool,
 }
 
 /// Where to go after a frame.
@@ -256,6 +257,7 @@ impl Files {
             ready: false,
             step: None,
             wanted: None,
+            wants_folder: false,
         }
     }
 
@@ -1433,6 +1435,7 @@ impl Row<'_> {
 impl App for Files {
     fn visit(&mut self, page: &str) {
         self.wanted = Some(page.into());
+        self.wants_folder = page == PICTURES || page == DOWNLOADS;
     }
 
     fn show(&mut self, ui: &mut Ui) {
@@ -1440,7 +1443,12 @@ impl App for Files {
         if !self.dialog.open
             && let Some(path) = self.wanted.take()
         {
-            self.open_file(ui, path);
+            if std::mem::take(&mut self.wants_folder) {
+                self.closed();
+                self.go_to(path);
+            } else {
+                self.open_file(ui, path);
+            }
         }
         // Whatever happened while it was not in front.
         let ready = !ui.deaf;

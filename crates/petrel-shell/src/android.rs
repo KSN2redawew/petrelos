@@ -12,7 +12,7 @@ use crate::system::System;
 use crate::{BOLD, HEIGHT, Phase, REGULAR, WIDTH};
 
 /// How many Android apps the home screen has room for.
-pub(crate) const GUESTS: usize = 6;
+pub(crate) const GUESTS: usize = 24;
 /// What the shell keeps of each app: the status bar, and the way back.
 pub(crate) const HEAD: f32 = 92.0;
 const FOOT: f32 = 30.0;

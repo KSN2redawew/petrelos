@@ -550,6 +550,16 @@ impl Memory {
         self.moving = true;
     }
 
+    /// Takes a finger away that has gone somewhere and is still not for anything. True if it was one.
+    pub fn give_up(&mut self, slot: usize, x: f32, y: f32) -> bool {
+        let far = |finger: &Finger| {
+            let waits = matches!(finger.state, State::Waiting | State::Done);
+            finger.slot == slot && waits && (x - finger.x0).hypot(y - finger.y0) > SLOP
+        };
+        let at = self.fingers.iter().position(far);
+        at.map(|at| self.fingers.remove(at)).is_some()
+    }
+
     /// Takes everything away from the fingers, because something came in front.
     pub fn let_go(&mut self, time: f64) {
         while let Some(finger) = self.fingers.first() {

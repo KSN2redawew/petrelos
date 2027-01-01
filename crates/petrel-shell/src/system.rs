@@ -8,6 +8,7 @@ use petrel_render::{Color, Land, Photo, rgb};
 use crate::android::Guests;
 use crate::bluetooth::Blue;
 use crate::files::{Asker, FileAnswer, FileCommand, Work};
+use crate::taste::{Taste, hued};
 
 /// The colours to choose from for what stands out.
 pub(crate) const ACCENTS: [(&str, u32); 6] = [
@@ -233,6 +234,7 @@ pub(crate) struct System {
     /// 18:05 instead of 6:05.
     pub long_hours: bool,
     pub accent: usize,
+    pub taste: Taste,
     pub land: usize,
     /// One of `LIGHTS`, or `None` to follow the time of day.
     pub light: Option<usize>,
@@ -263,6 +265,8 @@ pub(crate) struct System {
     /// Empty as long as nothing measures it. Then no battery is shown.
     pub charge: Option<Charge>,
     pub requests: Vec<Request>,
+    /// An app that shall be opened at one of its pages.
+    pub visit: Option<(usize, String)>,
     /// Seconds on the clock that never jumps.
     pub now: f64,
     /// Wi-Fi as it is shown: what the radio told, and what was just asked of it.
@@ -302,6 +306,7 @@ impl System {
             zone: 0,
             long_hours: true,
             accent: 0,
+            taste: Taste::new(),
             land: 0,
             light: None,
             pace: 1,
@@ -323,6 +328,7 @@ impl System {
             wants_health: false,
             charge: None,
             requests: Vec::new(),
+            visit: None,
             now: 0.0,
             wifi: Wifi::default(),
             told: Wifi::default(),
@@ -342,7 +348,8 @@ impl System {
     }
 
     pub fn accent(&self) -> Color {
-        rgb(ACCENTS[self.accent].1, 1.0)
+        let chosen = || rgb(ACCENTS[self.accent].1, 1.0);
+        self.taste.hue.map_or_else(chosen, hued)
     }
 
     /// UTC, if the time is known.
