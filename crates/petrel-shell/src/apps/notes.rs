@@ -266,20 +266,22 @@ impl Notes {
         let t = ui.theme;
         let scroll = nth(id("text"), key);
         let title = note.changed.map_or("Note".to_owned(), time::day);
+        let scale = ui.system.text_scale();
+        let (size, line) = (SIZE * scale, LINE * scale);
         let went = ui.page(scroll, &title, true, |ui| {
             let mut held = note.writing.held.take();
             let rows = lines(&note.writing.text, |text| {
-                ui.p.width(text, SIZE, REGULAR) + text.len() as f32 * 0.0015 * SIZE
+                ui.p.width(text, size, REGULAR) + text.len() as f32 * 0.0015 * size
             });
-            let tall = (rows.len() as f32 * LINE + 60.0).max(500.0);
+            let tall = (rows.len() as f32 * line + 60.0).max(500.0);
             let area = Rect::new(0.0, TOP - 10.0, WIDTH, tall);
             let mut lines = Lines {
                 writing: &mut note.writing,
                 rows: &rows,
                 left: LEFT,
                 top: TOP,
-                step: LINE,
-                size: SIZE,
+                step: line,
+                size,
                 dots: false,
             };
             let moved = ui.touch_text(FIELD, area, &mut lines, &mut held);
@@ -289,9 +291,9 @@ impl Notes {
                 lines.light(ui);
             }
             for (i, &(from, to)) in rows.iter().enumerate() {
-                let y = TOP + i as f32 * LINE + 20.0;
+                let y = TOP + i as f32 * line + 20.0 * scale;
                 let text = &lines.writing.text[from..to];
-                ui.p.text(LEFT, y, text, SIZE, REGULAR, t.ink, Align::Left);
+                ui.p.text(LEFT, y, text, size, REGULAR, t.ink, Align::Left);
             }
             if focused {
                 let eye = match (ui.memory.marking.held(), lines.writing.anchor) {
@@ -303,27 +305,27 @@ impl Notes {
                 let x = ui.to(id("cursor x"), eye.0, 0.09, 1.0);
                 let y = ui.to(id("cursor y"), eye.1, 0.12, 1.0);
                 if lines.writing.selection().is_none() {
-                    let caret = Rect::new(x - 0.6, y + 2.0, 2.2, LINE - 3.0);
+                    let caret = Rect::new(x - 0.6, y + 2.0, 2.2, line - 3.0);
                     ui.p.shape(caret, Look::paint(t.accent, 1.1));
                 }
                 if typed.moved || moved {
                     // Not below the buttons that take back either.
-                    ui.scroll_into_view(scroll, eye.1, eye.1 + LINE + 48.0);
+                    ui.scroll_into_view(scroll, eye.1, eye.1 + line + 48.0);
                 }
                 lines.mark(ui, FIELD, area, false);
             } else if note.writing.text.is_empty() {
                 let color = faded(t.ink, 0.35);
                 ui.p.text(
                     LEFT,
-                    TOP + 20.0,
+                    TOP + 20.0 * scale,
                     "Write something",
-                    SIZE,
+                    size,
                     REGULAR,
                     color,
                     Align::Left,
                 );
             }
-            TOP + rows.len() as f32 * LINE + 40.0
+            TOP + rows.len() as f32 * line + 40.0
         });
         let writing = &self.notes[at].writing;
         let can = (writing.can_undo(), writing.can_redo());

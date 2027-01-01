@@ -205,6 +205,9 @@ impl Monkey {
             }
             10 if self.random.below(4) == 0 => {
                 self.phone.shell.system.shortcuts.taps ^= true;
+                let size = self.random.below(4);
+                let system = &mut self.phone.shell.system;
+                (system.text_size, system.calm, system.bold) = (size, size > 2, size > 1);
                 let app = self.random.below(APPS.len());
                 self.phone.shell.system.private[app] ^= true;
                 self.phone.shell.system.shortcuts.of[0] =

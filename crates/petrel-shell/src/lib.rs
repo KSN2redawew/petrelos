@@ -706,6 +706,14 @@ impl Shell {
             None => (name, true),
         };
         self.system.blur = blur;
+        // With the largest and boldest text.
+        let name = match name.strip_prefix("large-") {
+            Some(name) => {
+                (self.system.text_size, self.system.bold) = (3, true);
+                name
+            }
+            None => name,
+        };
         // With a second keyboard, which has more keys.
         let name = match name.strip_prefix("turkish-") {
             Some(name) => {
@@ -959,6 +967,7 @@ impl Shell {
         let theme = ui::Theme::new(self.dark.value() as f32, self.accent);
         let density = size.0 as f32 / WIDTH;
         let blur = self.system.blurs();
+        text.set_bold(self.system.bold);
         let mut p = Painter::new(scene, text, size, density, blur);
         let (memory, system) = (&mut self.memory, &mut self.system);
         self.stage.world(&mut p, memory, system, theme);

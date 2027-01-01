@@ -2,6 +2,16 @@
 
 Newest first. Each entry says what was decided, why, and what it rests on.
 
+## 2027-01-01: Larger text where somebody reads, bold text everywhere
+
+The settings have a page "Accessibility".
+
+- **Size.** Four sizes, for Notes and for pages in Web. Those are made of lines that can break anew. The rest of the interface places each row and label by hand, so larger letters would run into each other there; that needs rows that grow, and is not done.
+- **Bold.** The font has every weight, so all text is asked for 130 units heavier, at the one place that shapes it.
+- **Less movement.** Apps fade in where they stay, and pages within an app fade over each other. What a finger moves still follows it, because it would feel stuck otherwise.
+
+Tested on the PC.
+
 ## 2027-01-01: Apps can ask for the passcode, each on its own
 
 With a passcode, the page "Lock screen" in the settings has a list of apps that ask for it when they are opened. Such an app is not drawn at all before that, neither open nor as a card among the recent apps, so nothing of it can be seen for a moment. Its notices only say its name, search finds nothing in it, and a locked calendar tells no events on the home and lock screens. It is locked again as soon as somebody leaves it or the phone is locked. Typed on the lock screen, the passcode counts for the app that is in front then.

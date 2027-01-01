@@ -152,6 +152,8 @@ pub(crate) struct Stage {
     home: Home,
     /// How wide the tiles there are, and the radius of their corners.
     tile: (f32, f32),
+    /// Apps fade instead of flying.
+    calm: bool,
     /// A finger that came down on an icon. It may turn the page or bring the controls all the same.
     on_icon: Option<(usize, f32, f32, f64)>,
     /// 0 locked, 1 unlocked.
@@ -288,6 +290,7 @@ impl Stage {
             row: Vec::new(),
             home: Home::new(),
             tile: (64.0, 21.0),
+            calm: false,
             on_icon: None,
             lock: Spring::new(0.0, 0.42, 1.0),
             pad: Spring::new(0.0, 0.36, 0.95),
@@ -768,6 +771,7 @@ impl Stage {
     pub fn advance(&mut self, dt: f64, system: &System) -> bool {
         let wide = system.taste.tile();
         self.tile = (wide, system.taste.radius(wide));
+        self.calm = system.calm;
         let bell = system.bell();
         let rings = bell.is_some();
         if let Some((bell, _)) = bell {
@@ -1404,7 +1408,12 @@ impl Stage {
         let a = open.clamp(0.0, 1.0);
         let lift = window.lift.value() as f32;
         let place = window.place.value() as f32;
-        let icon = self.home.icon(i, self.tile.0).scaled(back, center);
+        let icon = if self.calm {
+            // It comes where it stays, and only fades.
+            Rect::new(0.0, 0.0, WIDTH, HEIGHT).scaled(0.94, (WIDTH / 2.0, HEIGHT / 2.0))
+        } else {
+            self.home.icon(i, self.tile.0).scaled(back, center)
+        };
         let (beside, size) = window.beside();
         let (cx, cy) = icon.center();
         let w = lerp(icon.w, WIDTH * size, open).max(20.0);
@@ -1414,7 +1423,11 @@ impl Stage {
         // Square corners only when it fills the screen.
         let apart = part(place.abs(), 0.0, 0.06).max(part(lift, 0.0, 0.10));
         let round = lerp(
-            self.tile.1 * icon.w / self.tile.0,
+            if self.calm {
+                44.0
+            } else {
+                self.tile.1 * icon.w / self.tile.0
+            },
             44.0 * size,
             part(a, 0.0, 0.6),
         );
@@ -1528,8 +1541,12 @@ impl Stage {
             // The front one last. Apps that close are in front of cards.
             let others = (0..ALL).filter(|&i| i != self.front);
             for i in others.chain([self.front]).collect::<Vec<_>>() {
-                if self.windows[i].open.value() > 0.002 {
-                    self.app(ui, i, (back, center), pull);
+                let open = self.windows[i].open.value() as f32;
+                if open > 0.002 {
+                    let come = if self.calm { part(open, 0.0, 0.8) } else { 1.0 };
+                    ui.group((0.0, 0.0), 1.0, (0.0, 0.0), come, |ui| {
+                        self.app(ui, i, (back, center), pull);
+                    });
                 }
             }
             self.close_all(ui, cards);
@@ -1558,7 +1575,9 @@ impl Stage {
     fn cover(&self, p: &mut Painter, rise: f32, back: (f32, (f32, f32))) {
         let mut largest = (0.0, Rect::default());
         for i in 0..ALL {
-            if self.windows[i].open.value() <= 0.002 {
+            let open = self.windows[i].open.value();
+            // What fades lets through what is behind.
+            if open <= 0.002 || self.calm && open < 0.995 {
                 continue;
             }
             let (frame, radius) = self.shape(i, back);
@@ -1790,7 +1809,11 @@ impl Stage {
             (0.0, 0.0),
             frame.w / wide,
             (x, y),
-            1.0 - part(a, 0.02, 0.26),
+            if self.calm {
+                0.0
+            } else {
+                1.0 - part(a, 0.02, 0.26)
+            },
             |ui| match &info.stamp {
                 Some(stamp) => {
                     let r = Rect::new(x - wide / 2.0, y - wide / 2.0, wide, wide);
@@ -2162,9 +2185,10 @@ impl Stage {
             "notes" | "writing" | "locked-app" => Some(1),
             "draw" => Some(2),
             "settings" | "display" | "look" | "looks" | "tiles" | "wallpaper" | "movement"
-            | "private" | "telling" | "gestures" | "shortcut" | "locking" | "passcode" | "time"
-            | "wifi" | "wifi-password" | "bluetooth" | "gadget" | "pairing" | "pairing-code"
-            | "pairing-type" | "developer" | "about" | "power" | "battery" => Some(3),
+            | "access" | "private" | "telling" | "gestures" | "shortcut" | "locking"
+            | "passcode" | "time" | "wifi" | "wifi-password" | "bluetooth" | "gadget"
+            | "pairing" | "pairing-code" | "pairing-type" | "developer" | "about" | "power"
+            | "battery" => Some(3),
             "calendar" | "event" => Some(4),
             "calculator" | "calculator-used" | "opening" | "lifting" | "covering" => Some(5),
             "monitor" => Some(6),

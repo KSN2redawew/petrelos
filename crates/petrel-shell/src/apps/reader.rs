@@ -78,6 +78,9 @@ pub(super) struct Reader {
     pub page: WebPage,
     laid: Vec<Laid>,
     widths: Widths,
+    /// How large and how bold its letters were when it was laid out.
+    scale: f32,
+    bold: bool,
     /// Menus and the like are shown, too.
     pub whole: bool,
     /// How much there is of the blocks that came with that.
@@ -120,7 +123,7 @@ struct Style {
     right: f32,
 }
 
-fn style(block: &Block) -> Style {
+fn style(block: &Block, scale: f32) -> Style {
     let inset = f32::from(block.depth.min(6)) * 18.0 + if block.quote { 16.0 } else { 0.0 };
     let (size, step, face, gap) = match block.kind {
         BlockKind::Heading(1) => (27.0, 33.0, HEAVY, 22.0),
@@ -138,8 +141,13 @@ fn style(block: &Block) -> Style {
     } else {
         0.0
     };
+    let step = if block.kind == BlockKind::Rule {
+        step
+    } else {
+        step * scale
+    };
     Style {
-        size,
+        size: size * scale,
         step,
         face,
         gap: gap + code,
@@ -211,6 +219,8 @@ impl Reader {
             page,
             laid: Vec::new(),
             widths: Widths::default(),
+            scale: 1.0,
+            bold: false,
             whole: false,
             more: Spring::new(1.0, 0.36, 1.0),
             goal: None,
@@ -272,7 +282,7 @@ impl Reader {
                 }
             }
             let block = &self.page.blocks[at];
-            let style = style(block);
+            let style = style(block, self.scale);
             let widths = &mut self.widths;
             let loose =
                 p.spread("aa", style.size, style.face) - p.width("aa", style.size, style.face);
@@ -323,7 +333,7 @@ impl Reader {
             let BlockKind::Picture(picture) = &block.kind else {
                 continue;
             };
-            let style = style(block);
+            let style = style(block, self.scale);
             let (_, tall) = pictures.room(picture, WIDTH - style.left - style.right);
             let mut more = tall - self.laid[i].tall;
             if i < seen.end && more != 0.0 {
@@ -352,6 +362,18 @@ impl Reader {
         offset: f32,
         pictures: &mut Pictures,
     ) -> (f32, Option<Act>) {
+        let (scale, bold) = (ui.system.text_scale(), ui.system.bold);
+        if (self.scale, self.bold) != (scale, bold) {
+            // It is laid out again, and goes on with what was at the top.
+            let top = offset + TOP;
+            let at = self.laid.partition_point(|laid| laid.top + laid.tall < top);
+            if at > 0 {
+                self.goal = Some(Goal::Block(at));
+            }
+            (self.scale, self.bold) = (scale, bold);
+            self.laid.clear();
+            self.widths = Widths::default();
+        }
         if self.lay(ui.p, pictures) {
             ui.keep_moving();
         }
@@ -433,7 +455,7 @@ impl Reader {
         link: &mut dyn FnMut(&mut Ui, usize, Rect) -> f32,
     ) {
         let (block, laid) = (&self.page.blocks[i], &self.laid[i]);
-        let style = style(block);
+        let style = style(block, self.scale);
         let t = ui.theme;
         if block.quote {
             // It reaches up to the one before, if that is part of it.
@@ -609,7 +631,7 @@ impl Reader {
             return (MARGIN, self.bottom());
         };
         let block = &self.page.blocks[at.0];
-        let style = style(block);
+        let style = style(block, self.scale);
         let here = (at.1, at.2);
         let n = laid.lines.iter().rposition(|line| line.from <= here);
         let n = n.unwrap_or_default();
@@ -664,7 +686,7 @@ impl Reader {
             empty: false,
             all: self.selection() == Some(self.all()),
         };
-        let tall = style(&self.page.blocks[cursor.0]).step;
+        let tall = style(&self.page.blocks[cursor.0], self.scale).step;
         let marks = (spots.0, Some(spots.1), tall);
         ui.mark_text(key, area, marks, about, |ui, end| {
             self.lens(ui.p, if end == End::Anchor { anchor } else { cursor })
@@ -672,8 +694,8 @@ impl Reader {
     }
 
     fn lens(&self, p: &mut Painter, at: Deep) -> Lens {
-        let style = style(&self.page.blocks[at.0]);
-        let size = style.size.min(18.0);
+        let style = style(&self.page.blocks[at.0], self.scale);
+        let size = style.size.min(24.0);
         let (from, to) = self.line_of(at);
         let (a, b) = self.selection().unwrap_or((at, at));
         let mut along = |to_here: Deep| {
@@ -714,7 +736,7 @@ impl Text for Reader {
             return (0, 0, 0);
         };
         let (block, laid) = (&self.page.blocks[i], &self.laid[i]);
-        let style = style(block);
+        let style = style(block, self.scale);
         let n = ((y - laid.top) / style.step).max(0.0) as usize;
         let line = laid.lines[n.min(laid.lines.len() - 1)];
         let mut left = style.left;

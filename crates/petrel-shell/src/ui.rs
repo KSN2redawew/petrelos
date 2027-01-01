@@ -1685,7 +1685,10 @@ impl<T: Copy + PartialEq> Stack<T> {
                 continue;
             }
             // The page below moves only a little, and darkens.
-            let x = if away > 0.0 {
+            let calm = ui.system.calm;
+            let x = if calm {
+                away.max(0.0) * 26.0
+            } else if away > 0.0 {
                 away * WIDTH
             } else {
                 away * WIDTH * 0.28
@@ -1693,16 +1696,17 @@ impl<T: Copy + PartialEq> Stack<T> {
             let deaf = ui.deaf;
             ui.deaf |= i != self.front || away.abs() > 0.25;
             let all = Rect::new(0.0, 0.0, WIDTH, HEIGHT);
-            if away > 0.0 {
+            if away > 0.0 && !calm {
                 let dark = rgb(0x02090D, 0.30 * (1.0 - away));
                 let edge = Rect::new(x, 0.0, WIDTH, HEIGHT);
                 ui.p.shadow(edge, 0.0, 18.0, dark);
             }
             let window = Rect::new(x, 0.0, WIDTH, HEIGHT);
             ui.clipped(window, |ui| {
-                ui.group((x, 0.0), 1.0, (0.0, 0.0), 1.0, |ui| draw(ui, page));
+                let come = if calm { 1.0 - away.max(0.0) } else { 1.0 };
+                ui.group((x, 0.0), 1.0, (0.0, 0.0), come, |ui| draw(ui, page));
             });
-            if away < 0.0 {
+            if away < 0.0 && !calm {
                 let dark = rgb(0x02090D, -away * 0.28);
                 ui.p.shape(all, Look::paint(dark, 0.0));
             }

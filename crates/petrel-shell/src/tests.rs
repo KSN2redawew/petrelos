@@ -483,7 +483,7 @@ fn a_cancelled_touch_is_not_a_tap() {
     assert_eq!(phone.showing(), "home");
 }
 
-const POSES: [&str; 50] = [
+const POSES: [&str; 51] = [
     "lock",
     "asking",
     "unlocking",
@@ -513,6 +513,7 @@ const POSES: [&str; 50] = [
     "wallpaper",
     "movement",
     "private",
+    "access",
     "locked-app",
     "telling",
     "gestures",
@@ -2433,4 +2434,34 @@ fn a_locked_app_shows_nothing_before_the_passcode() {
     assert!(!phone.shell.system.is_private(apps::CLOCK));
     phone.shell.system.passcode = None;
     assert!(!phone.shell.system.is_private(apps::NOTES));
+}
+
+#[test]
+fn larger_bolder_and_calmer() {
+    let mut phone = Phone::new("home");
+    let system = &mut phone.shell.system;
+    (system.text_size, system.bold, system.calm) = (3, true, true);
+    for app in [apps::NOTES, apps::WEB, apps::SETTINGS] {
+        phone.open(app);
+        phone.frames(8);
+        // It is where it stays from the first frame on, but for a little.
+        let r = phone.shell.stage.card(app);
+        assert!(
+            r.w > WIDTH * 0.9 && (r.center().0 - WIDTH / 2.0).abs() < 1.0,
+            "{r:?}"
+        );
+        phone.rest();
+        phone.close();
+        phone.rest();
+        assert_eq!(phone.showing(), "home");
+    }
+    // A page that is open already is laid out again.
+    let mut phone = Phone::new("web-page");
+    phone.rest();
+    phone.shell.system.text_size = 3;
+    phone.shell.memory.wake();
+    phone.rest();
+    press_long(&mut phone, (120.0, 250.0));
+    let bar = phone.shell.memory.marking.place();
+    assert!(bar.w > 0.0);
 }

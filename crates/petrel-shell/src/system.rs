@@ -61,6 +61,14 @@ pub enum Request {
     Rush,
 }
 
+/// Sizes for what is read and written.
+pub(crate) const TEXT_SIZES: [(&str, f32); 4] = [
+    ("Small", 0.88),
+    ("Normal", 1.0),
+    ("Large", 1.2),
+    ("Largest", 1.45),
+];
+
 /// What the battery's own gauge says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Charge {
@@ -267,6 +275,11 @@ pub(crate) struct System {
     pub rush: String,
     pub torch: bool,
     pub shortcuts: Shortcuts,
+    /// How large letters are in what is read and written: one of `TEXT_SIZES`.
+    pub text_size: usize,
+    pub bold: bool,
+    /// Apps and pages fade instead of flying.
+    pub calm: bool,
     /// Apps that ask for the passcode.
     pub private: [bool; APPS.len()],
     /// Apps whose notices are not shown.
@@ -352,6 +365,9 @@ impl System {
             rush: String::new(),
             torch: false,
             shortcuts: Shortcuts::default(),
+            text_size: 1,
+            bold: false,
+            calm: false,
             private: [false; APPS.len()],
             silent: [false; APPS.len()],
             passcode: None,
@@ -401,6 +417,11 @@ impl System {
     // The battery saver lowers what was chosen, as long as nobody chooses anew.
 
     /// How many pictures a second.
+    /// How much larger text is than it was designed.
+    pub fn text_scale(&self) -> f32 {
+        TEXT_SIZES[self.text_size].1
+    }
+
     /// Whether an app asks for the passcode. The settings do as soon as another one does, or anybody
     /// could switch it off there.
     pub fn is_private(&self, app: usize) -> bool {

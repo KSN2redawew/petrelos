@@ -12,7 +12,7 @@ use crate::apps::{APPS, App, CALENDAR, CLOCK, FILES, SETTINGS};
 use crate::bluetooth::BluetoothCommand;
 use crate::keyboard::LAYOUTS;
 use crate::shortcuts::{CORNERS, PLACES, Shortcut};
-use crate::system::{LANDS, Link, PACES, RATES, Request, System, TIMES};
+use crate::system::{LANDS, Link, PACES, RATES, Request, System, TEXT_SIZES, TIMES};
 use crate::taste::SHAPES;
 use crate::ui::{Feel, ROW, Stack, Style, Ui, id, nth};
 use crate::{BOLD, MARGIN, MEDIUM, REGULAR, WIDTH, controls, faded, icons, lerp, time, wifi};
@@ -32,6 +32,7 @@ enum Page {
     Home,
     Tiles,
     Movement,
+    Access,
     Gestures,
     Shortcut,
     Private,
@@ -114,6 +115,7 @@ impl Settings {
             Page::Lock => ("Lock screen", Self::lock),
             Page::Gestures => ("Gestures", Self::gestures),
             Page::Shortcut => ("Shortcut", Self::shortcut),
+            Page::Access => ("Accessibility", Self::access),
             Page::Private => ("Locked apps", Self::private),
             Page::Telling => ("Notices", Self::telling),
             Page::Passcode => ("Passcode", Self::passcode),
@@ -166,7 +168,7 @@ impl Settings {
         let mut to = None;
         let radio = ui.system.wifi.present;
         let blue = ui.system.blue.state.present;
-        ui.card(8 + usize::from(radio) + usize::from(blue));
+        ui.card(9 + usize::from(radio) + usize::from(blue));
         if radio {
             let state = wifi::state(&ui.system.wifi);
             let state = wifi::fit(ui.p, &state, 15.5, REGULAR, 196.0);
@@ -233,6 +235,14 @@ impl Settings {
             icons::HAND,
             0xA2603A,
             "Gestures",
+            "",
+        ));
+        to = to.or(link(
+            ui,
+            Page::Access,
+            icons::EYE,
+            0x2F6FA0,
+            "Accessibility",
             "",
         ));
         ui.space(14.0);
@@ -511,6 +521,39 @@ impl Settings {
         }
         ui.space(6.0);
         ui.note("The passcode is forgotten when PetrelOS restarts. It keeps curious hands away, and does not encrypt anything.");
+    }
+
+    fn access(&mut self, ui: &mut Ui) {
+        ui.card_of(100.0);
+        let names = TEXT_SIZES.map(|size| size.0);
+        let now = ui.system.text_size;
+        if let Some(i) = ui.choice(id("text size"), "Text in Notes and Web", &names, now) {
+            ui.system.text_size = i;
+        }
+        // How it looks, in a box that has room for the largest.
+        ui.space(14.0);
+        ui.card_of(112.0);
+        let r = ui.next_row(112.0);
+        let size = 18.0 * ui.to(id("sample"), ui.system.text_scale(), 0.3, 1.0);
+        let ink = ui.theme.ink;
+        for (i, line) in ["Petrels glide on the", "air above the waves"]
+            .iter()
+            .enumerate()
+        {
+            let y = r.center().1 + size * (0.35 + 1.5 * (i as f32 - 0.5));
+            ui.p.text(r.x + 18.0, y, line, size, REGULAR, ink, Align::Left);
+        }
+        ui.space(14.0);
+        ui.card_of(144.0);
+        let on = ui.system.bold;
+        if ui.switch(id("bold"), "Bold text", "Everywhere", on) {
+            ui.system.bold = !on;
+        }
+        let on = ui.system.calm;
+        let detail = "Apps and pages fade in their place";
+        if ui.switch(id("calm"), "Less movement", detail, on) {
+            ui.system.calm = !on;
+        }
     }
 
     fn private(&mut self, ui: &mut Ui) {
@@ -920,6 +963,7 @@ impl App for Settings {
             "tiles" => Page::Tiles,
             "wallpaper" => Page::Wallpaper,
             "movement" => Page::Movement,
+            "access" => Page::Access,
             "private" => Page::Private,
             "telling" => Page::Telling,
             "gestures" => Page::Gestures,
