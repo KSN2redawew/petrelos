@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A virtual touch panel (uinput) with one finger drawing circles, for tests without a phone.
 //!
-//!   finger [seconds] [power|up|down|desk]
+//!   finger [seconds] [power|up|down|both|desk]
 //!
 //! With `desk` it is a mouse and a keyboard that seem to come over Bluetooth: the mouse
 //! unlocks the screen after 3 seconds, and the keyboard types.
+//!
+//! With `both` it is the power key together with volume down.
 //!
 //! With `power`, `up` or `down` it is the power key or a volume key instead, pressed after 3 and
 //! after 5 seconds. A desktop reacts to these keys too: use them in a virtual machine.
@@ -29,6 +31,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("power") => Some(KeyCode::KEY_POWER),
         Some("up") => Some(KeyCode::KEY_VOLUMEUP),
         Some("down") => Some(KeyCode::KEY_VOLUMEDOWN),
+        Some("both") => return both(seconds),
         Some(other) => return Err(format!("unknown key {other}").into()),
     };
     if let Some(code) = code {
@@ -76,6 +79,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ])?;
         sleep(Duration::from_millis(8));
     }
+    Ok(())
+}
+
+/// Power together with volume down.
+fn both(seconds: u64) -> Result<(), Box<dyn std::error::Error>> {
+    let codes = [KeyCode::KEY_POWER, KeyCode::KEY_VOLUMEDOWN];
+    let mut key = VirtualDevice::builder()?
+        .name("petrel test key")
+        .input_id(InputId::new(BusType::BUS_HOST, 1, 1, 1))
+        .with_keys(&AttributeSet::from_iter(codes))?
+        .build()?;
+    sleep(Duration::from_secs(4));
+    for down in [1, 0] {
+        for code in codes {
+            key.emit(&[*KeyEvent::new(code, down)])?;
+            sleep(Duration::from_millis(60));
+        }
+    }
+    sleep(Duration::from_secs(seconds.saturating_sub(5)));
     Ok(())
 }
 

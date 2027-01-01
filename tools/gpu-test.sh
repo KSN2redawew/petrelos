@@ -50,6 +50,11 @@ there "petrel test key"
 run "the power key switches the screen off and on" "^screen off" "$bin/petrel-ui" virtual seconds=8 hertz=60
 if [ "$(grep -cE '^screen (on|off)$' "$log")" != 3 ]; then echo "FAILED  screen on, off, on"; failed=1; fi
 wait
+"$bin/examples/finger" 9 both > /dev/null &
+there "petrel test key"
+run "power and volume down save a picture" "^screenshot: /home/Pictures/Screenshot" "$bin/petrel-ui" virtual seconds=8 hertz=60
+if grep -q "^screen off" "$log"; then echo "FAILED  the screen stays on"; failed=1; fi
+wait
 "$bin/examples/finger" 9 desk > /dev/null &
 run "a mouse and a keyboard from outside" "^input: a mouse" "$bin/petrel-ui" virtual seconds=7 hertz=60
 if ! grep -q "^input: a keyboard" "$log"; then echo "FAILED  the keyboard"; failed=1; fi
