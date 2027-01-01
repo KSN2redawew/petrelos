@@ -12,7 +12,7 @@ qcom-pon
 eud
 phy-generic
 phy-msm-ssusb-qmp
-phy-msm-m31-eusb2
+phy-msm-snps-eusb2
 repeater-qti-pmic-eusb2
 i2c-msm-geni
 pinctrl-spmi-gpio
@@ -22,7 +22,7 @@ dwc3-msm
 msm_drm
 # Uses every clock controller. Until it runs, the kernel keeps the display's clocks as the bootloader
 # left them, and the display cannot be switched off properly.
-debugcc-sun
+debugcc-pineapple
 
 # After the display: the touch driver follows the panel's power events.
 [touch]
@@ -44,7 +44,7 @@ msm_kgsl
 qcom-hv-haptics
 # OnePlus's charger, only because the vibration driver calls two of its functions. The charger works
 # with firmware that does not run in PetrelOS, so its drivers get no device.
-@idle oplus_chg_v2
+@idle qti_battery_charger
 
 # Voltages, currents and temperatures as the power chips measure them.
 [power]

@@ -70,8 +70,8 @@ fn check(phone: &mut impl Ask) -> Result<()> {
     // The same for all regions and all ROMs.
     let model = phone.line("cat /proc/device-tree/model")?;
     ensure!(
-        model.split([',', ' ']).any(|word| word == "dodge"),
-        "this is not a OnePlus 13, and PetrelOS works on no other phone. It is: {model:?}"
+        model.split([',', ' ']).any(|word| word == "giulia"),
+        "this is not a OnePlus Ace 5 / 13R, and PetrelOS works on no other phone. It is: {model:?}"
     );
     Ok(())
 }
@@ -146,20 +146,20 @@ mod tests {
     }
 
     #[test]
-    fn only_a_oneplus_13_with_root() {
+    fn only_a_oneplus_ace5_with_root() {
         let phone = |user: &str, model: &str| {
             Fake(vec![
                 ("id -u", user.into()),
                 ("cat /proc/device-tree/model", model.into()),
             ])
         };
-        let right = "Qualcomm Technologies, Inc. Sun MTP,dodge\0";
+        let right = "Qualcomm Technologies, Inc. Pineapple MTP,giulia\0";
         check(&mut phone("0\n", right)).unwrap();
         assert!(check(&mut phone("2000\n", right)).is_err());
         for wrong in [
-            "Qualcomm Technologies, Inc. Sun MTP,other\0",
+            "Qualcomm Technologies, Inc. Pineapple MTP,other\0",
             "",
-            "dodgeball",
+            "giulian",
         ] {
             assert!(check(&mut phone("0\n", wrong)).is_err(), "{wrong}");
         }
@@ -172,11 +172,11 @@ mod tests {
         let want = |must| Want {
             from: "/x",
             names: "*",
-            to: "peach/",
+            to: "kiwi/",
             must,
         };
         let files = copy(&mut phone, &[want(&["a.bin"])]).unwrap();
-        assert_eq!(files, [("peach/a.bin".to_owned(), b"one".to_vec())]);
+        assert_eq!(files, [("kiwi/a.bin".to_owned(), b"one".to_vec())]);
         assert!(copy(&mut phone, &[want(&["b.bin"])]).is_err());
     }
 

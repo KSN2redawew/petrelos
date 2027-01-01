@@ -11,7 +11,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 /// The highest frequency in Android on this phone, in hertz.
-const FASTEST: u64 = 1_100_000_000;
+const FASTEST: u64 = 903_000_000;
 
 pub fn limit() -> io::Result<String> {
     let driver = Path::new("/sys/class/kgsl/kgsl-3d0");
@@ -85,27 +85,21 @@ mod tests {
 
     #[test]
     fn leaves_out_what_is_too_fast() {
-        let (result, level) = with("fast", "1200000000 1100000000 1050000000 160000000 \n");
+        let (result, level) = with("fast", "1000000000 903000000 834000000 231000000 \n");
         assert_eq!(
             (result.unwrap().as_str(), level.as_str()),
-            ("GPU: at most 1100 MHz, the driver offers 1200", "1")
+            ("GPU: at most 903 MHz, the driver offers 1000", "1")
         );
-        let (result, level) = with("fine", "1100000000 1050000000 \n");
+        let (result, level) = with("fine", "903000000 834000000 \n");
         assert_eq!(
             (result.unwrap().as_str(), level.as_str()),
-            ("GPU: at most 1100 MHz, the driver offers 1100", "0")
+            ("GPU: at most 903 MHz, the driver offers 903", "0")
         );
     }
 
     #[test]
     fn refuses_what_it_does_not_understand() {
-        for steps in [
-            "",
-            "0",
-            "1200000000",
-            "160000000 1200000000",
-            "1100000000 x",
-        ] {
+        for steps in ["", "0", "1000000000", "231000000 1000000000", "903000000 x"] {
             let (result, level) = with("odd", steps);
             assert!(result.is_err(), "{steps:?}");
             assert_eq!(level, "0\n");

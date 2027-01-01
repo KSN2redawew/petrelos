@@ -3,7 +3,6 @@
 
 # Phone storage. Without these the kernel cannot reach the flash at all, so nothing can write to it.
 ufs-qcom
-ufs-oplus-dbg
 ufshcd-crypto-qti
 phy-qcom-ufs*
 sdhci-msm
@@ -19,10 +18,5 @@ qseecom_dlkm
 # there. The audio processor will need it for the battery level, in an image made for that.
 @allowable smp2p
 
-# Would run Android's boot sequence, or reset the phone when Android does not appear
+# Would run Android's boot sequence
 k618_load
-oplus_bsp_dfr_*
-qcom_enhance_watchdog
-
-# Turns on crash-dump resets, which lose the kernel log kept in RAM
-qcom-dload-mode

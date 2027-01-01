@@ -102,8 +102,8 @@ const MODELS: &[Model] = &[
 ];
 
 fn write_files(folder: &str) -> io::Result<()> {
-    std::fs::write(format!("{folder}/brhbtfw20.tlv"), chip::a_patch(3, 5000))?;
-    std::fs::write(format!("{folder}/brhbtnv20.bin"), chip::some_settings())
+    std::fs::write(format!("{folder}/hmtbtfw20.tlv"), chip::a_patch(3, 5000))?;
+    std::fs::write(format!("{folder}/hmtnv20.bin"), chip::some_settings())
 }
 
 /// Made-up addresses, the last byte first.

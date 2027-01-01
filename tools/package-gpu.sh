@@ -42,8 +42,8 @@ cp "$turnip"/*.so* "$out"
 files=("${programs[@]}")
 for file in "$turnip"/*.so*; do files+=("${file##*/}"); done
 if [ "$firmware" != - ]; then
-	# The names that the kernel driver has for chip 0x44050001.
-	for file in gen80000_sqe.fw gen80000_gmu.bin gen80000_zap.mbn gen80000_aqe.fw; do
+	# The names that the kernel driver has for Adreno 750 (gen70900).
+	for file in gen70900_sqe.fw gmu_gen70900.bin gen70900_zap.mbn gen70900_aqe.fw; do
 		cp "$firmware/$file" "$out"
 		files+=("$file")
 	done
@@ -100,7 +100,7 @@ modules display
 modules gpu
 dmesg
 cat /sys/class/kgsl/kgsl-3d0/max_pwrlevel
-#    STOP here (restart) unless "modules gpu" ended with "GPU: at most 1100 MHz" or less. PID 1 sets
+#    STOP here (restart) unless "modules gpu" ended with "GPU: at most 903 MHz" or less. PID 1 sets
 #    that limit by itself, because the driver could not read the speed grade from the chip's fuse
 
 # 3. The firmware's place, and the first use of the GPU: only now is it started

@@ -151,8 +151,8 @@ fn same(name: &str, other: &str) -> bool {
     name.eq_ignore_ascii_case(other)
 }
 
-/// The names for Peach (WCN7861) start with this in Linux.
-const FAMILY: &str = "brh";
+/// The names for Hamilton (WCN7850) start with this in Linux.
+const FAMILY: &str = "hmt";
 
 fn patch_name(names: &[String], rom: u8) -> Result<&str, Error> {
     let end = format!("btfw{rom:02x}.tlv");
@@ -192,7 +192,7 @@ fn some<N: AsRef<str>>(names: &[N]) -> String {
 
 /// The settings that belong to a patch. `board` is what the chip says about the board it is on.
 fn settings_name<'a>(names: &'a [String], patch: &str, board: Option<u16>) -> Option<&'a str> {
-    // "brhbtfw20.tlv" goes with "brhbtnv20.bin", and in some families with "brhnv20.bin".
+    // "hmtbtfw20.tlv" goes with "hmtnv20.bin", and in some families with "hmtbtnv20.bin".
     let patch = patch.to_ascii_lowercase();
     let (family, rest) = patch.split_once("btfw")?;
     let rom = rest.strip_suffix(".tlv")?;
@@ -339,33 +339,33 @@ mod tests {
     #[test]
     fn the_right_patch_or_none() {
         let find = |list: &[&str]| patch_name(&names(list), 0x20).map(String::from).ok();
-        let ours = Some("brhbtfw20.tlv".to_owned());
-        assert_eq!(find(&["brhbtfw10.tlv", "brhbtfw20.tlv"]), ours);
-        assert_eq!(find(&["brhbtfw20.tlv", "hmtbtfw20.tlv"]), ours);
+        let ours = Some("hmtbtfw20.tlv".to_owned());
+        assert_eq!(find(&["hmtbtfw10.tlv", "hmtbtfw20.tlv"]), ours);
+        assert_eq!(find(&["hmtbtfw20.tlv", "brhbtfw20.tlv"]), ours);
         // Another name, but no doubt about it.
         let other = Some("xyzbtfw20.tlv".to_owned());
         assert_eq!(find(&["xyzbtfw20.tlv", "xyzbtfw10.tlv", "readme"]), other);
-        assert_eq!(find(&["xyzbtfw20.tlv", "hmtbtfw20.tlv"]), None);
-        assert_eq!(find(&["brhbtfw10.tlv", "é20.tlv"]), None);
+        assert_eq!(find(&["xyzbtfw20.tlv", "brhbtfw20.tlv"]), None);
+        assert_eq!(find(&["hmtbtfw10.tlv", "é20.tlv"]), None);
         assert_eq!(find(&[]), None);
     }
 
     #[test]
     fn settings_for_the_board_before_others() {
         let find = |list: &[&str], board| {
-            settings_name(&names(list), "brhbtfw20.tlv", board).map(String::from)
+            settings_name(&names(list), "hmtbtfw20.tlv", board).map(String::from)
         };
-        let all = ["brhbtnv20.b10c", "brhbtnv20.b10d", "brhbtnv20.bin"];
-        assert_eq!(find(&all, Some(0x10c)), Some("brhbtnv20.b10c".into()));
-        assert_eq!(find(&all, Some(0x10e)), Some("brhbtnv20.bin".into()));
-        assert_eq!(find(&all, Some(0)), Some("brhbtnv20.bin".into()));
-        assert_eq!(find(&all, None), Some("brhbtnv20.bin".into()));
+        let all = ["hmtnv20.b10c", "hmtnv20.b10d", "hmtnv20.bin"];
+        assert_eq!(find(&all, Some(0x10c)), Some("hmtnv20.b10c".into()));
+        assert_eq!(find(&all, Some(0x10e)), Some("hmtnv20.bin".into()));
+        assert_eq!(find(&all, Some(0)), Some("hmtnv20.bin".into()));
+        assert_eq!(find(&all, None), Some("hmtnv20.bin".into()));
         assert_eq!(find(&all[..2], None), None);
-        assert_eq!(find(&all[..1], None), Some("brhbtnv20.b10c".into()));
+        assert_eq!(find(&all[..1], None), Some("hmtnv20.b10c".into()));
         assert_eq!(
-            find(&["brhnv20.b0112"], Some(0x112)),
-            Some("brhnv20.b0112".into())
+            find(&["hmtbtnv20.b0112"], Some(0x112)),
+            Some("hmtbtnv20.b0112".into())
         );
-        assert_eq!(find(&["brhbtnv10.bin", "hmtbtnv20.bin"], None), None);
+        assert_eq!(find(&["hmtnv10.bin", "brhbtnv20.bin"], None), None);
     }
 }

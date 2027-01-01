@@ -35,5 +35,5 @@ for library in $(patchelf --print-needed "$out/libvulkan_freedreno.so"); do
 	cp -L "/usr/lib/$library" "$out" 2>/dev/null || cp -L "/lib/$library" "$out"
 done
 patchelf --print-needed "$out/libvulkan_freedreno.so"
-grep -a -o -m1 'Adreno (TM) 830' "$out/libvulkan_freedreno.so" | head -n 1
+grep -a -o -m1 'FD750' "$out/libvulkan_freedreno.so" | head -n 1
 ls -l "$out"

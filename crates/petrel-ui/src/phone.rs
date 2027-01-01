@@ -308,6 +308,7 @@ fn measure(screen: &str, gauge: &Mutex<Battery>) -> Readings {
     add("Running for", up.map(duration));
     add("Kernel", text("/proc/sys/kernel/osrelease").map(short));
     add("PetrelOS", Some(env!("CARGO_PKG_VERSION").to_owned()));
+    add("Maintainer", Some("KSN522".to_owned()));
     found
 }
 

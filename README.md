@@ -1,6 +1,8 @@
 # PetrelOS
 
-A mobile operating system for the OnePlus 13, with a userspace written from scratch in Rust. It is not an Android ROM, a Linux distribution, or a skin over either. The kernel is Linux.
+A mobile operating system for the OnePlus Ace 5 / 13R (`giulia`, SM8650), with a userspace written from scratch in Rust. It is not an Android ROM, a Linux distribution, or a skin over either. The kernel is Linux.
+
+Maintainer: KSN522
 
 Named after the petrel, a seabird that glides just above the waves.
 
@@ -12,7 +14,7 @@ Named after the petrel, a seabird that glides just above the waves.
 |:--|:--|
 | Putting our own `/init` into a prebuilt 6.18 kernel | Works on the phone |
 | `petrel-init` (PID 1), USB development channel | Works on the phone ([tests](docs/phone-tests.md)) |
-| Screen (1440x3168 at 120 Hz) and touch (ten fingers) | Works on the phone |
+| Screen (1264x2780 at 120 Hz) and touch (ten fingers) | Ported from OnePlus 13 |
 | Drawing with the GPU, through Mesa's Turnip | Works on the phone |
 | Lock screen, home, recent apps, controls, power menu | An earlier version ran on the phone, this one on a PC |
 | Clock, Notes, Draw, Files, Calendar, Calculator, Monitor, Settings, and a game | Work on a PC |
@@ -27,11 +29,11 @@ Named after the petrel, a seabird that glides just above the waves.
 
 To try the interface on a Linux PC with Vulkan: `cargo run --release -p petrel-window`.
 
-## On your OnePlus 13
+## On your OnePlus Ace 5 / 13R
 
 The phone's firmware may not be passed on, so there is no finished image to download. The [kit](kit/README.txt) makes one instead: a program for Linux or Windows copies the firmware from your own phone, which must run Android with root, and puts it together with the rest. It only reads from the phone.
 
-The kit comes from the [Kit workflow](https://github.com/palazik/petrelos/actions/workflows/kit.yml). Its program was tested against a copy of one phone's files, not yet on a phone.
+The kit comes from the [Kit workflow](https://github.com/KSN2redawew/petrelos/actions/workflows/kit.yml). Its program was tested against a copy of one phone's files, not yet on a phone.
 
 ## How it runs
 
@@ -39,7 +41,7 @@ The kit comes from the [Kit workflow](https://github.com/palazik/petrelos/action
 
 ## What is open and what is not
 
-All code in this repository is free software. The kernel is [op13_kernel_6.18](https://github.com/palazik/op13_kernel_6.18), under GPL-2.0. The phone's own firmware (GPU, DSPs, modem, Wi-Fi, touch controller) is proprietary. PetrelOS does not include or distribute it.
+All code in this repository is free software. The Ace 5 / 13R port uses Linux 6.18 built from `ace5-k618` (upstream base: [op13_kernel_6.18](https://github.com/palazik/op13_kernel_6.18), under GPL-2.0). The phone's own firmware (GPU, DSPs, modem, Wi-Fi, touch controller) is proprietary. PetrelOS does not include or distribute it.
 
 ## Building
 

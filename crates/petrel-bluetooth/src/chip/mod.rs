@@ -424,8 +424,8 @@ mod tests {
         let files = std::env::temp_dir().join(folder);
         fs::create_dir(&files).unwrap();
         let patch = a_patch(mode, 1000);
-        fs::write(files.join("brhbtfw20.tlv"), &patch).unwrap();
-        fs::write(files.join("brhbtnv20.bin"), some_settings()).unwrap();
+        fs::write(files.join("hmtbtfw20.tlv"), &patch).unwrap();
+        fs::write(files.join("hmtnv20.bin"), some_settings()).unwrap();
 
         let (chip, port) = Pretend::start(quirks);
         let noted = Arc::new(Mutex::new(Vec::new()));

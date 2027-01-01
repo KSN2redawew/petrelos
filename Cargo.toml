@@ -29,7 +29,7 @@ edition = "2024"
 rust-version = "1.95"
 license = "GPL-3.0-or-later"
 publish = false
-repository = "https://github.com/palazik/petrelos"
+repository = "https://github.com/KSN2redawew/petrelos"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

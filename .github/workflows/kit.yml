@@ -1,6 +1,6 @@
 name: Kit
 
-# What somebody with a OnePlus 13 needs to make an image: everything but the phone's firmware. The kernel
+# What somebody with a OnePlus Ace 5 / 13R needs to make an image: everything but the phone's firmware. The kernel
 # and Turnip come from the newest good runs of their own workflows.
 
 on:
@@ -71,7 +71,7 @@ jobs:
           sed 's/$/\r/' kit/README.txt > all/README.txt
           echo 'Put .apk files here.' > all/apps/README.txt
           # None of these may ever be in it.
-          if find all -iname '*.mbn' -o -iname 'gen8*' -o -iname 'adsp*' -o -iname 'amss*' -o -iname 'brhbt*' \
+          if find all -iname '*.mbn' -o -iname 'gen7*' -o -iname 'gen8*' -o -iname 'gmu_gen7*' -o -iname 'adsp*' -o -iname 'amss*' -o -iname 'hmtbt*' -o -iname 'hmtnv*' -o -iname 'brhbt*' \
             -o -iname 'bdwlan*' | grep .; then
             echo '::error::there is firmware in the kit'; exit 1
           fi
@@ -81,11 +81,11 @@ jobs:
           tools/kit-test.sh linux linux/petrelos
           mkdir dist
           for name in linux windows; do
-            mv $name petrelos-oneplus13
-            zip -qr9 "dist/petrelos-oneplus13-$name.zip" petrelos-oneplus13
-            rm -r petrelos-oneplus13
+            mv $name petrelos-oneplus-ace5
+            zip -qr9 "dist/petrelos-oneplus-ace5-$name.zip" petrelos-oneplus-ace5
+            rm -r petrelos-oneplus-ace5
           done
-          ls -l dist; unzip -l dist/petrelos-oneplus13-windows.zip
+          ls -l dist; unzip -l dist/petrelos-oneplus-ace5-windows.zip
       - uses: actions/upload-artifact@v4
         with:
           name: petrelos-kit

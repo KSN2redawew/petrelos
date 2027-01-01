@@ -16,13 +16,13 @@ use crate::{Parts, SYSTEM, collect, make};
 /// Without these nothing can be drawn.
 const GPU: &[Want] = &[Want {
     from: "/vendor/firmware",
-    names: "gen80000_sqe.fw gen80000_gmu.bin gen80000_zap.mbn gen80000_aqe.fw",
+    names: "gen70900_sqe.fw gmu_gen70900.bin gen70900_zap.mbn gen70900_aqe.fw",
     to: "",
     must: &[
-        "gen80000_sqe.fw",
-        "gen80000_gmu.bin",
-        "gen80000_zap.mbn",
-        "gen80000_aqe.fw",
+        "gen70900_sqe.fw",
+        "gmu_gen70900.bin",
+        "gen70900_zap.mbn",
+        "gen70900_aqe.fw",
     ],
 }];
 
@@ -50,24 +50,19 @@ const EXTRAS: [Extra; 3] = [
         group: "wifi",
         files: &[
             Want {
-                from: "/vendor/firmware_mnt/image/peach",
-                names: "amss20.bin aux_ucode20.elf phy_ucode20.elf qdss_trace_config_v2.cfg",
-                to: "peach/",
-                must: &[
-                    "amss20.bin",
-                    "aux_ucode20.elf",
-                    "phy_ucode20.elf",
-                    "qdss_trace_config_v2.cfg",
-                ],
+                from: "/vendor/firmware_mnt/image/kiwi",
+                names: "amss20.bin phy_ucode20.elf qdss_trace_config_v2.cfg Data20.msc",
+                to: "kiwi/",
+                must: &["amss20.bin", "phy_ucode20.elf", "qdss_trace_config_v2.cfg"],
             },
             Want {
-                from: "/odm/etc/wifi/peach",
+                from: "/odm/etc/wifi/kiwi",
                 names: "bdwlan.elf regdb.bin",
-                to: "peach/",
+                to: "kiwi/",
                 must: &["bdwlan.elf", "regdb.bin"],
             },
             Want {
-                from: "/vendor/etc/wifi/peach_v2",
+                from: "/vendor/etc/wifi/kiwi_v2",
                 names: "WCNSS_qcom_cfg.ini",
                 to: "wlan/",
                 must: &["WCNSS_qcom_cfg.ini"],
@@ -79,9 +74,9 @@ const EXTRAS: [Extra; 3] = [
         group: "bluetooth",
         files: &[Want {
             from: "/vendor/bt_firmware/image",
-            names: "brhbt*",
+            names: "hmtbt* hmtnv*",
             to: "bt/",
-            must: &["brhbtfw20.tlv", "brhbtnv20.bin"],
+            must: &["hmtbtfw20.tlv", "hmtnv20.bin"],
         }],
     },
 ];
@@ -233,13 +228,13 @@ mod tests {
 
     #[test]
     fn firmware_folders_come_before_their_files() {
-        let files = [("a", 1), ("peach/b", 2), ("peach/c", 3), ("bt/d", 4)];
+        let files = [("a", 1), ("kiwi/b", 2), ("kiwi/c", 3), ("bt/d", 4)];
         let files = files.map(|(name, byte)| (name.to_owned(), vec![byte]));
         let names: Vec<_> = place(files.into()).into_iter().map(|e| e.name).collect();
         let short: Vec<_> = (names.iter())
             .map(|name| name.strip_prefix("petrel/system/").unwrap())
             .collect();
-        assert_eq!(short, ["a", "peach", "peach/b", "peach/c", "bt", "bt/d"]);
+        assert_eq!(short, ["a", "kiwi", "kiwi/b", "kiwi/c", "bt", "bt/d"]);
     }
 
     #[test]
