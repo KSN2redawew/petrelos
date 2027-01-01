@@ -12,6 +12,7 @@
 //! takes a virtual screen instead of the built-in one. It ends with the frame times it measured.
 
 mod blue;
+mod buttons;
 mod feel;
 mod files;
 mod frame;
@@ -36,6 +37,7 @@ use rustix::system::{RebootCommand, reboot};
 use rustix::time::{ClockId, clock_settime};
 
 use blue::Blue;
+use buttons::{Buttons, Press};
 use feel::{Found, Hardware};
 use files::Files;
 use frame::Painter;
@@ -134,10 +136,7 @@ struct Ui<'a> {
     began: Instant,
     /// Something changed that is not on the screen yet.
     stale: bool,
-    /// Since when the power key is down.
-    held: Option<Instant>,
-    /// Volume down is down.
-    low: bool,
+    buttons: Buttons,
     /// A finger was there.
     used: bool,
     measuring: Option<Measuring>,
@@ -151,18 +150,6 @@ struct Measuring {
     until: Instant,
     rush: bool,
 }
-
-/// What the power key did.
-enum Press {
-    Short,
-    /// It is still down.
-    Long,
-    /// Together with volume down.
-    Both,
-}
-
-/// A key held for this long is not a press any more.
-const LONG: Duration = Duration::from_millis(500);
 
 /// Pictures that take the GPU longer than this part of the time there is are heavy: the display wants
 /// them some time before it shows them.
@@ -256,13 +243,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         blue: Blue::default(),
         desk: Desk::default(),
         shots: Shots::new(),
-        low: false,
         mouse: Mouse::default(),
         files: Files::new("/".into())?,
         times: Times::new(hertz),
         began: Instant::now(),
         stale: false,
-        held: None,
+        buttons: Buttons::default(),
         used: false,
         measuring: None,
         arguments,
@@ -368,7 +354,7 @@ impl Ui<'_> {
                 .collect();
             rustix::io::retry_on_intr(|| poll(&mut sources, Some(&second)))?;
             // It comes on when the key goes down, and that is all this press does.
-            let pressed = self.power().is_some() | self.held.take().is_some();
+            let pressed = !self.power().is_empty() | self.buttons.forget();
             self.tell_time();
             let pressed = pressed | self.desk.events().iter().any(wakes);
             if pressed || self.shell.rings() {
@@ -417,40 +403,22 @@ impl Ui<'_> {
         }
     }
 
-    fn power(&mut self) -> Option<Press> {
-        let keys = self.keys.as_mut()?;
+    /// What the power key did since the last call, in order.
+    fn power(&mut self) -> Vec<Press> {
+        let Some(keys) = &mut self.keys else {
+            return Vec::new();
+        };
         let events = keys.events().unwrap_or_else(|_| {
             self.keys = None;
             Vec::new()
         });
-        let mut press = None;
-        for event in events {
-            // While something rings, any key only stops that.
-            let low = event.key == Key::VolumeDown;
-            if low {
-                self.low = event.pressed;
-            }
-            if event.pressed && self.shell.stop_ringing() {
-                self.stale = true;
-            } else if event.pressed
-                && (low && self.held.is_some() || event.key == Key::Power && self.low)
-            {
-                // Whichever came first. Letting go of them does nothing more.
-                self.held = None;
-                press = Some(Press::Both);
-            } else if event.key == Key::Power {
-                if event.pressed {
-                    self.held = Some(event.time);
-                } else if self.held.take().is_some() {
-                    press = Some(Press::Short);
-                }
-            }
-        }
-        if self.held.is_some_and(|since| since.elapsed() >= LONG) {
-            self.held = None;
-            press = Some(Press::Long);
-        }
-        press
+        // While something rings, any key only stops that.
+        let (shell, stale) = (&mut self.shell, &mut self.stale);
+        self.buttons.take(events, Instant::now(), || {
+            let stopped = shell.stop_ringing();
+            *stale |= stopped;
+            stopped
+        })
     }
 
     /// Saves one of the pictures as a file.
@@ -627,11 +595,11 @@ impl Ui<'_> {
             if self.shell.rings() {
                 touched = now; // it stays on until somebody stops it
             }
-            let mut press = self.power();
+            let mut presses = self.power();
             let mut events = self.desk.events();
             let measured_now = self.measuring.is_some();
             if let Some(measuring) = &self.measuring {
-                if press.take().is_some()
+                if !std::mem::take(&mut presses).is_empty()
                     || self.touched()
                     || events.iter().any(wakes)
                     || now >= measuring.until
@@ -641,27 +609,28 @@ impl Ui<'_> {
                 }
                 touched = now;
             }
-            match press {
-                // A second press while it sinks brings it back.
-                Some(Press::Short) if sinks.take().is_some() => {
-                    self.shell.rise();
-                    touched = now;
-                    stale = true;
-                }
-                Some(Press::Short) => (sinks, tired) = (Some(now), false),
-                Some(Press::Long) => {
-                    self.shell.show_power_menu();
-                    touched = now;
-                    stale = true;
-                }
-                Some(Press::Both) => {
-                    touched = now;
-                    if let Some(newest) = newest {
-                        self.take_shot(newest)?;
+            for press in presses {
+                match press {
+                    // A second press while it sinks brings it back.
+                    Press::Short if sinks.take().is_some() => {
+                        self.shell.rise();
+                        touched = now;
                         stale = true;
                     }
+                    Press::Short => (sinks, tired) = (Some(now), false),
+                    Press::Long => {
+                        self.shell.show_power_menu();
+                        touched = now;
+                        stale = true;
+                    }
+                    Press::Both => {
+                        touched = now;
+                        if let Some(newest) = newest {
+                            self.take_shot(newest)?;
+                            stale = true;
+                        }
+                    }
                 }
-                None => {}
             }
             stale |= self.shots.exchange(&mut self.shell);
             if let Some(since) = sinks {
@@ -789,7 +758,7 @@ impl Ui<'_> {
 
             let most = if queued {
                 Duration::from_secs(2)
-            } else if self.held.is_some() {
+            } else if self.buttons.is_held() {
                 Duration::from_millis(20)
             } else if self.arguments.play || self.measuring.is_some() || self.mouse.scrolls() {
                 Duration::from_millis(4)
