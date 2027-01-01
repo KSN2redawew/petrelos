@@ -6,7 +6,7 @@ Named after the petrel, a seabird that glides just above the waves.
 
 ![The interface at different hours, with recent apps, notes and settings](docs/pictures/interface.webp)
 
-**Status: early. It starts on the phone, and its interface runs there, drawn by the GPU and moved by your fingers. It is not a phone you can use yet: no calls, Wi-Fi or sound, and nothing is kept after a restart.**
+**Status: early. It starts on the phone, and its interface runs there, drawn by the GPU and moved by your fingers. It is not a phone you can use yet: no calls or sound, and nothing is kept after a restart.**
 
 | | State |
 |:--|:--|
@@ -18,9 +18,10 @@ Named after the petrel, a seabird that glides just above the waves.
 | Clock, Notes, Draw, Files, Calendar, Calculator, Monitor, Settings, and a game | Work on a PC |
 | Starting the interface without a PC | Works in QEMU |
 | Vibration, torch, battery level | Work on the phone |
-| Volume keys | Written, not tested on the phone |
+| Volume keys, and screenshots with power and volume down | Work in a virtual machine |
 | Simple Android apps (`.apk`), run by our own code | Some work on a PC ([which](crates/petrel-apk/README.md)) |
-| Wi-Fi with WPA2 | Works on the phone, but a PC still has to start it |
+| Wi-Fi with WPA2 | Works on the phone when a PC starts it. Starting by itself is written, not tested there |
+| A kernel with room for all of this (same source and configuration) | Starts in QEMU |
 | Bluetooth for keyboards, mice and game controllers | Written, with its pages in the settings. Tested only with pretended devices in a virtual machine |
 | Sound, calls, storage | Not there yet |
 
