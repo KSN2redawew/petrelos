@@ -226,6 +226,24 @@ impl Screen {
         self.commit_buffer(request, AtomicCommitFlags::ALLOW_MODESET)
     }
 
+    /// Switches the panel off while keeping the connector attached to its CRTC and encoder.
+    ///
+    /// Closing `/dev/dri/card0` clears `connector->encoder`; on Qualcomm's SDE driver, waking back
+    /// up then sends the early `DRM_PANEL_EVENT_UNBLANK` notification to the secondary panel tag,
+    /// leaving `oplus_bsp_synaptics_tcm2` (which resumes only on the early event) suspended.
+    pub fn sleep(&mut self) -> io::Result<()> {
+        while self.queued.is_some() {
+            let _ = self.turned()?;
+        }
+        let mut request = AtomicModeReq::new();
+        let active = property::Value::Boolean(false);
+        request.add_property(self.crtc, get(&self.properties.crtc, "ACTIVE")?, active);
+        self.card
+            .atomic_commit(AtomicCommitFlags::ALLOW_MODESET, request)?;
+        self.visible = None;
+        Ok(())
+    }
+
     /// A request that puts our mode and plane on the screen, still without a picture.
     fn switch_on(&self) -> io::Result<AtomicModeReq> {
         let mode = self.card.create_property_blob(&self.mode)?;

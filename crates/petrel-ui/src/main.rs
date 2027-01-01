@@ -219,7 +219,20 @@ fn main() -> Result<(), Box<dyn Error>> {
     })?;
     println!("drawing with {}", gpu.driver().0);
 
-    let screen = Screen::open_for_images(arguments.which, arguments.hertz)?;
+    let import_pictures =
+        |screen: &mut Screen, pictures: &[SharedImage]| -> Result<(), Box<dyn Error>> {
+            for picture in pictures {
+                screen.import(&Image {
+                    memory: picture.as_fd(),
+                    fourcc: picture.format().fourcc(),
+                    modifier: picture.modifier(),
+                    stride: picture.stride(),
+                    offset: picture.offset(),
+                })?;
+            }
+            Ok(())
+        };
+    let mut screen = Screen::open_for_images(arguments.which, arguments.hertz)?;
     let (width, height) = screen.size();
     let size = (u32::try_from(width)?, u32::try_from(height)?);
     let hertz = screen.refresh_rate();
@@ -228,6 +241,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let pictures = (0..PICTURES)
         .map(|_| gpu.shared_image(Format::Xrgb8888, size, usage, &[LINEAR]))
         .collect::<Result<Vec<_>, _>>()?;
+    import_pictures(&mut screen, &pictures)?;
 
     let mut shell = Shell::new();
     shell.wake();
@@ -270,20 +284,24 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut screen = Some(screen);
     let mut failures: Vec<Instant> = Vec::new();
     let end = loop {
-        let result = match screen.take() {
-            Some(screen) => Ok(screen),
-            None => Screen::open_for_images(ui.arguments.which, ui.shell.refresh_rate()),
-        };
-        let result = result.map_err(Into::into).and_then(|screen| {
+        let result = (|| -> Result<End, Box<dyn Error>> {
+            if screen.is_none() {
+                let mut opened =
+                    Screen::open_for_images(ui.arguments.which, ui.shell.refresh_rate())?;
+                import_pictures(&mut opened, &ui.pictures)?;
+                screen = Some(opened);
+            }
+            let active = screen.as_mut().expect("screen was opened");
             println!("screen on");
-            ui.awake(screen)
-        });
+            ui.awake(active)
+        })();
         // The screen is off now.
         ui.phone.set_speed(Speed::Rest);
         let end = match result {
             Ok(end) => end,
             // Starting this program again would lose everything that is open in it.
             Err(error) => {
+                screen = None;
                 failures.retain(|at| at.elapsed() < Duration::from_secs(60));
                 failures.push(Instant::now());
                 if failures.len() > RETRIES {
@@ -296,6 +314,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         };
         match end {
             End::Asleep => {
+                if let Some(active) = screen.as_mut()
+                    && let Err(error) = active.sleep()
+                {
+                    println!("screen off failed, reopening on wake: {error}");
+                    screen = None;
+                }
                 println!("screen off");
                 println!("{}", ui.times.summary());
                 ui.shell.lock();
@@ -304,10 +328,13 @@ fn main() -> Result<(), Box<dyn Error>> {
                     break End::Finished;
                 }
             }
-            End::Rate => {}
+            End::Rate => {
+                screen = None;
+            }
             end => break end,
         }
     };
+    drop(screen);
     println!("{}", ui.times.summary());
     if let Some(rest) = ui.times.rest() {
         println!("at rest for {:.1} s", rest.as_secs_f64());
@@ -513,16 +540,7 @@ impl Ui<'_> {
     }
 
     /// Draws and answers until the screen shall go off.
-    fn awake(&mut self, mut screen: Screen) -> Result<End, Box<dyn Error>> {
-        for picture in &self.pictures {
-            screen.import(&Image {
-                memory: picture.as_fd(),
-                fourcc: picture.format().fourcc(),
-                modifier: picture.modifier(),
-                stride: picture.stride(),
-                offset: picture.offset(),
-            })?;
-        }
+    fn awake(&mut self, screen: &mut Screen) -> Result<End, Box<dyn Error>> {
         let fences = !self.arguments.wait
             && screen.fences() != Fences::None
             && self.gpu.exports_sync_files();
@@ -790,7 +808,7 @@ impl Ui<'_> {
             let mut sources = Vec::with_capacity(7);
             // The screen only answers to a queued picture, and a finger can wait until it is shown.
             if queued {
-                sources.push(PollFd::new(&screen, PollFlags::IN));
+                sources.push(PollFd::new(&*screen, PollFlags::IN));
             } else {
                 if let Some(touch) = &self.touch {
                     sources.push(PollFd::new(touch, PollFlags::IN));
