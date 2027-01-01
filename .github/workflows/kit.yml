@@ -8,6 +8,7 @@ on:
     paths:
       - .github/workflows/kit.yml
       - kit/**
+      - tools/kit-test.sh
       - boot/**
       - crates/petrel-image/**
   workflow_dispatch:
@@ -77,8 +78,7 @@ jobs:
           cp -r all linux; cp -r all windows
           install -m 755 program-linux/petrel-image linux/petrelos
           cp program-windows/petrel-image.exe windows/petrelos.exe
-          linux/petrelos mine --adb false 2>&1 | tee words.txt || true
-          grep -q 'no phone' words.txt
+          tools/kit-test.sh linux linux/petrelos
           mkdir dist
           for name in linux windows; do
             mv $name petrelos-oneplus13
