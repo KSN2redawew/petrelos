@@ -4,16 +4,28 @@
 use petrel_render::{Align, Look, Rect, mix};
 
 use crate::apps::App;
-use crate::ui::{Feel, Id, Kind, Ui, id, nth};
+use crate::flow::Flow;
+use crate::ui::{Feel, Id, Kind, Style, Ui, id, nth};
+use crate::wifi::fit;
 use crate::{BOLD, HEIGHT, MARGIN, MEDIUM, WIDTH, faded, icons, lerp};
 
 const LONGEST: usize = 40;
+/// How many sums it remembers, and how tall each one is.
+const PAST: usize = 40;
+const LINE: f32 = 42.0;
 
 #[derive(Default)]
 pub struct Calculator {
     typed: String,
     /// The line above is a finished result: a digit starts anew, an operator goes on from it.
     done: bool,
+    /// What was worked out before, and what it came to. The newest one is the last.
+    past: Vec<(String, String)>,
+    rows: Flow<(String, String)>,
+    /// How many there ever were, to tell them apart.
+    count: u64,
+    /// The list goes down to a new one.
+    follows: bool,
 }
 
 fn operator(c: char) -> bool {
@@ -38,7 +50,7 @@ pub(crate) fn calculate(text: &str) -> Option<String> {
     let sum = typed.len() <= LONGEST && typed.contains(|c: char| c.is_ascii_digit());
     let sum = Calculator {
         typed: if sum { typed } else { String::new() },
-        done: false,
+        ..Calculator::default()
     };
     sum.result()
 }
@@ -69,7 +81,10 @@ impl Calculator {
             },
             '=' => {
                 if let Some(value) = evaluate(&self.typed).filter(|value| value.is_finite()) {
-                    self.typed = written(value);
+                    let sum = std::mem::replace(&mut self.typed, written(value));
+                    if !self.done && sum != self.typed {
+                        self.remember(sum, self.typed.clone());
+                    }
                     self.done = true;
                 }
                 return;
@@ -81,6 +96,80 @@ impl Calculator {
             _ => self.add(key),
         }
         self.done = false;
+    }
+
+    fn remember(&mut self, sum: String, result: String) {
+        if self.past.len() == PAST {
+            self.past.remove(0);
+        }
+        self.past.push((sum, result));
+        self.count += 1;
+        self.follows = true;
+    }
+
+    /// Takes an earlier result: as the next number where one can stand, or else from the start.
+    fn reuse(&mut self, result: &str) {
+        let last = self.typed.chars().last();
+        let goes_on = !self.done && last.is_some_and(|c| operator(c) || c == '(');
+        if !goes_on {
+            self.typed.clear();
+        }
+        if self.typed.len() + result.len() <= LONGEST {
+            self.typed.push_str(result);
+        }
+        self.done = false;
+    }
+
+    /// The sums from before, above the line that is typed.
+    fn history(&mut self, ui: &mut Ui) {
+        let t = ui.theme;
+        let first = self.count - self.past.len() as u64;
+        let all: Vec<_> = (first..).zip(self.past.iter().cloned()).collect();
+        let some = !all.is_empty();
+        let area = Rect::new(0.0, 52.0, WIDTH, 172.0);
+        let mut taken = None;
+        let mut rows = std::mem::take(&mut self.rows);
+        rows.set(ui, all);
+        ui.scroll(id("past"), area, |ui, _| {
+            let tall = rows.arrange(ui, 0.0, |_, _| LINE);
+            self.follows &= ui.scroll_along(id("past"), tall) && rows.moves;
+            // A few stand right above the line, and not at the top.
+            let above = (area.h - tall).max(0.0);
+            ui.group((0.0, above), 1.0, (0.0, 0.0), 1.0, |ui| {
+                rows.draw(ui, |ui, (sum, result), at, r| {
+                    let key = nth(id("past sum"), at.unwrap_or(PAST));
+                    let down = ui.pressed(key);
+                    if at.is_some() && ui.tap(key, Rect::new(96.0, r.y, WIDTH - 96.0, r.h)) {
+                        taken = Some(result.clone());
+                    }
+                    let (right, y) = (WIDTH - 28.0, r.y + 27.0);
+                    let ink = mix(t.ink, t.accent, down);
+                    let wide = ui.p.width(result, 19.0, BOLD).min(200.0);
+                    let result = fit(ui.p, result, 19.0, BOLD, 200.0);
+                    ui.p.text(right, y, &result, 19.0, BOLD, ink, Align::Right);
+                    let room = right - wide - 14.0 - 84.0;
+                    let sum = fit(ui.p, &format!("{sum} ="), 16.0, MEDIUM, room);
+                    let x = right - wide - 10.0;
+                    ui.p.text(x, y, &sum, 16.0, MEDIUM, t.soft, Align::Right);
+                });
+            });
+            tall
+        });
+        self.rows = rows;
+        if let Some(result) = taken {
+            self.reuse(&result);
+            ui.feel(Feel::Tick);
+        }
+        let there = ui.to(id("can clear"), f32::from(u8::from(some)), 0.26, 1.0);
+        let deaf = ui.deaf;
+        ui.deaf |= !some;
+        let at = (MARGIN + 24.0, 82.0);
+        ui.group((0.0, 0.0), 0.8 + 0.2 * there, at, there, |ui| {
+            if ui.round(id("clear past"), at, 44.0, icons::TRASH, Style::Quiet) {
+                self.past.clear();
+            }
+        });
+        ui.deaf = deaf;
     }
 
     /// Where the last number begins, if it is a result like 1e13. Such a number is not changed by
@@ -233,7 +322,37 @@ const WIDE: f32 = (WIDTH - MARGIN * 2.0 - GAP * 3.0) / 4.0;
 
 impl App for Calculator {
     fn closed(&mut self) {
-        *self = Self::default();
+        self.typed.clear();
+        self.done = false;
+    }
+
+    fn keep(&self) -> String {
+        let lines = self.past.iter();
+        lines
+            .map(|(sum, result)| format!("{sum}\t{result}\n"))
+            .collect()
+    }
+
+    fn restore(&mut self, kept: &str) {
+        for (sum, result) in kept.lines().filter_map(|line| line.split_once('\t')) {
+            // Only what it can have written itself.
+            let fine = evaluate(sum).is_some_and(|value| written(value) == result);
+            if fine && sum.len() <= LONGEST * 3 {
+                self.remember(sum.to_owned(), result.to_owned());
+            }
+        }
+    }
+
+    fn pose(&mut self, name: &str) {
+        if name == "calculator-used" {
+            for sum in ["1250÷4", "(18+7)×3", "0.1+0.2", "999999999999×10"] {
+                self.typed = sum.to_owned();
+                self.done = false;
+                self.press('=');
+            }
+            self.typed = "75×1.2".to_owned();
+            self.done = false;
+        }
     }
 
     fn visit(&mut self, page: &str) {
@@ -286,6 +405,7 @@ impl App for Calculator {
             self.press(c);
             ui.feel(Feel::Tick);
         }
+        self.history(ui);
         // What is typed shrinks smoothly to fit, and the result moves up when it becomes the line.
         let result = self.result();
         let typed = if self.typed.is_empty() {
@@ -339,6 +459,23 @@ mod tests {
         ] {
             assert_eq!(after(keys).typed(), result, "{keys}");
         }
+    }
+
+    #[test]
+    fn remembers_sums() {
+        let mut one = after("2+3=×2=7=");
+        let sums: Vec<_> = one.past.iter().map(|past| past.0.as_str()).collect();
+        assert_eq!(sums, ["2+3", "5×2"], "a number alone is no sum");
+        one.closed();
+        assert_eq!((one.past.len(), one.typed()), (2, ""));
+        "4×".chars().for_each(|key| one.press(key));
+        one.reuse("−10");
+        assert_eq!(one.result().as_deref(), Some("−40"));
+        one.reuse("5");
+        assert_eq!(one.typed(), "5");
+        let mut next = Calculator::default();
+        next.restore(&(one.keep() + "1+1\t3\nnonsense\n\t\n"));
+        assert_eq!(next.past, one.past);
     }
 
     #[test]
