@@ -5,12 +5,12 @@
 use petrel_render::{Align, Glass, Icon, Look, Rect, rgb};
 
 use crate::apps::notes::Writing;
-use crate::apps::{self, ALL, APPS, App, CALCULATOR, NOTES, SETTINGS, line};
+use crate::apps::{self, ALL, APPS, App, CALCULATOR, CALENDAR, NOTES, SETTINGS, line};
 use crate::notices::Goal;
 use crate::system::System;
 use crate::ui::{Feel, Id, Kind, Ui, id, nth};
 use crate::wifi::fit;
-use crate::{BOLD, FOAM, HEIGHT, MARGIN, MEDIUM, WIDTH, faded, icons};
+use crate::{BOLD, FOAM, HEIGHT, MARGIN, MEDIUM, WIDTH, faded, icons, time};
 
 const LEFT: f32 = MARGIN - 4.0;
 const WIDE: f32 = WIDTH - LEFT * 2.0;
@@ -224,6 +224,17 @@ fn search(system: &System, all: &[Box<dyn App>], typed: &str) -> Vec<Hit> {
             goal: Some((NOTES, Some(page))),
             rank: 3,
         });
+    }
+    for event in &system.events.list {
+        if let Some(rank) = rank(&event.title, &text) {
+            hits.push(Hit {
+                sign: Sign::App(CALENDAR),
+                title: event.title.clone(),
+                detail: time::day(event.day * 86_400),
+                goal: Some((CALENDAR, Some(event.day.to_string()))),
+                rank: rank + 1,
+            });
+        }
     }
     hits.sort_by_key(|hit| hit.rank);
     hits.truncate(MOST);

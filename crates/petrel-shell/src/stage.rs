@@ -1931,7 +1931,7 @@ impl Stage {
             | "locking" | "passcode" | "time" | "wifi" | "wifi-password" | "bluetooth"
             | "gadget" | "pairing" | "pairing-code" | "pairing-type" | "developer" | "about"
             | "power" => Some(3),
-            "calendar" => Some(4),
+            "calendar" | "event" => Some(4),
             "calculator" | "opening" | "lifting" | "covering" => Some(5),
             "monitor" => Some(6),
             "glide" | "flying" => Some(7),

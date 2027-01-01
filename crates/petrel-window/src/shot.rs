@@ -16,7 +16,8 @@ use crate::folder::Folder;
 use crate::vulkan::{Context, host_buffer};
 
 const SIZE: (u32, u32) = (1440, 3168);
-const STATES: [&str; 79] = [
+const STATES: [&str; 80] = [
+    "event",
     "tiles",
     "looks",
     "alarm",

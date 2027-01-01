@@ -379,7 +379,7 @@ impl Ui<'_> {
             let pressed = self.power().is_some() | self.held.take().is_some();
             self.tell_time();
             let pressed = pressed | self.desk.events().iter().any(wakes);
-            if pressed || self.shell.rings() {
+            if pressed || self.shell.rings() || self.shell.lights_up() {
                 self.fingers_changed(); // whatever happened in the dark
                 self.hand.forget();
                 self.mouse = Mouse::default();
@@ -628,6 +628,9 @@ impl Ui<'_> {
             stale |= self.blue.exchange(own);
             // A shell that is only measured gets no files: its fingers are not real ones.
             stale |= self.files.exchange(&mut self.shell);
+            if self.shell.lights_up() {
+                touched = now;
+            }
             if self.shell.rings() {
                 touched = now; // it stays on until somebody stops it
             }

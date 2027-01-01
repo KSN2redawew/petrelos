@@ -5,6 +5,8 @@
 //! A new one comes in at the top for a moment. Then it stays on the lock screen and above the controls
 //! until somebody throws it aside, taps it or clears all.
 
+use std::borrow::Cow;
+
 use petrel_motion::Spring;
 use petrel_render::{Align, Color, Glass, Icon, Look, Painter, Rect, rgb};
 
@@ -33,7 +35,7 @@ pub(crate) type Goal = Option<(usize, Option<String>)>;
 #[derive(Clone, Debug)]
 pub(crate) struct Notice {
     /// A new one takes the place of an older one about the same thing.
-    pub about: &'static str,
+    pub about: Cow<'static, str>,
     pub icon: Icon,
     pub color: u32,
     pub title: String,
@@ -181,7 +183,7 @@ impl Notices {
             return;
         };
         let notice = Notice {
-            about: "battery",
+            about: "battery".into(),
             icon: icons::BATTERY,
             color,
             title: title.to_owned(),
@@ -315,7 +317,7 @@ impl Notices {
                 } else if let Some((_, since)) = self.banner.as_mut().filter(|_| far > 0.05) {
                     *since = now;
                 } else if !cancelled && let Some((notice, _)) = &self.banner {
-                    let (goal, about) = (notice.goal.clone(), notice.about);
+                    let (goal, about) = (notice.goal.clone(), notice.about.clone());
                     self.come.set_target(0.0);
                     if goal.is_some() {
                         self.kept.retain(|kept| kept.notice.about != about);

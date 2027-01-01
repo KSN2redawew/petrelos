@@ -12,6 +12,7 @@ use crate::alarm::{self, Alarm};
 use crate::android::{AndroidCommand, GUESTS};
 use crate::apps::{ALL, APPS};
 use crate::controls::{KINDS, SLOTS};
+use crate::events::{self, Event, REMINDS, REPEATS};
 use crate::files::FileCommand;
 use crate::system::{ACCENTS, LANDS, LIGHTS, PACES, System, Timer};
 use crate::taste::{CLOCKS, PAINTS, SHAPES, SIZES, TONES, WHENS};
@@ -122,6 +123,16 @@ fn system(s: &System, page: &mut Page) {
         page.put(
             "alarm",
             format!("{} {days} {} {again}", alarm.minute, alarm.on),
+        );
+    }
+    for event in &s.events.list {
+        let repeat = REPEATS.iter().position(|own| own.1 == event.repeat);
+        let minute = event.minute.map_or(-1, i64::from);
+        let (day, reminds) = (event.day, event.reminds);
+        let repeat = repeat.unwrap_or(0);
+        page.put(
+            "event",
+            format!("{day} {minute} {reminds} {repeat} {}", event.title),
         );
     }
     // The clock that never jumps begins anew, so these go by the other one.
@@ -236,6 +247,32 @@ fn take(s: &mut System, name: &str, value: &str) {
                 alarm.on = on;
                 alarm.again = next(&mut words).filter(|&time: &i64| time > 0);
                 s.alarms.list.push(alarm);
+            }
+        }
+        "event" => {
+            let mut parts = value.splitn(5, ' ');
+            let mut number = || parts.next()?.parse::<i64>().ok();
+            let (Some(day), Some(minute)) = (number(), number()) else {
+                return;
+            };
+            let (Some(reminds), Some(repeat)) = (number(), number()) else {
+                return;
+            };
+            let reminds = usize::try_from(reminds).ok().filter(|&i| i < REMINDS.len());
+            let repeat = usize::try_from(repeat).ok().and_then(|i| REPEATS.get(i));
+            let title = parts.next().unwrap_or_default();
+            let short = !title.is_empty() && title.len() <= events::LONGEST;
+            let known = (0..100_000).contains(&day) && minute < 1440;
+            if let (Some(reminds), Some(repeat), true, true) = (reminds, repeat, short, known)
+                && s.events.list.len() < events::MOST
+            {
+                s.events.list.push(Event {
+                    title: title.to_owned(),
+                    day,
+                    minute: u32::try_from(minute).ok(),
+                    reminds,
+                    repeat: repeat.1,
+                });
             }
         }
         "timer" => {
@@ -371,6 +408,13 @@ mod tests {
         s.passcode = Some("2580".to_owned());
         (s.taste.shape, s.taste.hue, s.taste.clock) = (2, Some(0.25), 3);
         s.taste.message = "Two\nlines \\ and more ".to_owned();
+        s.events.list.push(Event {
+            title: "Ferry  to\nthe island ".to_owned(),
+            day: 20_819,
+            minute: None,
+            reminds: 4,
+            repeat: REPEATS[3].1,
+        });
         s.taste.tiles = [11, 12, 13, 0, 1, 2, 3, 4];
         s.taste.warm = crate::taste::When::AtNight;
         s.timer = Timer::Paused {
@@ -384,6 +428,7 @@ mod tests {
         let t = &other.shell.system;
         assert!(t.dark && t.accent == 3 && t.zone == 180 && t.timeout == 300);
         assert_eq!(t.taste.hue, Some(0.25));
+        assert_eq!(t.events.list, phone.shell.system.events.list);
         assert_eq!(t.taste.tiles, [11, 12, 13, 0, 1, 2, 3, 4]);
         assert_eq!(t.alarms.list, phone.shell.system.alarms.list);
         assert_eq!(t.timer, phone.shell.system.timer);
@@ -412,6 +457,7 @@ mod tests {
             "timer\ntimer runs\ntimer runs NaN 3\ntimer paused inf 3\nstopwatch x y",
             "place\nplace x Clock\nplace 9999 Clock\nplace 3 Nothing\nplace 3 guest-999999",
             "guest\nguest 99 /x\nguest x /x\napp\napp Nothing text\nwarmth 7\nhue -3",
+            "event\nevent 5\nevent 20818 99999 0 0 Late\nevent 20818 5 9 0 x\nevent -3 5 0 0 x\nevent 20818 5 0 0 ",
             "tiles 1 1 1 1 1 1 1 1\ntiles 8 9 1 2 3 4 5 6\ntiles 1 2",
             "passcode 12\npasscode abcd\nunknown 7\n\\",
         ] {

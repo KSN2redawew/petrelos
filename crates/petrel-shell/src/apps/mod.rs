@@ -176,6 +176,7 @@ pub(crate) const CLOCK: usize = 0;
 pub(crate) const NOTES: usize = 1;
 pub(crate) const DRAW: usize = 2;
 pub(crate) const SETTINGS: usize = 3;
+pub(crate) const CALENDAR: usize = 4;
 pub(crate) const CALCULATOR: usize = 5;
 pub(crate) const FILES: usize = 9;
 

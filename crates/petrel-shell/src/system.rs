@@ -9,6 +9,7 @@ use crate::WALLPAPER;
 use crate::alarm::Alarms;
 use crate::android::Guests;
 use crate::bluetooth::Blue;
+use crate::events::Events;
 use crate::files::{Asker, FileAnswer, FileCommand, View, Work};
 use crate::taste::{Taste, hued};
 
@@ -262,6 +263,9 @@ pub(crate) struct System {
     pub passcode: Option<String>,
     pub timer: Timer,
     pub alarms: Alarms,
+    pub events: Events,
+    /// Something is worth a light screen.
+    pub lights_up: bool,
     pub stopwatch: Stopwatch,
     /// Seconds since 1970 in local time, if that is known.
     pub wall: Option<i64>,
@@ -331,6 +335,8 @@ impl System {
             passcode: None,
             timer: Timer::Off,
             alarms: Alarms::default(),
+            events: Events::default(),
+            lights_up: false,
             stopwatch: Stopwatch::default(),
             wall: None,
             readings: Vec::new(),

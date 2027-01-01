@@ -1856,3 +1856,46 @@ fn tiles_can_be_others() {
     assert!(taste.quiet && taste.tone == 3 && taste.warm == taste::When::Always);
     assert_eq!(phone.showing(), "controls");
 }
+
+#[test]
+fn an_event_is_written_and_reminds() {
+    let mut phone = Phone::new("home");
+    phone.rest();
+    phone.open(4);
+    phone.rest();
+    phone.tap((WIDTH - MARGIN - 38.0, 528.0 + 8.0 + 39.0));
+    phone.rest();
+    assert!(phone.shell.memory.focus.is_some());
+    for c in "Ferry".chars() {
+        phone.shell.write(Key::Char(c));
+    }
+    phone.shell.write(Key::Enter);
+    phone.rest();
+    // The page is longer than the screen.
+    phone.swipe((60.0, 560.0), (60.0, 200.0), 0.3);
+    phone.rest();
+    for y in (HEIGHT as usize / 2..HEIGHT as usize - 50)
+        .step_by(24)
+        .rev()
+    {
+        if phone.shell.system.events.list.is_empty() {
+            phone.tap((WIDTH / 2.0, y as f32));
+            phone.rest();
+        }
+    }
+    let event = phone.shell.system.events.list[0].clone();
+    assert_eq!((event.title.as_str(), event.day), ("Ferry", 20_818));
+    assert_eq!(phone.shell.stage.text(4), "");
+    phone.shell.system.events.list[0].minute = Some(19 * 60 + 27);
+    phone.shell.lock();
+    phone.shell.feels();
+    for _ in 0..130 {
+        phone.now += 1.0;
+        phone
+            .shell
+            .set_time(phone.now, Some(1_798_744_500 + phone.now as i64));
+    }
+    assert_eq!(phone.shell.notices.titles(), ["Ferry"]);
+    assert!(phone.shell.lights_up() && !phone.shell.lights_up());
+    assert!(phone.shell.feels().contains(&Feel::Heavy));
+}

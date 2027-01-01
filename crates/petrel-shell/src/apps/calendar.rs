@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! A calendar. Months are beside each other, and a finger pushes them along.
+//! A calendar. Months are beside each other, and a finger pushes them along. Below is what is on the
+//! chosen day.
 
 use petrel_motion::Spring;
 use petrel_render::{Align, Look, Rect};
 
+use super::line;
+use super::notes::Writing;
+use super::wheel::Wheel;
 use crate::apps::App;
-use crate::ui::{Feel, Id, Kind, Style, Ui, id, nth};
-use crate::{BOLD, HEAVY, HEIGHT, MARGIN, MEDIUM, Phase, REGULAR, WIDTH, faded, icons, time};
+use crate::events::{self, Event, REMINDS, REPEATS, Repeat};
+use crate::ui::{Feel, Id, Kind, Stack, Style, Ui, id, nth};
+use crate::wifi::fit;
+use crate::{BOLD, HEAVY, HEIGHT, MARGIN, MEDIUM, Phase, WIDTH, faded, icons, time};
 
 const DAY: i64 = 86_400;
 const NAMES: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -21,6 +27,24 @@ pub(crate) struct Calendar {
     from: f64,
     /// In days since 1970.
     chosen: Option<i64>,
+    pages: Stack<Page>,
+    step: Option<Option<Page>>,
+    /// The event that is being written, and its number in the list if it is there already.
+    draft: Option<Draft>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Months,
+    Event,
+}
+
+struct Draft {
+    number: Option<usize>,
+    event: Event,
+    title: Writing,
+    hour: Wheel,
+    minute: Wheel,
 }
 
 fn split(month: i64) -> (i64, usize) {
@@ -50,6 +74,9 @@ impl Calendar {
             at: Spring::new(0.0, 0.38, 0.95),
             from: 0.0,
             chosen: None,
+            pages: Stack::new(Page::Months),
+            step: None,
+            draft: None,
         }
     }
 
@@ -91,16 +118,264 @@ impl Calendar {
             let face = if is_today { HEAVY } else { MEDIUM };
             let text = (day + 1).to_string();
             ui.p.text(x, y + 6.5, &text, 18.5, face, color, Align::Center);
+            if ui.system.events.any_on(days) {
+                let dot = Rect::new(x - 2.5, y + 12.5, 5.0, 5.0);
+                let color = if is_today && chosen {
+                    t.on_accent
+                } else {
+                    t.accent
+                };
+                ui.p.shape(dot, Look::paint(color, 2.5));
+            }
         }
     }
 }
+
+/// "18:05", or that it is all day.
+fn when(event: &Event, long: bool) -> String {
+    let Some(minute) = event.minute else {
+        return "All day".to_owned();
+    };
+    let time = i64::from(minute) * 60;
+    let half = if long { "" } else { time::half(time) };
+    format!("{}{}", time::minute(time, long), half.replace(',', ""))
+}
+
+impl Calendar {
+    /// What is on the chosen day, and a button for more.
+    fn day(&mut self, ui: &mut Ui, chosen: i64, today: i64) {
+        let t = ui.theme;
+        let time = chosen * DAY;
+        let area = Rect::new(0.0, 528.0, WIDTH, 704.0 - 528.0 - 8.0);
+        let there = ui.system.events.on(chosen);
+        let long = ui.system.long_hours;
+        ui.scroll(id("day list"), area, |ui, _| {
+            ui.y = 8.0;
+            ui.card_of(78.0 + there.len() as f32 * 54.0);
+            let r = ui.next_row(78.0);
+            let x = r.x + 20.0;
+            let title = away(chosen - today);
+            ui.p.text(x, r.y + 33.0, &title, 21.0, BOLD, t.ink, Align::Left);
+            let day = format!(
+                "{} {}, week {}",
+                time::weekday(time),
+                time::day(time),
+                week(chosen)
+            );
+            ui.p.text(x, r.y + 58.0, &day, 14.5, MEDIUM, t.soft, Align::Left);
+            let full = ui.system.events.list.len() >= events::MOST;
+            let at = (r.x + r.w - 42.0, r.center().1);
+            if !full && ui.round(id("new event"), at, 46.0, icons::PLUS, Style::Accent) {
+                // The next full hour today, and the morning on any other day.
+                let now = ui.system.wall.unwrap_or(0).rem_euclid(DAY) / 3600;
+                let hour = if chosen == today {
+                    (now as u32 + 1).min(23)
+                } else {
+                    9
+                };
+                let event = Event {
+                    title: String::new(),
+                    day: chosen,
+                    minute: Some(hour * 60),
+                    reminds: 2,
+                    repeat: Repeat::Once,
+                };
+                self.write(None, event);
+                ui.focus(TITLE);
+            }
+            for i in there {
+                let event = ui.system.events.list[i].clone();
+                let r = ui.next_row(54.0);
+                let key = nth(id("event"), i);
+                ui.row_light(key, r);
+                if ui.tap(key, r) {
+                    self.write(Some(i), event.clone());
+                }
+                let y = r.center().1 + 6.0;
+                let bar = Rect::new(r.x + 20.0, r.y + 14.0, 4.0, r.h - 28.0);
+                ui.p.shape(bar, Look::paint(t.accent, 2.0));
+                let when = when(&event, long);
+                let right = r.x + r.w - 20.0;
+                ui.p.text(right, y, &when, 15.0, MEDIUM, t.soft, Align::Right);
+                let room = r.w - 76.0 - ui.p.width(&when, 15.0, MEDIUM);
+                let title = fit(ui.p, &event.title, 17.0, MEDIUM, room);
+                ui.p.text(r.x + 36.0, y, &title, 17.0, MEDIUM, t.ink, Align::Left);
+            }
+            ui.y + 8.0
+        });
+    }
+
+    fn write(&mut self, number: Option<usize>, event: Event) {
+        let minute = event.minute.unwrap_or(9 * 60) as usize;
+        let mut title = Writing::default();
+        title.cursor = event.title.len();
+        title.text.clone_from(&event.title);
+        self.draft = Some(Draft {
+            number,
+            event,
+            title,
+            hour: Wheel::new(minute / 60),
+            minute: Wheel::new(minute % 60),
+        });
+        self.step = Some(Some(Page::Event));
+    }
+
+    fn event(&mut self, ui: &mut Ui) {
+        let Some(draft) = &mut self.draft else {
+            return;
+        };
+        let t = ui.theme;
+        let title = if draft.number.is_some() {
+            "Event"
+        } else {
+            "New event"
+        };
+        let (mut done, mut deleted) = (false, false);
+        let went = ui.page(id("event page"), title, true, |ui| {
+            ui.y = 148.0;
+            ui.card(1);
+            let r = ui.next_row(ROW_TALL);
+            let field = Rect::new(r.x + 18.0, r.y + 4.0, r.w - 36.0, r.h - 8.0);
+            if line::field(
+                ui,
+                TITLE,
+                field,
+                (&mut draft.title, "What is it?", events::LONGEST),
+            ) {
+                ui.unfocus();
+            }
+            ui.space(14.0);
+
+            let event = &mut draft.event;
+            let whole = event.minute.is_none();
+            let room = ui.to(id("wheels"), if whole { 0.0 } else { 160.0 }, 0.36, 1.0);
+            ui.card_of(72.0 + room);
+            let time = event.day * DAY;
+            let day = format!("{} {}", time::weekday(time), time::day(time));
+            if ui.switch(id("whole day"), "All day", &day, whole) {
+                event.minute = whole.then_some(0);
+            }
+            let top = ui.y;
+            if room > 1.0 {
+                let r = Rect::new(MARGIN - 4.0, top, WIDTH - MARGIN * 2.0 + 8.0, room);
+                let deaf = ui.deaf;
+                ui.deaf |= whole;
+                ui.clipped(r, |ui| {
+                    let middle = WIDTH / 2.0;
+                    let strip = Rect::new(r.x + 14.0, top + 51.0, r.w - 28.0, 46.0);
+                    ui.p.shape(strip, Look::paint(faded(t.ink, 0.06), 16.0));
+                    ui.p.text(middle, top + 85.0, ":", 32.0, BOLD, t.ink, Align::Center);
+                    let wide = r.w / 2.0 - 30.0;
+                    let left = Rect::new(middle - 14.0 - wide, top, wide, 148.0);
+                    let right = Rect::new(middle + 14.0, top, wide, 148.0);
+                    let hour = draft.hour.show(ui, id("event hour"), left, 24);
+                    let minute = draft.minute.show(ui, id("event minute"), right, 60);
+                    if !whole && event.minute.is_some() {
+                        event.minute = Some((hour * 60 + minute) as u32);
+                    }
+                });
+                ui.deaf = deaf;
+            }
+            ui.y = top + room + 14.0;
+
+            ui.card_of(200.0);
+            let names = REMINDS.map(|own| own.0);
+            if let Some(i) = ui.choice(id("reminds"), "Remind me", &names, event.reminds) {
+                event.reminds = i;
+            }
+            let at = REPEATS.iter().position(|own| own.1 == event.repeat);
+            let names = REPEATS.map(|own| own.0);
+            if let Some(i) = ui.choice(id("repeat"), "Repeat", &names, at.unwrap_or(0)) {
+                event.repeat = REPEATS[i].1;
+            }
+            ui.space(14.0);
+
+            let ready = !draft.title.text.trim().is_empty();
+            let wide = Rect::new(MARGIN - 4.0, ui.y, WIDTH - MARGIN * 2.0 + 8.0, 56.0);
+            let lit = ui.to(id("ready"), f32::from(u8::from(ready)), 0.24, 1.0);
+            let deaf = ui.deaf;
+            ui.deaf |= !ready;
+            ui.group((0.0, 0.0), 1.0, (0.0, 0.0), 0.42 + 0.58 * lit, |ui| {
+                done = ui.button(id("save event"), wide, "Save", Style::Accent);
+            });
+            ui.deaf = deaf;
+            ui.y += 66.0;
+            if draft.number.is_some() {
+                let wide = Rect::new(wide.x, ui.y, wide.w, 56.0);
+                deleted = ui.button(id("delete event"), wide, "Delete", Style::Quiet);
+                ui.y += 66.0;
+            }
+            ui.y
+        });
+        if done || deleted {
+            draft.title.text.trim().clone_into(&mut draft.event.title);
+            let list = &mut ui.system.events.list;
+            match draft.number.filter(|&i| i < list.len()) {
+                Some(i) if deleted => drop(list.remove(i)),
+                Some(i) => list[i] = draft.event.clone(),
+                None => list.push(draft.event.clone()),
+            }
+            ui.feel(Feel::Click);
+        }
+        if went || done || deleted {
+            ui.unfocus();
+            self.step = Some(None);
+        }
+    }
+}
+
+const TITLE: Id = id("event title");
+const ROW_TALL: f32 = 58.0;
 
 impl App for Calendar {
     fn closed(&mut self) {
         *self = Self::new();
     }
 
+    /// The number of a day.
+    fn visit(&mut self, page: &str) {
+        if let Ok(day) = page.parse::<i64>() {
+            *self = Self::new();
+            self.chosen = Some(day);
+            let (_, month, year) = time::date(day * DAY);
+            self.at.jump((year * 12 + month as i64 - 1) as f64);
+        }
+    }
+
     fn show(&mut self, ui: &mut Ui) {
+        let mut pages = std::mem::replace(&mut self.pages, Stack::new(Page::Months));
+        pages.show(ui, |ui, page| match page {
+            Page::Months => self.months(ui),
+            Page::Event => self.event(ui),
+        });
+        match self.step.take() {
+            Some(Some(page)) => pages.push(page),
+            Some(None) => pages.pop(),
+            None => {}
+        }
+        self.pages = pages;
+    }
+
+    fn pose(&mut self, name: &str) {
+        if name == "event" {
+            self.write(
+                None,
+                Event {
+                    title: "Ferry to the island".to_owned(),
+                    day: 20_820,
+                    minute: Some(9 * 60 + 40),
+                    reminds: 3,
+                    repeat: Repeat::Once,
+                },
+            );
+            self.step = None;
+            self.pages.jump(&[Page::Months, Page::Event]);
+        }
+    }
+}
+
+impl Calendar {
+    fn months(&mut self, ui: &mut Ui) {
         let t = ui.theme;
         let all = Rect::new(0.0, 0.0, WIDTH, HEIGHT);
         ui.p.shape(all, Look::paint(t.paper, 0.0));
@@ -185,26 +460,7 @@ impl App for Calendar {
         }
 
         let chosen = self.chosen.unwrap_or(today);
-        let time = chosen * DAY;
-        ui.y = 552.0;
-        ui.card_of(118.0);
-        let r = ui.next_row(118.0);
-        let x = r.x + 20.0;
-        let day = format!("{} {}", time::weekday(time), time::day(time));
-        ui.p.text(
-            x,
-            r.y + 38.0,
-            &away(chosen - today),
-            23.0,
-            BOLD,
-            t.ink,
-            Align::Left,
-        );
-        ui.p.text(x, r.y + 65.0, &day, 16.0, MEDIUM, t.ink, Align::Left);
-        let (_, _, year) = time::date(time);
-        let of_year = chosen - time::start(year, 1) + 1;
-        let detail = format!("Week {}, day {of_year} of {year}", week(chosen));
-        ui.p.text(x, r.y + 92.0, &detail, 14.5, REGULAR, t.soft, Align::Left);
+        self.day(ui, chosen, today);
 
         let y = 734.0;
         let goes = self.at.target();
