@@ -343,8 +343,11 @@ impl Web {
         let mut gone = None;
         for i in 0..self.loads.len() {
             let r = ui.next_row(72.0);
-            let inside = Rect::new(r.x + 18.0, r.y + 10.0, r.w - 74.0, 52.0);
             let load = &self.loads[i];
+            // Without the bar there is less to put in the middle.
+            let bar = matches!(load.state, Loading::Going { all: Some(_), .. });
+            let top = r.y + if bar { 9.0 } else { 14.0 };
+            let inside = Rect::new(r.x + 18.0, top, r.w - 74.0, 52.0);
             let key = nth(id("load"), load.key);
             if let Loading::Saved(path) = &load.state {
                 if ui.tap(key, Rect::new(r.x, r.y, r.w - 52.0, r.h)) {
