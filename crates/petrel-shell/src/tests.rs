@@ -1691,6 +1691,65 @@ fn icons_make_a_folder_and_leave_it() {
 }
 
 #[test]
+fn an_icon_in_the_hand_leads_to_no_empty_page() {
+    let mut phone = Phone::new("home");
+    phone.rest();
+    let from = phone.shell.stage.icon(0);
+    // Between two rows, so that it takes no place on the new page.
+    carry(&mut phone, from, &[(WIDTH - 4.0, 700.0)]);
+    assert!((0.0..WIDTH).contains(&phone.shell.stage.icon(5).0));
+}
+
+#[test]
+fn only_one_icon_is_in_the_hand() {
+    let mut phone = Phone::new("home");
+    phone.rest();
+    let [a, b] = [5, 6].map(|i| phone.shell.stage.icon(i));
+    phone.shell.touch(0, Phase::Down, a.0, a.1, phone.now);
+    phone.frames(60);
+    phone
+        .shell
+        .touch(0, Phase::Move, a.0 - 10.0, a.1 - 250.0, phone.now);
+    phone.frames(5);
+    phone.shell.touch(1, Phase::Down, b.0, b.1, phone.now);
+    phone.frames(80);
+    phone
+        .shell
+        .touch(0, Phase::Up, a.0 - 10.0, a.1 - 250.0, phone.now);
+    phone.shell.touch(1, Phase::Up, b.0, b.1, phone.now);
+    phone.rest();
+    let now = phone.shell.stage.icon(5);
+    let row = (644.0 - now.1) / 104.0;
+    assert!(row.fract() == 0.0, "{now:?} is no place");
+    assert_eq!(phone.shell.stage.icon(6), b);
+}
+
+#[test]
+fn a_lock_ends_what_a_finger_did_to_a_folder() {
+    let mut phone = Phone::new("folder");
+    phone.rest();
+    let (place, _, _) = phone.shell.stage.folders().next().unwrap();
+    phone.tap(phone.shell.stage.icon(2));
+    phone.rest();
+    let at = phone.shell.stage.icon(2);
+    phone.shell.touch(0, Phase::Down, at.0, at.1, phone.now);
+    phone.frames(60);
+    phone.shell.touch(0, Phase::Move, 200.0, 250.0, phone.now);
+    phone.frames(3);
+    assert_eq!(folders(&phone).len(), 1, "the other app is alone");
+    let kept = phone.shell.keep();
+    assert!(kept.contains(&format!("place {place} Glide")), "{kept}");
+    phone.shell.lock();
+    assert_eq!(phone.shell.stage.places().nth(7), Some(place));
+    assert!(
+        kept.lines()
+            .filter(|line| line.starts_with("folder"))
+            .count()
+            == 1
+    );
+}
+
+#[test]
 fn a_folder_moves_and_gets_a_name() {
     let mut phone = Phone::new("folder");
     phone.rest();

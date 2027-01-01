@@ -565,7 +565,7 @@ impl Shell {
         self.shot.forget();
         self.notices.rest();
         self.memory.let_go(self.memory.now);
-        self.stage.lock();
+        self.stage.lock(&self.system);
         // No frame comes after this one, so apps hear now that nobody sees them.
         self.stage.rest(&mut self.system);
     }

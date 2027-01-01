@@ -140,14 +140,23 @@ impl Home {
 
     /// The place of each app.
     pub fn places(&self) -> impl Iterator<Item = usize> {
-        self.places[..ALL].iter().copied()
+        (0..ALL).map(|app| {
+            // The last one in a folder is about to get its place.
+            let last = |f: &usize| {
+                self.folders[*f]
+                    .as_ref()
+                    .is_some_and(|all| all.apps.len() == 1)
+            };
+            let thing = self.folder_of(app).filter(last).map_or(app, |f| ALL + f);
+            self.places[thing]
+        })
     }
 
     /// The place of each folder, its name, and the apps in it.
     pub fn folders(&self) -> impl Iterator<Item = (usize, &str, &[usize])> {
         let all = self.folders.iter().zip(&self.places[ALL..]);
         all.filter_map(|(folder, &place)| {
-            let folder = folder.as_ref().filter(|folder| !folder.is_gone())?;
+            let folder = folder.as_ref().filter(|folder| folder.apps.len() > 1)?;
             Some((place, folder.name.as_str(), folder.apps.as_slice()))
         })
     }
@@ -335,6 +344,32 @@ impl Home {
         self.page.release(0.0);
     }
 
+    /// Ends whatever a finger did here, at once: nobody sees it any more.
+    pub fn finish(&mut self, system: &System) {
+        if let Some((i, ..)) = self.held.take() {
+            self.at[i].0.release(0.0);
+            self.at[i].1.release(0.0);
+        }
+        (self.still, self.side, self.onto, self.takes) = (None, None, None, None);
+        for f in 0..FOLDERS {
+            let folder = self.folders[f].as_ref();
+            if folder.is_some_and(|folder| folder.apps.len() == 1) {
+                self.dissolve(f);
+            }
+        }
+        self.arrange();
+        self.shut(true);
+        self.stay_on_pages(system);
+    }
+
+    /// The page that there was for an icon in the hand is gone without it.
+    fn stay_on_pages(&mut self, system: &System) {
+        let last = (self.pages(system) - 1) as f64;
+        if self.page.target() > last {
+            self.page.set_target(last);
+        }
+    }
+
     /// Shows the page with an app's icon, because the app goes there. At once if nobody can see it.
     pub fn turn_to(&mut self, app: usize, hidden: bool) {
         let thing = self.folder_of(app).map_or(app, |f| ALL + f);
@@ -400,7 +435,9 @@ impl Home {
     fn arrange(&mut self) {
         for i in 0..self.places.len() {
             let free = self.held.is_none_or(|held| held.0 != i);
-            if free && self.folder_of(i).is_none() {
+            // A folder that goes stays where it is, and its last app grows out of it.
+            let goes = i >= ALL && self.folders[i - ALL].as_ref().is_none_or(Folder::is_gone);
+            if free && !goes && self.folder_of(i).is_none() {
                 let place = self.places[i];
                 self.keep_on_screen(i, page_of(place).is_none());
                 let (x, y) = middle_of_all(place);
@@ -468,11 +505,20 @@ impl Home {
                 ui.spring(spring, close);
             }
             // An app that was uninstalled leaves it, and somebody else may get its slot.
-            let guests = &ui.system.android.all;
-            folder
-                .apps
-                .retain(|&app| apps::slot(app).is_none_or(|slot| guests[slot].is_some()));
+            let guests = &ui.system.android;
+            let stays = |app: &usize| apps::slot(*app).is_none_or(|slot| guests.is_kept(slot));
+            let gone: Vec<usize> = (folder.apps.iter().copied())
+                .filter(|app| !stays(app))
+                .collect();
+            folder.apps.retain(stays);
             let (open, left) = (folder.openness(), folder.apps.len());
+            for app in gone {
+                let (x, y) = middle_of_all(self.places[app]);
+                self.within[app].depth.jump(0.0);
+                self.at[app].0.jump(f64::from(x));
+                self.at[app].1.jump(f64::from(y));
+                self.still_on_screen[app] = page_of(self.places[app]).is_none();
+            }
             let panel = folder::panel(members.len(), keyboard * open);
             for (at, &app) in members.iter().enumerate() {
                 self.within[app].at = at;
@@ -493,6 +539,7 @@ impl Home {
             }
             if left == 1 && open < 0.02 && self.held.is_none() {
                 self.dissolve(f);
+                self.stay_on_pages(ui.system);
             }
             let used = |within: &Within| within.folder == f && within.depth.value() > 0.0;
             let used = self.within.iter().any(used);
@@ -716,7 +763,8 @@ impl Home {
     /// Follows a finger that holds an icon.
     fn carry(&mut self, ui: &mut Ui, i: usize) {
         let key = nth(ICON, i);
-        if ui.long(key) {
+        // A second finger waits until the first one has let go.
+        if ui.long(key) && self.held.is_none() {
             let (x, y) = self.middle_now(i);
             self.held = Some((i, 0.0, 0.0));
             self.keep_on_screen(i, true);
@@ -755,6 +803,7 @@ impl Home {
                         _ => {}
                     }
                     self.arrange();
+                    self.stay_on_pages(ui.system);
                     ui.feel(Feel::Tick);
                     // An Android app that was held and not moved shows what it is, and can go.
                     let still = self.still.take().is_some() && dropped;

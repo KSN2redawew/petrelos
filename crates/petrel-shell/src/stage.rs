@@ -460,11 +460,11 @@ impl Stage {
         }
     }
 
-    pub fn lock(&mut self) {
+    pub fn lock(&mut self, system: &System) {
         self.touch = None;
         self.controls.let_go();
         self.home.settle();
-        self.home.shut(true);
+        self.home.finish(system);
         self.lock.jump(0.0);
         self.pad.jump(0.0);
         self.rise.jump(0.0);

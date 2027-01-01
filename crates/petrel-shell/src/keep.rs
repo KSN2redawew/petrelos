@@ -172,6 +172,10 @@ fn system(s: &System, page: &mut Page) {
             page.put("guest", format!("{slot} {}", guest.path.to_string_lossy()));
         }
     }
+    // Their files are still looked at.
+    for (slot, path) in &s.android.returns {
+        page.put("guest", format!("{slot} {}", path.to_string_lossy()));
+    }
 }
 
 /// A moment or a length that a clock can have.
@@ -371,7 +375,7 @@ impl Shell {
         for (app, place) in self.stage.places().enumerate() {
             let name = match app.checked_sub(APPS.len()) {
                 None => APPS[app].name.to_owned(),
-                Some(slot) if self.system.android.all[slot].is_some() => format!("guest-{slot}"),
+                Some(slot) if self.system.android.is_kept(slot) => format!("guest-{slot}"),
                 Some(_) => continue,
             };
             page.put("place", format!("{place} {name}"));

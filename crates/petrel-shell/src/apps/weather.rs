@@ -157,7 +157,9 @@ impl Weather {
                             if place.report.is_none() {
                                 place.come.jump(0.0);
                             }
-                            (place.report, place.trouble) = (Some((report, now)), None);
+                            // It is as old as the question: nobody may have looked for hours.
+                            let at = place.tried.unwrap_or(now);
+                            (place.report, place.trouble) = (Some((report, at)), None);
                         }
                         Err(why) => place.trouble = Some(why),
                     }
