@@ -399,7 +399,9 @@ fn copying_can_be_stopped_and_leaves_nothing_behind() {
         &["/home/first", "/home/a"],
         "/home/Documents",
         |work| {
-            if work.part > 0.4 {
+            // Longer than it waits between two reports, so none is left out on a fast disk.
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            if work.done >= 1 {
                 place.stop.store(true, Ordering::Relaxed);
             }
         },

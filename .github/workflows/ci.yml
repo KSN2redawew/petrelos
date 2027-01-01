@@ -84,7 +84,8 @@ jobs:
         run: |
           sudo mkdir -p /etc/systemd/logind.conf.d
           printf '[Login]\nHandlePowerKey=ignore\nHandlePowerKeyLongPress=ignore\n' | sudo tee /etc/systemd/logind.conf.d/petrel.conf
-          # Since image 20261129 the runner switched itself off all the same, so systemd must not see the key.
+          # Three runners in a row were gone at the moment of the key press all the same. Since systemd does
+          # not see the key at all, they stay.
           echo 'SUBSYSTEM=="input", TAG-="power-switch"' | sudo tee /etc/udev/rules.d/99-petrel.rules
           sudo udevadm control --reload
           sudo systemctl kill -s HUP systemd-logind
