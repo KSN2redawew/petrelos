@@ -11,7 +11,7 @@ use crate::android::Guests;
 use crate::bluetooth::Blue;
 use crate::events::Events;
 use crate::files::{Asker, FileAnswer, FileCommand, View, Work};
-use crate::net::Net;
+use crate::net::{Net, Sky};
 use crate::taste::{Taste, hued};
 
 /// The colours to choose from for what stands out.
@@ -305,6 +305,8 @@ pub(crate) struct System {
     pub photo: Option<Arc<Photo>>,
     pub android: Guests,
     pub net: Net,
+    /// The weather at the first place, for the home screen.
+    pub sky: Option<Sky>,
     file_commands: Vec<(Asker, FileCommand)>,
     file_answers: Vec<(Asker, FileAnswer)>,
     asked: u64,
@@ -364,6 +366,7 @@ impl System {
             photo: None,
             android: Guests::default(),
             net: Net::default(),
+            sky: None,
             file_commands: Vec::new(),
             file_answers: Vec::new(),
             asked: 0,

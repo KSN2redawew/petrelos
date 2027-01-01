@@ -371,6 +371,11 @@ impl Stage {
         self.home.restore_folders(folders);
     }
 
+    /// Some weather, for pictures.
+    pub fn pose_sky(&mut self) {
+        self.apps[WEATHER].pose("weather-places");
+    }
+
     /// What apps want to have back after the interface began anew.
     pub fn kept(&self) -> impl Iterator<Item = (usize, String)> {
         let apps = self.apps.iter().take(APPS.len()).enumerate();
@@ -634,9 +639,11 @@ impl Stage {
     /// What apps asked for while they were drawn.
     pub fn after(&mut self, memory: &mut Memory, system: &mut System) {
         let lit = self.wake.value() > 0.002;
+        let sky = system.sky.clone();
         for app in &mut self.apps {
             app.after(system, lit);
         }
+        memory.moving |= sky != system.sky; // the home screen shows it
         for i in std::mem::take(&mut system.android.over) {
             if self.opened() && self.front == i {
                 self.go_home(memory, 0.0);

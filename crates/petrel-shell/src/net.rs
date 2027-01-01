@@ -72,6 +72,18 @@ pub struct Day {
     pub sunset: Option<i64>,
 }
 
+/// The weather in a few words.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Sky {
+    /// With the sign of the unit that somebody chose.
+    pub heat: String,
+    /// The code for the sky, and whether it is day there.
+    pub sky: u8,
+    pub day: bool,
+    /// How the weather app knows the place.
+    pub page: String,
+}
+
 /// What the shell asks for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NetCommand {

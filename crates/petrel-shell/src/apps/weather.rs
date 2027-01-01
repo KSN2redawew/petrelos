@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The weather at places that somebody chose. Nothing is asked for before there is one, and only while
-//! the app is open.
+//! The weather at places that somebody chose. Nothing is asked for before there is one. While the app is
+//! not open, only the first place is asked for, if the home screen shows it.
 
 use std::sync::Arc;
 
@@ -13,7 +13,8 @@ use super::sky::{self, Kind, meaning};
 use crate::apps::{App, WEATHER};
 use crate::files::count;
 use crate::flow::{Flow, key as key_of};
-use crate::net::{Day, Hour, NetAnswer, NetCommand, Spot, Weather as Report};
+use crate::net::{Day, Hour, NetAnswer, NetCommand, Sky, Spot, Weather as Report};
+use crate::system::System;
 use crate::ui::{Feel, Id, Kind as Touch, Stack, Style, Ui, id, nth};
 use crate::wifi::{fit, plain};
 use crate::{
@@ -86,6 +87,8 @@ pub(crate) struct Weather {
     places: Vec<Place>,
     made: usize,
     fahrenheit: bool,
+    /// The home screen shows the first place.
+    at_home: bool,
     field: Field,
     /// When the last letter was typed, if nobody looked for it yet.
     typed: Option<f64>,
@@ -107,6 +110,7 @@ impl Weather {
             places: Vec::new(),
             made: 0,
             fahrenheit: false,
+            at_home: true,
             field: Field::default(),
             typed: None,
             found: Found::Nothing,
@@ -129,9 +133,9 @@ impl Weather {
         format!("{sign}{}°", value.abs())
     }
 
-    fn hear(&mut self, ui: &mut Ui) {
-        let now = ui.now();
-        while let Some((number, answer)) = ui.system.net.answer(WEATHER) {
+    fn hear(&mut self, system: &mut System) {
+        let now = system.now;
+        while let Some((number, answer)) = system.net.answer(WEATHER) {
             match answer {
                 NetAnswer::Places(result) => {
                     if matches!(self.found, Found::Waiting(asked) if asked == number) {
@@ -163,10 +167,15 @@ impl Weather {
         }
     }
 
-    /// Asks for what is missing or old.
-    fn refresh(&mut self, ui: &mut Ui) {
-        let (now, offline) = (ui.now(), ui.system.is_offline());
-        for place in self.places.iter_mut().filter(|place| !place.gone) {
+    /// Asks for what is missing or old, for the first places.
+    fn refresh(&mut self, system: &mut System, most: usize) {
+        let (now, offline) = (system.now, system.is_offline());
+        for place in self
+            .places
+            .iter_mut()
+            .filter(|place| !place.gone)
+            .take(most)
+        {
             if offline {
                 // Once there is a connection, it is asked for at once.
                 place.tried = None;
@@ -175,7 +184,7 @@ impl Weather {
             let old = place.report.as_ref().is_none_or(|(_, at)| now - at > FRESH);
             let again = place.tried.is_none_or(|at| now - at > AGAIN);
             if old && again && place.asked.is_none() {
-                place.ask(ui);
+                place.ask(system);
             }
         }
     }
@@ -194,13 +203,17 @@ impl Weather {
             let deaf = ui.deaf;
             ui.deaf |= none > 0.5;
             ui.group((0.0, 0.0), 1.0, (0.0, 0.0), 1.0 - none, |ui| {
-                ui.card_of(64.0);
+                ui.card_of(124.0);
                 self.units(ui);
+                let (on, detail) = (self.at_home, "");
+                if ui.switch(id("at home"), "First place on the home screen", detail, on) {
+                    self.at_home = !on;
+                }
                 ui.space(4.0);
                 ui.note("Weather data by Open-Meteo.com (CC BY 4.0). Places are kept until PetrelOS restarts. Pull one to the left to remove it.");
             });
             ui.deaf = deaf;
-            ui.y + 60.0
+            ui.y + 120.0 // clear of the button
         });
         self.places
             .retain(|place| !place.gone || place.room.value() > 0.004);
@@ -793,10 +806,10 @@ impl Place {
         plain(&self.spot.name)
     }
 
-    fn ask(&mut self, ui: &mut Ui) {
+    fn ask(&mut self, system: &mut System) {
         let command = NetCommand::Weather(self.spot.latitude, self.spot.longitude);
-        self.asked = Some(ui.system.net.ask(WEATHER, command));
-        self.tried = Some(ui.now());
+        self.asked = Some(system.net.ask(WEATHER, command));
+        self.tried = Some(system.now);
     }
 
     fn forget(&mut self, ui: &mut Ui) {
@@ -821,7 +834,7 @@ impl Place {
             && !ui.system.is_offline()
             && ui.round(key, at, 38.0, icons::RESTART, Style::Quiet)
         {
-            self.ask(ui);
+            self.ask(ui.system);
         }
     }
 
@@ -942,8 +955,8 @@ fn welcome(ui: &mut Ui) {
 
 impl App for Weather {
     fn show(&mut self, ui: &mut Ui) {
-        self.hear(ui);
-        self.refresh(ui);
+        self.hear(ui.system);
+        self.refresh(ui.system, MOST_PLACES);
         let mut pages = std::mem::replace(&mut self.pages, Stack::new(Page::List));
         pages.show(ui, |ui, page| match page {
             Page::List => self.list(ui),
@@ -959,6 +972,24 @@ impl App for Weather {
         if self.pages.front() != Page::Search && ui.focused(FIELD) {
             ui.unfocus();
         }
+    }
+
+    fn after(&mut self, system: &mut System, lit: bool) {
+        if lit && self.at_home {
+            self.hear(system);
+            self.refresh(system, 1);
+        }
+        let first = self.places.iter().find(|place| !place.gone);
+        system.sky = first.filter(|_| self.at_home).and_then(|place| {
+            let (report, at) = place.report.as_ref()?;
+            // What is older says nothing about now.
+            (system.now - at < 2.0 * HOUR as f64).then(|| Sky {
+                heat: self.heat(report.now.heat),
+                sky: report.now.sky,
+                day: report.now.day,
+                page: place.key.to_string(),
+            })
+        });
     }
 
     fn closed(&mut self) {
@@ -990,7 +1021,7 @@ impl App for Weather {
     }
 
     fn keep(&self) -> String {
-        let mut kept = format!("fahrenheit\t{}\n", self.fahrenheit);
+        let mut kept = format!("fahrenheit\t{}\nhome\t{}\n", self.fahrenheit, self.at_home);
         for place in self.places.iter().filter(|place| !place.gone) {
             let spot = &place.spot;
             let (name, region) = (plain(&spot.name), plain(&spot.region));
@@ -1008,6 +1039,7 @@ impl App for Weather {
             let parts: Vec<&str> = line.split('\t').collect();
             match parts[..] {
                 ["fahrenheit", is] => self.fahrenheit = is == "true",
+                ["home", is] => self.at_home = is == "true",
                 ["place", latitude, longitude, name, region] if self.places.len() < MOST_PLACES => {
                     let number =
                         |text: &str, most: f64| text.parse().ok().filter(|v: &f64| v.abs() <= most);

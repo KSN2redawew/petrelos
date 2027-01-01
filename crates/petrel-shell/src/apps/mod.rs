@@ -19,7 +19,7 @@ mod reader;
 mod rows;
 mod settings;
 mod sheet;
-mod sky;
+pub(crate) mod sky;
 mod style;
 mod viewer;
 pub(crate) mod weather;

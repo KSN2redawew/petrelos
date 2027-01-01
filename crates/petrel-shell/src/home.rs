@@ -6,7 +6,7 @@ use petrel_motion::{Spring, project, rubber_band};
 use petrel_render::{Align, Glass, Look, Rect, rgb};
 
 use crate::apps::notes::Writing;
-use crate::apps::{self, ALL, CALENDAR, line};
+use crate::apps::{self, ALL, CALENDAR, WEATHER, line};
 use crate::folder::{self, FOLDERS, Folder};
 use crate::system::System;
 use crate::ui::{Feel, Id, Kind, Theme, Ui, id, nth};
@@ -683,6 +683,21 @@ impl Home {
         let day = time::day(wall);
         let y = 166.0 + come * 1.4;
         ui.p.text(29.0, y, &day, 20.0, MEDIUM, color, Align::Left);
+        let sky = ui.system.sky.clone();
+        let shown = f32::from(u8::from(sky.is_some()));
+        let shown = ui.to(id("sky"), shown, 0.4, 1.0) * written;
+        if let Some(sky) = sky {
+            let key = id("weather");
+            let soft = shown * (1.0 - 0.3 * ui.pressed(key));
+            let x = 29.0 + ui.p.width(&day, 20.0, MEDIUM) + 18.0;
+            apps::sky::small(ui.p, (x + 13.0, y - 7.0), 30.0, sky.sky, sky.day, soft);
+            let color = faded(FOAM, soft);
+            ui.p.text(x + 33.0, y, &sky.heat, 20.0, MEDIUM, color, Align::Left);
+            let wide = 44.0 + ui.p.width(&sky.heat, 20.0, MEDIUM);
+            if arrived > 0.9 && ui.tap(key, Rect::new(x - 8.0, y - 24.0, wide + 8.0, 32.0)) {
+                ui.system.visit = Some((WEATHER, Some(sky.page)));
+            }
+        }
         let long = ui.system.long_hours;
         if let Some((text, day)) = ui.system.events.next_text(wall, long) {
             let y = 194.0 + come * 1.8;

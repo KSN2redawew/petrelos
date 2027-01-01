@@ -20,7 +20,7 @@ Tested on the PC with real pages and with made-up hostile ones. Not tested on th
 
 - **TLS.** `rustls` with `rustls-graviola`: there is no C cross compiler for the phone, and the usual providers need one. Graviola is by the author of rustls and uses the formally verified assembler of s2n-bignum. `rustls-rustcrypto` still says of itself that it is an alpha. Root certificates are Mozilla's, compiled in (`webpki-roots`).
 - **Time.** Certificates need a clock that is right. `petrel-wifi` asks a time server after it joined; an encrypted question waits for that for up to 8 seconds and then tries anyway. The chip that keeps the time without power is not written.
-- **Weather.** From Open-Meteo.com: free, without a key or an account. Nothing is asked before somebody chose a place.
+- **Weather.** From Open-Meteo.com: free, without a key or an account. Nothing is asked before somebody chose a place. After that, the app asks for all places while it is open, and the home screen for the first one every 20 minutes while the screen is on, unless that is switched off in the app.
 
 Tested on the PC with real servers, and with a server of the tests' own. Not tested on the phone.
 

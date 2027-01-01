@@ -719,6 +719,7 @@ impl Shell {
             let known = self.pose(rest);
             self.pose_notices();
             self.pose_events();
+            self.stage.pose_sky();
             return known;
         }
         if name == "calendar" {

@@ -176,6 +176,14 @@ fn puff(p: &mut Painter, (x, y): (f32, f32), size: f32, color: Color) {
 }
 
 /// Clouds on a card of sky.
+/// Draws it small on the wallpaper.
+pub(crate) fn small(p: &mut Painter, at: (f32, f32), size: f32, code: u8, day: bool, seen: f32) {
+    let kind = meaning(code).1;
+    p.group((0.0, 0.0), 1.0, (0.0, 0.0), seen, |p| {
+        sign(p, at, size, kind, day, white(kind));
+    });
+}
+
 pub(super) fn white(kind: Kind) -> Color {
     match kind {
         Kind::Rain | Kind::Thunder => rgb(0xC9D6DD, 1.0),

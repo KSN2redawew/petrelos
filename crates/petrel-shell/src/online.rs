@@ -125,6 +125,39 @@ fn a_place_is_found_and_gets_its_weather() {
 }
 
 #[test]
+fn the_home_screen_shows_the_first_place() {
+    let mut phone = Phone::new("home");
+    phone.shell.set_net(Vec::new());
+    phone.rest();
+    assert!(
+        phone.shell.net_commands().is_empty(),
+        "nobody chose a place"
+    );
+    let kept = "place\t1\t2\tExample\tLand\n".to_owned();
+    let mut texts = vec![String::new(); crate::apps::APPS.len()];
+    texts[WEATHER] = kept;
+    phone.shell.stage.restore(&[], &texts);
+    phone.rest();
+    let asked = phone.shell.net_commands();
+    let [(asker, NetCommand::Weather(..))] = asked[..] else {
+        panic!("{asked:?}");
+    };
+    let report = Arc::new(weather::example(61, -3.0, 2));
+    phone
+        .shell
+        .set_net(vec![(asker, NetAnswer::Weather(Ok(report)))]);
+    phone.rest();
+    let sky = phone.shell.system.sky.clone().unwrap();
+    assert_eq!((sky.heat.as_str(), sky.sky), ("−3°", 61));
+    phone.rest();
+    assert!(phone.shell.net_commands().is_empty(), "it is fresh");
+    // It leads to the place, behind the date.
+    phone.tap((185.0, 160.0));
+    phone.rest();
+    assert_eq!(phone.showing(), "Weather");
+}
+
+#[test]
 fn what_fails_is_said_and_tried_again() {
     let (mut phone, asker) = with_a_place();
     phone.tell(
