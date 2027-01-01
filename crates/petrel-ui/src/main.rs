@@ -29,7 +29,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use petrel_display::{Fences, Image, Screen, Which};
 use petrel_gpu::{Format, Gpu, LINEAR, Options, SharedImage};
-use petrel_input::{Desk, DeskEvent, Key, Keys, Touch};
+use petrel_input::{Desk, DeskEvent, Key, Keys, Report, Touch};
 use petrel_shell::{Request, Shell};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::system::{RebootCommand, reboot};
@@ -119,6 +119,8 @@ struct Ui<'a> {
     shell: Shell,
     hand: Hand,
     touch: Option<Touch>,
+    /// What the fingers did that the shell has not heard yet.
+    reports: Vec<Report>,
     keys: Option<Keys>,
     phone: Phone,
     radio: Radio,
@@ -245,6 +247,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         hand: Hand::new(arguments.play.then_some(hand::TOUR)),
         // The phone's touch driver starts only after the screen is on, so this is tried again.
         touch: Touch::open().ok(),
+        reports: Vec::new(),
         keys: find_keys(),
         hardware: Hardware::new(),
         torch: false,
@@ -370,6 +373,7 @@ impl Ui<'_> {
             let pressed = pressed | self.desk.events().iter().any(wakes);
             if pressed || self.shell.rings() {
                 self.fingers_changed(); // whatever happened in the dark
+                self.reports.clear();
                 self.hand.forget();
                 self.mouse = Mouse::default();
                 return Ok(true);
@@ -383,15 +387,27 @@ impl Ui<'_> {
             self.touch = Touch::open().ok();
             return false;
         };
-        let changed = panel.update().unwrap_or_else(|_| {
+        let new = panel.reports().unwrap_or_else(|_| {
             self.touch = None;
-            true
+            // No finger is there any more.
+            let (time, fingers) = (Instant::now(), Vec::new());
+            vec![Report { time, fingers }]
         });
-        let touches = |panel: &Touch| panel.fingers().next().is_some();
-        if changed && self.touch.as_ref().is_some_and(touches) {
+        if new.iter().any(|report| !report.fingers.is_empty()) {
             self.tell_used();
         }
+        let changed = !new.is_empty();
+        self.reports.extend(new);
         changed
+    }
+
+    /// Whether a finger is on the panel, or was since the shell heard of them last.
+    fn touched(&self) -> bool {
+        let mut reports = self.reports.iter();
+        self.touch
+            .as_ref()
+            .is_some_and(|panel| panel.fingers().next().is_some())
+            || reports.any(|report| !report.fingers.is_empty())
     }
 
     /// Somebody uses the interface: PID 1 need not restart the phone by itself.
@@ -615,10 +631,8 @@ impl Ui<'_> {
             let mut events = self.desk.events();
             let measured_now = self.measuring.is_some();
             if let Some(measuring) = &self.measuring {
-                let touches = |panel: &Touch| panel.fingers().next().is_some();
-                let touched_now = self.touch.as_ref().is_some_and(touches);
                 if press.take().is_some()
-                    || touched_now
+                    || self.touched()
                     || events.iter().any(wakes)
                     || now >= measuring.until
                     || measuring.shell.rings()
@@ -682,11 +696,15 @@ impl Ui<'_> {
             if !queued && let Some(&next) = free.last() {
                 let time = self.began.elapsed().as_secs_f64();
                 stale |= self.tell_time();
-                let fingers = self.touch.iter().flat_map(|touch| touch.fingers());
-                stale |= self.hand.guide(&mut self.shell, fingers, time);
+                let finger = self.touched();
+                // While it is measured they wait for the user's own shell.
+                let reports = match self.measuring {
+                    None => std::mem::take(&mut self.reports),
+                    Some(_) => Vec::new(),
+                };
+                let began = self.began;
+                stale |= self.hand.guide(&mut self.shell, reports, began, time);
                 if self.measuring.is_none() {
-                    let touches = |panel: &Touch| panel.fingers().next().is_some();
-                    let finger = self.touch.as_ref().is_some_and(touches);
                     stale |= self.mouse.guide(&mut self.shell, finger, time);
                 }
                 for request in self.shell.requests() {
