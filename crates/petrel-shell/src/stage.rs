@@ -12,7 +12,7 @@ use crate::controls::{self, Controls, Part};
 use crate::home::{Home, TILE};
 use crate::keyboard::Keyboard;
 use crate::system::{Charge, LIGHTS, Link, Request, System, Timer};
-use crate::ui::{Feel, Memory, Style, Theme, Ui, id, nth};
+use crate::ui::{Feel, Kind, Memory, Style, Theme, Ui, id, nth};
 use crate::wifi::fit;
 use crate::{
     BOLD, FOAM, HEAVY, HEIGHT, INK, MARGIN, MEDIUM, WIDTH, ease, faded, icons, lerp, part, time,
@@ -502,9 +502,14 @@ impl Stage {
         for app in &mut self.apps {
             app.after(system, lit);
         }
-        let over = std::mem::take(&mut system.android.over);
-        if over && self.opened() && apps::slot(self.front).is_some() {
-            self.go_home(memory, 0.0);
+        for i in std::mem::take(&mut system.android.over) {
+            if self.opened() && self.front == i {
+                self.go_home(memory, 0.0);
+                // It ended by itself, so there is nothing to come back to.
+                self.row.retain(|&app| app != i);
+            } else {
+                self.forget(i);
+            }
             memory.wake();
         }
         if let Some(i) = system.android.leaves.take() {
@@ -945,7 +950,7 @@ impl Stage {
                 match card.filter(|_| up == Some(true)) {
                     Some(i) => {
                         let goes = self.windows[i].y.value() + project(vy, FLICK);
-                        if goes < -170.0 {
+                        if goes < -170.0 && !cancelled {
                             memory.feels.push(Feel::Click);
                             self.close(i, vy);
                             if self.row.is_empty() {
@@ -1275,12 +1280,14 @@ impl Stage {
             ui.p.text(x, 296.0, "Passcode", 19.0, MEDIUM, FOAM, Align::Center);
             controls::dots(ui, key, (x, 334.0), self.typed.len(), FOAM);
             let pressed = controls::pad(ui, controls::PAD, 382.0, faded(FOAM, 0.16), FOAM);
-            match pressed {
-                Some('<') => {
-                    self.typed.pop();
+            for key in pressed {
+                match key {
+                    '<' => {
+                        self.typed.pop();
+                    }
+                    digit if self.typed.len() < 4 => self.typed.push(digit),
+                    _ => {}
                 }
-                Some(digit) if self.typed.len() < 4 => self.typed.push(digit),
-                _ => {}
             }
             if self.typed.len() == 4 {
                 if ui.system.passcode.as_ref() == Some(&self.typed) {
@@ -1309,7 +1316,8 @@ impl Stage {
         let front = i == self.front;
         let rests = window.place.value().abs() < 0.08 && lift < 0.04;
         let ready = front && a > 0.6 && window.open.target() == 1.0 && rests;
-        let locked = self.lock.target() == 0.0 || self.alert.target() == 1.0;
+        let hidden = self.alert.target() == 1.0 || self.menu.target() == 1.0;
+        let locked = self.lock.target() == 0.0 || hidden;
         let page = ease(part(a, 0.04, 0.34));
         if radius > 0.5 {
             let dark = rgb(0x02090D, 0.45 * part(a, 0.0, 0.3));
@@ -1430,6 +1438,7 @@ impl Stage {
         ui.deaf = !open || self.alert.target() == 1.0;
         let all = id("power menu");
         let screen = Rect::new(0.0, 0.0, WIDTH, HEIGHT);
+        ui.hot_unseen(nth(all, 8), screen, Kind::Wall);
         let mut close = ui.tap(nth(all, 9), screen);
         ui.theme = Theme::new(1.0, ui.theme.accent);
         let buttons = [

@@ -815,6 +815,20 @@ impl<'a, 'p> Ui<'a, 'p> {
         Some(self.p.local((x, y)))
     }
 
+    /// Which of some keys were tapped. Two can be within one frame, and the first one comes first.
+    pub fn pressed_keys<T: Copy>(&mut self, keys: &[(Id, T)]) -> Vec<T> {
+        let scope = self.scope;
+        let means = |id: Id| keys.iter().find(|key| key.0 ^ scope == id);
+        let mut pressed = Vec::new();
+        self.memory.taps.retain(|tap| {
+            let key = means(tap.0);
+            pressed.extend(key.map(|key| key.1));
+            key.is_none()
+        });
+        self.memory.moving |= !pressed.is_empty();
+        pressed
+    }
+
     pub fn tap(&mut self, id: Id, rect: Rect) -> bool {
         self.hot(id, rect, Kind::Tap);
         self.tapped(id).is_some()
@@ -984,6 +998,12 @@ impl<'a, 'p> Ui<'a, 'p> {
                 self.memory.moving = true;
             }
         }
+    }
+
+    /// Forgets how far a page that is gone was scrolled.
+    pub fn forget_scroll(&mut self, id: Id) {
+        let own = self.own(id);
+        self.memory.scrolls.remove(&own);
     }
 
     /// Back to the top.

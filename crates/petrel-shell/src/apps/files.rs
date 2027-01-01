@@ -52,6 +52,8 @@ struct Folder {
     trouble: Option<String>,
     /// Name and details of each entry as they are written, once they were seen.
     written: Vec<Option<(String, String)>>,
+    /// The day, the zone and the kind of clock that these were written for.
+    written_for: (Option<i64>, i64, bool),
     /// The question whose answer it waits for.
     waits: Option<u64>,
     /// Something changed since it was read.
@@ -207,6 +209,7 @@ impl Folder {
             listing: None,
             trouble: None,
             written: Vec::new(),
+            written_for: (None, 0, true),
             waits: None,
             stale: true,
         }
@@ -360,8 +363,13 @@ impl Files {
                     let trouble = self
                         .files
                         .iter_mut()
-                        .find_map(|file| file.saved(number, &result));
-                    if let Some(why) = trouble {
+                        .find_map(|file| Some((file.key, file.saved(number, &result)?)));
+                    if let Some((key, why)) = trouble {
+                        let page = Page::File(key);
+                        if !self.pages.way().contains(&page) {
+                            // It was left already. What was written comes back.
+                            self.step = Some(Step::To(page));
+                        }
                         self.say(ui, format!("Not saved. {why}"), true);
                     }
                 }
@@ -454,6 +462,13 @@ impl Files {
         };
         // Taken out, so that the rows can change everything else.
         let mut folder = std::mem::replace(&mut self.folders[at], Folder::new(key, PathBuf::new()));
+        self.folders[at].stale = false;
+        let now = &*ui.system;
+        let day = now.wall.map(|wall| wall.div_euclid(86_400));
+        let times = (day, now.zone, now.long_hours);
+        if std::mem::replace(&mut folder.written_for, times) != times {
+            folder.written.fill(None);
+        }
         let root = folder.path == Path::new(HOME) && key == 0;
         let chooses = self.chosen.as_ref().is_some_and(|chosen| chosen.0 == key);
         let title = match &self.chosen {
@@ -506,6 +521,11 @@ impl Files {
             if new {
                 self.ask(ui, Ask::NewFolder(folder.path.clone()), "");
             }
+        }
+        // Meanwhile another order may have been chosen.
+        folder.stale |= self.folders[at].stale;
+        if folder.stale && ui.system.has_files {
+            ui.keep_moving();
         }
         self.folders[at] = folder;
     }
@@ -1239,15 +1259,25 @@ impl Files {
         }
     }
 
-    /// Forgets the pages that are gone.
-    fn tidy(&mut self) {
+    /// Forgets the pages that are gone, and tells which these were. A file stays until it is saved.
+    fn tidy(&mut self) -> Vec<Id> {
         let pages = &self.pages;
+        let mut gone = Vec::new();
+        let mut keep = |stays: bool, name: &str, key: u64| {
+            if !stays {
+                gone.push(nth(id(name), key as usize));
+            }
+            stays
+        };
         self.folders
-            .retain(|folder| pages.contains(Page::Folder(folder.key)));
-        self.files
-            .retain(|file| pages.contains(Page::File(file.key)));
+            .retain(|f| keep(pages.contains(Page::Folder(f.key)), "folder", f.key));
+        self.files.retain(|f| {
+            let stays = pages.contains(Page::File(f.key)) || f.saves();
+            keep(stays, "file", f.key)
+        });
         self.abouts
-            .retain(|about| pages.contains(Page::About(about.key)));
+            .retain(|a| keep(pages.contains(Page::About(a.key)), "about", a.key));
+        gone
     }
 }
 
@@ -1463,19 +1493,21 @@ impl App for Files {
         ui.deaf = deaf;
         self.show_dialog(ui);
         self.follow();
-        self.tidy();
+        for page in self.tidy() {
+            ui.forget_scroll(page);
+        }
     }
 
     fn closed(&mut self) {
         self.chosen = None;
         self.carried = None;
-        if self.files.iter().any(|file| file.changed) {
+        if self.files.iter().any(|file| file.changed || file.saves()) {
             return; // somebody wrote something, and it is still there
         }
         self.dialog.open = false;
         self.message = None;
         self.pages.jump(&[Page::Folder(0)]);
-        self.tidy();
+        self.tidy().clear(); // the stage forgets all of them
     }
 
     fn pose(&mut self, _name: &str) {

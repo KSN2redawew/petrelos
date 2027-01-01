@@ -206,7 +206,7 @@ pub(crate) struct Guests {
     /// The app whose page in the files shall be shown.
     pub about: Option<usize>,
     /// The app in front has ended by itself.
-    pub over: bool,
+    pub over: Vec<usize>,
 }
 
 impl Guests {

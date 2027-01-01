@@ -1478,3 +1478,51 @@ fn an_app_whose_card_was_thrown_away_begins_at_the_top() {
     phone.rest();
     assert_eq!(scrolled(&phone), 0.0);
 }
+
+#[test]
+fn two_digits_within_one_frame_keep_their_order() {
+    let mut phone = Phone::new("calculator");
+    phone.rest();
+    let key = |row: usize, column: usize| {
+        let wide = (WIDTH - MARGIN * 2.0 - 30.0) / 4.0;
+        let x = MARGIN + column as f32 * (wide + 10.0) + wide / 2.0;
+        (x, 386.0 + row as f32 * 88.0 + 39.0)
+    };
+    for (finger, (x, y)) in [key(3, 0), key(1, 2)].into_iter().enumerate() {
+        phone.shell.touch(finger, Phase::Down, x, y, phone.now);
+        phone.shell.touch(finger, Phase::Up, x, y, phone.now);
+    }
+    phone.rest();
+    assert_eq!(phone.shell.stage.text(5), "19");
+}
+
+#[test]
+fn nothing_under_the_power_menu_can_be_swiped_away() {
+    let mut phone = Phone::new("notes");
+    phone.rest();
+    let before = phone.shell.stage.text(apps::NOTES);
+    assert!(!before.is_empty());
+    for y in [170.0, 210.0, 250.0] {
+        phone.shell.show_power_menu();
+        phone.rest();
+        phone.swipe((330.0, y), (40.0, y), 0.15);
+        phone.rest();
+    }
+    assert_eq!(phone.shell.stage.text(apps::NOTES), before);
+}
+
+#[test]
+fn a_card_whose_finger_was_taken_away_stays() {
+    let mut phone = Phone::new("recents");
+    phone.rest();
+    let (x, y) = (WIDTH / 2.0, 430.0);
+    phone.shell.touch(0, Phase::Down, x, y, phone.now);
+    for i in 1..=30 {
+        phone.frame();
+        let y = y - i as f32 * 9.0;
+        phone.shell.touch(0, Phase::Move, x, y, phone.now);
+    }
+    phone.shell.touch(0, Phase::Cancel, x, y - 270.0, phone.now);
+    phone.rest();
+    assert_eq!(phone.shell.stage.card(6).center().0.round(), WIDTH / 2.0);
+}
