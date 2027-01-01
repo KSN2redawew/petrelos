@@ -122,8 +122,12 @@ mod tests {
         let (mut scene, mut text) = (Scene::default(), Text::new());
         shell.frame(1.0 / 120.0, &mut scene, &mut text, (1440, 3168));
         files.exchange(&mut shell);
-        let woke = wakes(&files, 10);
-        let news = files.exchange(&mut shell);
+        // The part for Android apps rings the same bell, so the first time may be for that.
+        let (mut woke, mut news) = (true, false);
+        while woke && !news {
+            woke = wakes(&files, 10);
+            news = files.exchange(&mut shell);
+        }
         let again = wakes(&files, 0);
         std::fs::remove_dir_all(&root).unwrap();
         assert!(woke && news && !again, "{woke} {news} {again}");
