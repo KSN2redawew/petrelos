@@ -156,7 +156,7 @@ impl Calendar {
     fn day(&mut self, ui: &mut Ui, chosen: i64, today: i64) {
         let t = ui.theme;
         let time = chosen * DAY;
-        let area = Rect::new(0.0, 528.0, WIDTH, 704.0 - 528.0 - 8.0);
+        let area = Rect::new(0.0, 528.0, WIDTH, HEIGHT - 528.0 - 126.0);
         let there = ui.system.events.on(chosen);
         let long = ui.system.long_hours;
         ui.scroll(id("day list"), area, |ui, _| {
@@ -506,7 +506,7 @@ impl Calendar {
         let chosen = self.chosen.unwrap_or(today);
         self.day(ui, chosen, today);
 
-        let y = 734.0;
+        let y = 796.0;
         let goes = self.at.target();
         if ui.round(
             id("back"),

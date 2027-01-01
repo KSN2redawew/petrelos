@@ -101,6 +101,43 @@ impl Events {
         self.list.iter().any(|event| event.is_on(day))
     }
 
+    /// What comes next, today or tomorrow, and on which day. What began an hour ago still counts.
+    pub fn next(&self, wall: i64) -> Option<(&Event, i64)> {
+        let today = wall.div_euclid(DAY);
+        let begins = |event: &Event, day: i64| {
+            day * DAY
+                + event
+                    .minute
+                    .map_or(DAY - 1, |minute| i64::from(minute) * 60)
+        };
+        let all = (today..=today + 1).flat_map(|day| {
+            let there = self.list.iter().filter(move |event| event.is_on(day));
+            there.map(move |event| (event, day))
+        });
+        // Something with a time comes before what lasts all day.
+        all.filter(|&(event, day)| begins(event, day) > wall - 3600)
+            .min_by_key(|&(event, day)| begins(event, day))
+    }
+
+    /// The same in words: "Dentist, tomorrow 10:00".
+    pub fn next_text(&self, wall: i64, long: bool) -> Option<(String, i64)> {
+        let (event, day) = self.next(wall)?;
+        let tomorrow = day > wall.div_euclid(DAY);
+        let when = match event.minute {
+            Some(minute) => {
+                let time = i64::from(minute) * 60;
+                let half = if long { "" } else { &time::half(time)[2..] };
+                let space = if long { "" } else { " " };
+                format!("{}{space}{half}", time::minute(time, long))
+            }
+            None if tomorrow => String::new(),
+            None => "today".to_owned(),
+        };
+        let before = if tomorrow { "tomorrow " } else { "" };
+        let text = format!("{}, {before}{when}", event.title);
+        Some((text.trim_end().to_owned(), day))
+    }
+
     /// What it has to remind of since the last look: the events, and the day of each.
     pub fn check(&self, before: Option<i64>, wall: Option<i64>) -> Vec<(Event, i64)> {
         let (Some(before), Some(wall)) = (before, wall) else {
@@ -159,6 +196,37 @@ mod tests {
         };
         assert!(leap.is_on(time::start(2027, 2) + 27));
         assert!(leap.is_on(time::start(2028, 2) + 28) && !leap.is_on(time::start(2028, 2) + 27));
+    }
+
+    #[test]
+    fn it_knows_what_comes_next() {
+        let mut events = Events::default();
+        for (title, by, minute) in [
+            ("All day", 0, None),
+            ("Dentist", 1, Some(600)),
+            ("Ferry", 0, Some(1200)),
+            ("Far", 2, Some(0)),
+        ] {
+            events.list.push(Event {
+                title: title.to_owned(),
+                day: TODAY + by,
+                minute,
+                ..event(Repeat::Once)
+            });
+        }
+        let at = |minute: i64| {
+            let wall = TODAY * DAY + minute * 60;
+            events.next_text(wall, true).map(|next| next.0)
+        };
+        assert_eq!(at(600).as_deref(), Some("Ferry, 20:00"));
+        assert_eq!(at(1250).as_deref(), Some("Ferry, 20:00"));
+        assert_eq!(at(1261).as_deref(), Some("All day, today"));
+        assert_eq!(at(1440 + 30).as_deref(), Some("Dentist, 10:00"));
+        let text = events.next_text((TODAY + 1) * DAY - 1, false);
+        assert_eq!(text.unwrap().0, "All day, today");
+        events.list.remove(0);
+        let text = events.next_text((TODAY + 1) * DAY - 1, false);
+        assert_eq!(text.unwrap().0, "Dentist, tomorrow 10:00 AM");
     }
 
     #[test]

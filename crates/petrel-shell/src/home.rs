@@ -5,11 +5,11 @@
 use petrel_motion::{Spring, project, rubber_band};
 use petrel_render::{Align, Glass, Look, Rect, rgb};
 
-use crate::apps::{self, ALL};
+use crate::apps::{self, ALL, CALENDAR};
 use crate::system::System;
 use crate::ui::{Feel, Id, Kind, Ui, id, nth};
 use crate::wifi::fit;
-use crate::{FOAM, HEAVY, MARGIN, MEDIUM, Phase, WIDTH, ease, faded, lerp, part, time};
+use crate::{FOAM, HEAVY, MARGIN, MEDIUM, Phase, WIDTH, ease, faded, icons, lerp, part, time};
 
 const DOCK: Rect = Rect::new(MARGIN, 722.0, WIDTH - MARGIN * 2.0, 106.0);
 const COLUMNS: usize = 4;
@@ -294,6 +294,19 @@ impl Home {
                 color,
                 Align::Left,
             );
+            let long = ui.system.long_hours;
+            if let Some((text, day)) = ui.system.events.next_text(wall, long) {
+                let y = 194.0 + come * 1.8;
+                let key = id("next event");
+                let soft = faded(FOAM, written * (0.85 - 0.3 * ui.pressed(key)));
+                ui.p.icon(38.0, y - 5.5, icons::CALENDAR, 17.0, soft);
+                let text = fit(ui.p, &text, 16.0, MEDIUM, WIDTH - 90.0);
+                ui.p.text(54.0, y, &text, 16.0, MEDIUM, soft, Align::Left);
+                let wide = 44.0 + ui.p.width(&text, 16.0, MEDIUM);
+                if arrived > 0.9 && ui.tap(key, Rect::new(20.0, 174.0, wide, 32.0)) {
+                    ui.system.visit = Some((CALENDAR, Some(day.to_string())));
+                }
+            }
         }
         let rise = (1.0 - ease(part(arrived, 0.2, 1.0))) * 90.0;
         let dock = Rect::new(DOCK.x, DOCK.y + rise, DOCK.w, DOCK.h);
