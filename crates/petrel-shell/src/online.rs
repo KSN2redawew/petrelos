@@ -369,3 +369,23 @@ fn a_very_long_page_is_laid_out_and_keeps_its_place() {
     let after = phone.shell.memory.scrolled();
     assert!((before - after).abs() < 2.0, "{before} and {after}");
 }
+
+#[test]
+fn a_list_closes_its_gap_without_a_jump() {
+    // Right below the top of the first page that was visited.
+    let first = (150.0, 519.0);
+    let opened = |wait: bool| {
+        let mut phone = Phone::new("web");
+        phone.shell.set_net(Vec::new());
+        phone.rest();
+        phone.tap((WIDTH - 46.0, 384.0)); // a bookmark goes away
+        if wait {
+            phone.rest();
+        }
+        phone.tap(first);
+        let asked = phone.asks();
+        page_of(&asked).1.to_owned()
+    };
+    assert_eq!(opened(false), "https://example.com/", "it is still there");
+    assert_eq!(opened(true), "https://www.example.com/birds", "it moved up");
+}

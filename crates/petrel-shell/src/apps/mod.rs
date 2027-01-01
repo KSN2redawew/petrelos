@@ -16,6 +16,7 @@ mod monitor;
 pub(crate) mod notes;
 mod package;
 mod reader;
+mod rows;
 mod settings;
 mod sheet;
 mod sky;

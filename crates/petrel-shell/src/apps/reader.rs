@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use petrel_motion::Spring;
 use petrel_render::{Align, Color, Face, Look, Painter, Rect, Stamp, rgb};
 
 use crate::apps::WEB;
@@ -75,6 +76,8 @@ pub(super) struct Reader {
     widths: Widths,
     /// Menus and the like are shown, too.
     pub whole: bool,
+    /// How much there is of the blocks that came with that.
+    more: Spring,
     /// Much of it is in letters that have no shape here.
     pub foreign: bool,
     /// Where to go once it is laid out that far.
@@ -200,6 +203,7 @@ impl Reader {
             laid: Vec::new(),
             widths: Widths::default(),
             whole: false,
+            more: Spring::new(1.0, 0.36, 1.0),
             goal: None,
         }
     }
@@ -209,6 +213,13 @@ impl Reader {
         let all = self.page.anchors.iter();
         let found = all.clone().find(|(known, _)| known == name);
         found.map(|(_, at)| Goal::Block(*at))
+    }
+
+    /// Shows what is left out at first, too.
+    pub fn show_all(&mut self) {
+        self.whole = true;
+        self.more.jump(0.0);
+        self.more.set_target(1.0);
     }
 
     fn end(&self) -> usize {
@@ -280,14 +291,17 @@ impl Reader {
         self.laid.len() < self.end()
     }
 
-    /// The place of a picture changes when it comes. Returns how much was added above `offset`.
+    /// The place of a picture changes when it comes. Returns how much was added above `offset`, and
+    /// whether one is still on its way.
     fn fit_pictures(
         &mut self,
         pictures: &Pictures,
         seen: std::ops::Range<usize>,
         offset: f32,
-    ) -> f32 {
-        let (mut by, mut above) = (0.0, 0.0);
+        dt: f64,
+    ) -> (f32, bool) {
+        let (mut by, mut above, mut moves) = (0.0, 0.0, false);
+        let part = 1.0 - (-dt * 16.0).exp() as f32;
         for i in seen.start..self.laid.len() {
             if by == 0.0 && i >= seen.end {
                 break;
@@ -299,16 +313,23 @@ impl Reader {
             };
             let style = style(block);
             let (_, tall) = pictures.room(picture, WIDTH - style.left - style.right);
-            let more = tall - self.laid[i].tall;
-            if i < seen.end && more.abs() > 0.5 {
+            let mut more = tall - self.laid[i].tall;
+            if i < seen.end && more != 0.0 {
+                let hidden = self.laid[i].top + self.laid[i].tall <= offset + TOP
+                    || self.laid[i].top > offset + HEIGHT;
+                if !hidden && more.abs() > 0.5 {
+                    // Somebody sees it grow.
+                    more *= part;
+                    moves = true;
+                }
                 if self.laid[i].top + self.laid[i].tall <= offset + TOP {
                     above += more;
                 }
-                self.laid[i].tall = tall;
+                self.laid[i].tall += more;
                 by += more;
             }
         }
-        above
+        (above, moves)
     }
 
     /// Draws what is seen of the page. Returns where it ends, and what somebody wants.
@@ -332,7 +353,12 @@ impl Reader {
                 pictures.want(ui, &picture.url, self.page.local);
             }
         }
-        let by = self.fit_pictures(pictures, near.clone(), offset);
+        let (by, moves) = self.fit_pictures(pictures, near.clone(), offset, ui.dt());
+        self.more.advance(ui.dt());
+        if moves || !self.more.settled(0.002) {
+            ui.keep_moving();
+        }
+        let more = self.more.value().clamp(0.004, 1.0) as f32;
         if by != 0.0 {
             ui.keep_place(page, by);
         }
@@ -350,7 +376,7 @@ impl Reader {
             if laid.top + laid.tall < offset || laid.top > offset + HEIGHT {
                 continue;
             }
-            self.block(ui, page, i, offset, pictures, &mut |ui, link, rect| {
+            let mut link = |ui: &mut Ui, link: usize, rect: Rect| {
                 let key = nth(nth(page, 50), link);
                 ui.hot(key, rect, Kind::Long);
                 let down = ui.pressed(key);
@@ -364,6 +390,10 @@ impl Reader {
                     }
                 }
                 down
+            };
+            let here = if i < self.page.front { 1.0 } else { more };
+            ui.group((0.0, 0.0), 1.0, (0.0, 0.0), here, |ui| {
+                self.block(ui, page, i, offset, pictures, &mut link);
             });
             // A picture that leads nowhere can still be kept.
             if let BlockKind::Picture(picture) = &self.page.blocks[i].kind
@@ -411,7 +441,14 @@ impl Reader {
                 if tall > 0.0 {
                     let r = Rect::new(style.left, laid.top, wide, tall);
                     let down = picture.link.map_or(0.0, |to| link(ui, to, r));
-                    pictures.draw(ui, nth(nth(page, 52), i), r, picture, down);
+                    let key = nth(nth(page, 52), i);
+                    // While its place still grows, the text below it stays free.
+                    let room = Rect::new(0.0, r.y, WIDTH, laid.tall);
+                    if (laid.tall - tall).abs() > 0.5 {
+                        ui.clipped(room, |ui| pictures.draw(ui, key, r, picture, down));
+                    } else {
+                        pictures.draw(ui, key, r, picture, down);
+                    }
                 }
                 return;
             }

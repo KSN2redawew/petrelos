@@ -193,6 +193,8 @@ pub(super) fn pose(web: &mut Web, name: &str) {
         asked: None,
         state,
         offset: 0.0,
+        seen: None,
+        come: petrel_motion::Spring::new(1.0, 0.32, 1.0),
     });
     web.pages.jump(&[Page::Start, Page::View(key)]);
 }

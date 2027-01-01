@@ -5,12 +5,15 @@
 
 use std::ffi::OsStr;
 
+use petrel_motion::Spring;
 use petrel_render::{Align, Icon, Look, Rect, rgb};
 
 use super::field::Field;
 use super::reader::{Act, Goal, Pictures, Reader};
+use super::rows::{card, part};
 use crate::apps::{App, FILES, WEB};
 use crate::files::{FileKind, bytes, count};
+use crate::flow::{Flow, key};
 use crate::net::{NetAnswer, NetCommand};
 use crate::reading::{Found, Offer, WebPage};
 use crate::ui::{Feel, Id, Kind, Stack, Style, Ui, id, nth};
@@ -67,6 +70,9 @@ struct View {
     asked: Option<u64>,
     /// How far it was scrolled when its text was dropped.
     offset: f32,
+    /// What was seen of it last, and from 0 to 1 how much of what it is now.
+    seen: Option<u8>,
+    come: Spring,
 }
 
 enum State {
@@ -77,6 +83,7 @@ enum State {
     Failed(String),
 }
 
+#[derive(Clone)]
 struct Load {
     key: usize,
     name: String,
@@ -84,6 +91,7 @@ struct Load {
     state: Loading,
 }
 
+#[derive(Clone)]
 enum Loading {
     Going {
         number: u64,
@@ -123,6 +131,9 @@ pub(crate) struct Web {
     loads: Vec<Load>,
     marks: Vec<Entry>,
     past: Vec<Entry>,
+    load_rows: Flow<Load>,
+    mark_rows: Flow<Entry>,
+    past_rows: Flow<Entry>,
     /// A made-up page for a picture. It is laid out with the first frame.
     posed: Option<WebPage>,
 }
@@ -140,6 +151,9 @@ impl Web {
             loads: Vec::new(),
             marks: Vec::new(),
             past: Vec::new(),
+            load_rows: Flow::default(),
+            mark_rows: Flow::default(),
+            past_rows: Flow::default(),
             posed: None,
         }
     }
@@ -187,6 +201,7 @@ impl Web {
             return;
         };
         view.asked = None;
+        view.come.jump(0.0);
         match result {
             Ok(Found::Page(page)) => {
                 let (_, name) = split(&view.url);
@@ -233,6 +248,8 @@ impl Web {
             state,
             asked: None,
             offset: 0.0,
+            seen: None,
+            come: Spring::new(1.0, 0.32, 1.0),
         });
         self.pages.push(Page::View(key));
     }
@@ -278,89 +295,89 @@ impl Web {
             let r = Rect::new(LEFT, 148.0, WIDE, 54.0);
             self.field.show(ui, FIELD, r, SEARCH, HINT);
             ui.y = 206.0;
-            if ui.system.is_offline() {
+            let offline = ui.system.is_offline();
+            part(ui, id("no connection"), offline, |ui| {
                 ui.space(12.0);
                 ui.note("There is no connection to the internet.");
-            }
+            });
             self.list_loads(ui);
-            if !self.marks.is_empty() {
-                ui.heading("Bookmarks");
-                let gone = self.list(ui, id("mark"), &self.marks.clone(), true);
-                if let Some(i) = gone {
-                    self.marks.remove(i);
-                    ui.feel(Feel::Click);
-                }
-            }
-            if !self.past.is_empty() {
-                ui.heading("Visited before");
-                let shown: Vec<_> = self.past.iter().take(30).cloned().collect();
-                self.list(ui, id("past"), &shown, false);
-                let r = Rect::new(LEFT, ui.y + 12.0, WIDE, 46.0);
-                if ui.button(id("clear"), r, "Forget all of these", Style::Quiet) {
-                    self.past.clear();
-                }
-                ui.space(62.0);
-            }
+            self.list_marks(ui);
+            self.list_past(ui);
             ui.space(6.0);
             ui.note("Pages are shown as text: without scripts, cookies and forms. What is no address is searched for with DuckDuckGo. Hold a link or a picture to save it. Bookmarks and history are kept until PetrelOS restarts.");
             ui.y + 20.0
         });
     }
 
-    /// Returns which one shall go away.
-    fn list(&mut self, ui: &mut Ui, key: Id, entries: &[Entry], can_go: bool) -> Option<usize> {
+    fn list_marks(&mut self, ui: &mut Ui) {
+        let some = !self.marks.is_empty();
+        part(ui, id("marks"), some, |ui| ui.heading("Bookmarks"));
+        let all = self.marks.iter().map(|mark| (key(&mark.url), mark.clone()));
+        self.mark_rows.set(ui, all);
         let mut gone = None;
-        ui.card_of(entries.len() as f32 * ROW);
-        let t = ui.theme;
-        for (i, entry) in entries.iter().enumerate() {
-            let r = ui.next_row(ROW);
-            let row = nth(key, i);
-            let end = if can_go { 52.0 } else { 18.0 };
-            let area = Rect::new(r.x, r.y, r.w - if can_go { end } else { 0.0 }, r.h);
-            if ui.tap(row, area) {
-                self.step = Some(Step::Open(entry.url.clone(), false));
+        card(ui, &mut self.mark_rows, ROW, |ui, mark, at, r| {
+            let row = nth(id("mark"), key(&mark.url) as usize);
+            if entry(ui, row, mark, r, 52.0) {
+                self.step = Some(Step::Open(mark.url.clone(), false));
             }
-            ui.row_light(row, area);
-            let (x, y, wide) = (r.x + 18.0, r.center().1, r.w - 18.0 - end);
-            let name = fit(ui.p, &entry.title, 16.0, MEDIUM, wide);
-            ui.p.text(x, y - 3.0, &name, 16.0, MEDIUM, t.ink, Align::Left);
-            let host = fit(ui.p, &host(&entry.url), 13.5, REGULAR, wide);
-            ui.p.text(x, y + 16.0, &host, 13.5, REGULAR, t.soft, Align::Left);
-            let at = (r.x + r.w - 28.0, y);
-            if can_go && ui.round(nth(row, 1), at, 32.0, icons::CLOSE, Style::Quiet) {
-                gone = Some(i);
+            let place = (r.x + r.w - 28.0, r.center().1);
+            if ui.round(nth(row, 1), place, 32.0, icons::CLOSE, Style::Quiet) {
+                gone = at;
             }
+        });
+        if let Some(i) = gone {
+            self.marks.remove(i);
+            ui.feel(Feel::Click);
         }
-        gone
+    }
+
+    fn list_past(&mut self, ui: &mut Ui) {
+        let some = !self.past.is_empty();
+        part(ui, id("past"), some, |ui| ui.heading("Visited before"));
+        let all = self.past.iter().take(30);
+        self.past_rows
+            .set(ui, all.map(|old| (key(&old.url), old.clone())));
+        card(ui, &mut self.past_rows, ROW, |ui, old, _, r| {
+            let row = nth(id("past"), key(&old.url) as usize);
+            if entry(ui, row, old, r, 0.0) {
+                self.step = Some(Step::Open(old.url.clone(), false));
+            }
+        });
+        part(ui, id("can clear"), some, |ui| {
+            let r = Rect::new(LEFT, ui.y + 12.0, WIDE, 46.0);
+            if ui.button(id("clear"), r, "Forget all of these", Style::Quiet) {
+                self.past.clear();
+            }
+            ui.space(62.0);
+        });
     }
 
     fn list_loads(&mut self, ui: &mut Ui) {
-        if self.loads.is_empty() {
-            return;
-        }
-        ui.heading("Downloads");
-        ui.card_of(self.loads.len() as f32 * 72.0);
+        let some = !self.loads.is_empty();
+        part(ui, id("loads"), some, |ui| ui.heading("Downloads"));
+        let all = self.loads.iter();
+        self.load_rows
+            .set(ui, all.map(|load| (load.key as u64, load.clone())));
         let mut gone = None;
-        for i in 0..self.loads.len() {
-            let r = ui.next_row(72.0);
-            let load = &self.loads[i];
+        card(ui, &mut self.load_rows, 72.0, |ui, load, at, r| {
+            let key = nth(id("load"), load.key);
             // Without the bar there is less to put in the middle.
             let bar = matches!(load.state, Loading::Going { all: Some(_), .. });
-            let top = r.y + if bar { 9.0 } else { 14.0 };
-            let inside = Rect::new(r.x + 18.0, top, r.w - 74.0, 52.0);
-            let key = nth(id("load"), load.key);
+            let down = ui.to(nth(key, 3), if bar { 9.0 } else { 14.0 }, 0.3, 1.0);
+            let inside = Rect::new(r.x + 18.0, r.y + down, r.w - 74.0, 52.0);
             if let Loading::Saved(path) = &load.state {
-                if ui.tap(key, Rect::new(r.x, r.y, r.w - 52.0, r.h)) {
+                let area = Rect::new(r.x, r.y, r.w - 52.0, r.h);
+                if ui.tap(key, area) {
                     ui.system.visit = Some((FILES, Some(path.clone())));
                 }
-                ui.row_light(key, Rect::new(r.x, r.y, r.w - 52.0, r.h));
+                ui.row_light(key, area);
             }
             show_load(ui, key, inside, load);
-            let at = (r.x + r.w - 28.0, r.center().1);
-            if ui.round(nth(key, 1), at, 32.0, icons::CLOSE, Style::Quiet) {
-                gone = Some(i);
+            let place = (r.x + r.w - 28.0, r.center().1);
+            if ui.round(nth(key, 1), place, 32.0, icons::CLOSE, Style::Quiet) {
+                gone = at;
             }
-        }
+        });
         if let Some(i) = gone {
             self.stop_load(ui, i);
         }
@@ -401,47 +418,49 @@ impl Web {
         let Some(at) = self.views.iter().position(|view| view.key == key) else {
             return;
         };
+        let come = self.views[at].comes(ui);
         let area = Rect::new(0.0, 0.0, WIDTH, HEIGHT);
         ui.scroll(page, area, |ui, offset| {
-            let view = &mut self.views[at];
-            let problem = match &mut view.state {
-                State::Page(reader) => {
-                    let end = read(ui, page, offset, reader, &mut self.pictures, &mut self.step);
-                    return end + 126.0;
-                }
-                State::File(offer) => {
-                    let offer = offer.clone();
-                    self.offer(ui, page, &offer);
-                    return HEIGHT - 120.0;
-                }
-                State::Nothing if ui.system.is_offline() => {
-                    "There is no connection to the internet."
-                }
-                State::Nothing => {
-                    let t = ui.theme;
-                    let (x, y) = (WIDTH / 2.0, 320.0);
-                    ui.p.icon(x, y, ICON, 44.0, faded(t.ink, 0.25));
-                    let host = fit(ui.p, &host(&view.url), 16.0, MEDIUM, WIDE - 40.0);
-                    ui.p.text(x, y + 52.0, &host, 16.0, MEDIUM, t.soft, Align::Center);
-                    ui.p.text(
-                        x,
-                        y + 76.0,
-                        "Loading…",
-                        14.0,
-                        REGULAR,
-                        t.soft,
-                        Align::Center,
-                    );
-                    return HEIGHT - 120.0;
-                }
-                State::Failed(why) => why,
-            };
-            let problem = problem.to_owned();
-            self.trouble(ui, page, at, &problem);
-            HEIGHT - 120.0
+            let mut end = 0.0;
+            // It is never quite away, or nobody would know how long the page is.
+            ui.group((0.0, 0.0), 1.0, (0.0, 0.0), come.max(0.004), |ui| {
+                end = self.content(ui, page, at, offset);
+            });
+            end
         });
         self.head(ui, page, at);
         self.foot(ui, page, at);
+    }
+
+    /// Returns where it ends.
+    fn content(&mut self, ui: &mut Ui, page: Id, at: usize, offset: f32) -> f32 {
+        let view = &mut self.views[at];
+        let problem = match &mut view.state {
+            State::Page(reader) => {
+                let end = read(ui, page, offset, reader, &mut self.pictures, &mut self.step);
+                return end + 126.0;
+            }
+            State::File(offer) => {
+                let offer = offer.clone();
+                self.offer(ui, page, &offer);
+                return HEIGHT - 120.0;
+            }
+            State::Nothing if ui.system.is_offline() => "There is no connection to the internet.",
+            State::Nothing => {
+                let t = ui.theme;
+                let (x, y) = (WIDTH / 2.0, 320.0);
+                ui.p.icon(x, y, ICON, 44.0, faded(t.ink, 0.25));
+                let host = fit(ui.p, &host(&view.url), 16.0, MEDIUM, WIDE - 40.0);
+                ui.p.text(x, y + 52.0, &host, 16.0, MEDIUM, t.soft, Align::Center);
+                let text = "Loading…";
+                ui.p.text(x, y + 76.0, text, 14.0, REGULAR, t.soft, Align::Center);
+                return HEIGHT - 120.0;
+            }
+            State::Failed(why) => why,
+        };
+        let problem = problem.to_owned();
+        self.trouble(ui, page, at, &problem);
+        HEIGHT - 120.0
     }
 
     fn trouble(&mut self, ui: &mut Ui, page: Id, at: usize, why: &str) {
@@ -511,8 +530,22 @@ impl Web {
         let about = format!("{size}from {}", host(&offer.url));
         let about = fit(ui.p, &about, 14.5, REGULAR, wide);
         ui.p.text(x, r.y + 128.0, &about, 14.5, REGULAR, t.soft, Align::Center);
-        let button = Rect::new(r.x + 18.0, r.y + 168.0, r.w - 36.0, 50.0);
         let load = self.loads.iter().position(|load| load.url == offer.url);
+        let sort = load.map_or(0, |i| match self.loads[i].state {
+            Loading::Going { .. } => 1,
+            Loading::Saved(_) => 2,
+            Loading::Failed(_) => 3,
+        });
+        let come = ui.from(nth(nth(page, 7), sort), 0.0, 1.0, 0.3, 1.0);
+        ui.group((0.0, 0.0), 1.0, (0.0, 0.0), come, |ui| {
+            self.offer_way(ui, page, offer, load, r);
+        });
+    }
+
+    /// What can be done with it now, at the end of its card.
+    fn offer_way(&mut self, ui: &mut Ui, page: Id, offer: &Offer, load: Option<usize>, r: Rect) {
+        let t = ui.theme;
+        let button = Rect::new(r.x + 18.0, r.y + 168.0, r.w - 36.0, 50.0);
         let Some(i) = load else {
             if ui.button(nth(page, 3), button, "Save to Downloads", Style::Accent) {
                 self.save(ui, offer);
@@ -720,6 +753,43 @@ impl Web {
     }
 }
 
+impl View {
+    /// How much there is of what it shows now. Something new comes softly, but a page that somebody goes
+    /// back to is there at once.
+    fn comes(&mut self, ui: &mut Ui) -> f32 {
+        let now = match self.state {
+            State::Nothing if ui.system.is_offline() => 0,
+            State::Nothing => 1,
+            State::Page(_) => 2,
+            State::File(_) => 3,
+            State::Failed(_) => 4,
+        };
+        if self.seen.replace(now).is_some_and(|before| before != now) {
+            self.come.jump(0.0);
+        }
+        self.come.set_target(1.0);
+        self.come.advance(ui.dt());
+        if !self.come.settled(0.002) {
+            ui.keep_moving();
+        }
+        self.come.value().clamp(0.0, 1.0) as f32
+    }
+}
+
+/// A row that leads to a page, with some space at its end. True if somebody wants to go there.
+fn entry(ui: &mut Ui, row: Id, entry: &Entry, r: Rect, end: f32) -> bool {
+    let t = ui.theme;
+    let area = Rect::new(r.x, r.y, r.w - end, r.h);
+    let tapped = ui.tap(row, area);
+    ui.row_light(row, area);
+    let (x, y, wide) = (r.x + 18.0, r.center().1, r.w - 18.0 - end.max(18.0));
+    let name = fit(ui.p, &entry.title, 16.0, MEDIUM, wide);
+    ui.p.text(x, y - 3.0, &name, 16.0, MEDIUM, t.ink, Align::Left);
+    let host = fit(ui.p, &host(&entry.url), 13.5, REGULAR, wide);
+    ui.p.text(x, y + 16.0, &host, 13.5, REGULAR, t.soft, Align::Left);
+    tapped
+}
+
 /// Draws a page, and what there is to say about it. Returns where it ends.
 fn read(
     ui: &mut Ui,
@@ -765,7 +835,7 @@ fn read(
             &label,
             Style::Quiet,
         ) {
-            reader.whole = true;
+            reader.show_all();
         }
         y += 72.0;
     }
@@ -807,19 +877,23 @@ fn show_load(ui: &mut Ui, key: Id, r: Rect, load: &Load) {
     };
     let text = fit(ui.p, &text, 14.0, REGULAR, r.w);
     ui.p.text(r.x, r.y + 37.0, &text, 14.0, REGULAR, color, Align::Left);
-    if let Loading::Going {
-        done,
-        all: Some(all),
-        ..
-    } = load.state
-    {
-        let part = (done as f64 / all.max(1) as f64).min(1.0) as f32;
+    let part = match load.state {
+        Loading::Going {
+            done,
+            all: Some(all),
+            ..
+        } => Some((done as f64 / all.max(1) as f64).min(1.0) as f32),
+        _ => None,
+    };
+    let shown = ui.to(nth(key, 4), f32::from(u8::from(part.is_some())), 0.3, 1.0);
+    ui.group((0.0, 0.0), 1.0, (0.0, 0.0), shown, |ui| {
+        let part = part.unwrap_or(1.0);
         let part = ui.to(nth(key, 2), part, 0.3, 1.0).clamp(0.0, 1.0);
         let bar = Rect::new(r.x, r.y + 46.0, r.w, 5.0);
         ui.p.shape(bar, Look::paint(faded(t.ink, 0.1), 2.5));
         let lit = Rect::new(bar.x, bar.y, (bar.w * part).max(5.0), bar.h);
         ui.p.shape(lit, Look::paint(t.accent, 2.5));
-    }
+    });
 }
 
 /// What a page is called in a list.

@@ -4,12 +4,15 @@
 
 use std::sync::Arc;
 
+use petrel_motion::Spring;
 use petrel_render::{Align, Color, Icon, Look, Rect, mix, rgb};
 
 use super::field::Field;
+use super::rows::card;
 use super::sky::{self, Kind, meaning};
 use crate::apps::{App, WEATHER};
 use crate::files::count;
+use crate::flow::{Flow, key as key_of};
 use crate::net::{Day, Hour, NetAnswer, NetCommand, Spot, Weather as Report};
 use crate::ui::{Feel, Id, Kind as Touch, Stack, Style, Ui, id, nth};
 use crate::wifi::{fit, plain};
@@ -62,6 +65,9 @@ struct Place {
     tried: Option<f64>,
     trouble: Option<String>,
     gone: bool,
+    /// From 0 to 1, how much of its room on the list it has, and how much of its report is seen.
+    room: Spring,
+    come: Spring,
 }
 
 /// What came of looking for a place.
@@ -69,7 +75,8 @@ enum Found {
     /// Nobody looked yet.
     Nothing,
     Waiting(u64),
-    Places(Vec<Spot>),
+    /// There is at least one, or there is none with this name.
+    Places(bool),
     Trouble(String),
 }
 
@@ -83,6 +90,9 @@ pub(crate) struct Weather {
     /// When the last letter was typed, if nobody looked for it yet.
     typed: Option<f64>,
     found: Found,
+    /// The places that were found last. They stay until there are others.
+    spots: Vec<Spot>,
+    rows: Flow<Spot>,
     /// The place a finger pulls aside, and how far.
     pulled: Option<(usize, f32)>,
     /// The hour that a finger points at.
@@ -100,6 +110,8 @@ impl Weather {
             field: Field::default(),
             typed: None,
             found: Found::Nothing,
+            spots: Vec::new(),
+            rows: Flow::default(),
             pulled: None,
             hour: None,
         }
@@ -123,7 +135,11 @@ impl Weather {
             match answer {
                 NetAnswer::Places(result) => {
                     if matches!(self.found, Found::Waiting(asked) if asked == number) {
-                        self.found = result.map_or_else(Found::Trouble, Found::Places);
+                        let (found, spots) = match result {
+                            Ok(spots) => (Found::Places(!spots.is_empty()), spots),
+                            Err(why) => (Found::Trouble(why), Vec::new()),
+                        };
+                        (self.found, self.spots) = (found, spots);
                     }
                 }
                 NetAnswer::Weather(result) => {
@@ -134,6 +150,9 @@ impl Weather {
                     place.asked = None;
                     match result {
                         Ok(report) => {
+                            if place.report.is_none() {
+                                place.come.jump(0.0);
+                            }
                             (place.report, place.trouble) = (Some((report, now)), None);
                         }
                         Err(why) => place.trouble = Some(why),
@@ -167,20 +186,24 @@ impl Weather {
             for i in 0..self.places.len() {
                 y = self.entry(ui, i, y);
             }
-            if self.places.iter().all(|place| place.gone) {
-                welcome(ui);
-                return y;
-            }
+            let none = self.places.iter().all(|place| place.gone);
+            let none = ui.to(id("none"), f32::from(u8::from(none)), 0.36, 1.0);
+            let none = none.clamp(0.0, 1.0);
+            ui.group((0.0, 0.0), 1.0, (0.0, 0.0), none, welcome);
             ui.y = y + 2.0;
-            ui.card_of(64.0);
-            self.units(ui);
-            ui.space(4.0);
-            ui.note("Weather data by Open-Meteo.com (CC BY 4.0). Places are kept until PetrelOS restarts. Pull one to the left to remove it.");
+            let deaf = ui.deaf;
+            ui.deaf |= none > 0.5;
+            ui.group((0.0, 0.0), 1.0, (0.0, 0.0), 1.0 - none, |ui| {
+                ui.card_of(64.0);
+                self.units(ui);
+                ui.space(4.0);
+                ui.note("Weather data by Open-Meteo.com (CC BY 4.0). Places are kept until PetrelOS restarts. Pull one to the left to remove it.");
+            });
+            ui.deaf = deaf;
             ui.y + 60.0
         });
-        if !ui.memory.moving {
-            self.places.retain(|place| !place.gone);
-        }
+        self.places
+            .retain(|place| !place.gone || place.room.value() > 0.004);
         let there = self.places.iter().filter(|place| !place.gone).count();
         let at = (WIDTH - 62.0, HEIGHT - 86.0);
         if there < MOST_PLACES {
@@ -188,7 +211,7 @@ impl Weather {
             ui.p.shadow(under, 32.0, 14.0, rgb(0x04121A, 0.25));
             if ui.round(id("new"), at, 64.0, icons::PLUS, Style::Accent) {
                 self.field.set("");
-                (self.found, self.typed) = (Found::Nothing, None);
+                self.start_again();
                 self.step = Some(Some(Page::Search));
                 ui.focus(FIELD);
             }
@@ -199,7 +222,14 @@ impl Weather {
     fn entry(&mut self, ui: &mut Ui, i: usize, y: f32) -> f32 {
         let (own, gone) = (self.places[i].key, self.places[i].gone);
         let key = nth(id("entry"), own);
-        let shown = ui.from(nth(key, 1), 0.0, f32::from(u8::from(!gone)), 0.34, 0.92);
+        let place = &mut self.places[i];
+        place.room.set_target(f64::from(u8::from(!gone)));
+        place.room.advance(ui.dt());
+        if !place.room.settled(0.002) {
+            ui.keep_moving();
+        }
+        let shown = place.room.value() as f32;
+        let come = place.comes(ui);
         let next = y + (CARD + 10.0) * shown.max(0.0);
         if gone && shown < 0.01 {
             return next;
@@ -239,13 +269,19 @@ impl Weather {
         let down = ui.pressed(key);
         let scale = (1.0 - down * 0.03) * lerp(0.92, 1.0, shown);
         ui.group((aside, 0.0), scale, r.center(), shown.min(1.0), |ui| {
-            self.summary(ui, r, &self.places[i]);
+            let place = &self.places[i];
+            if come < 0.998 {
+                self.summary(ui, r, place, None);
+            }
+            let report = place.report.as_ref().map(|(report, _)| &**report);
+            ui.group((0.0, 0.0), 1.0, (0.0, 0.0), come, |ui| {
+                self.summary(ui, r, place, report);
+            });
         });
         next
     }
 
-    fn summary(&self, ui: &mut Ui, r: Rect, place: &Place) {
-        let report = place.report.as_ref().map(|(report, _)| report);
+    fn summary(&self, ui: &mut Ui, r: Rect, place: &Place, report: Option<&Report>) {
         let (words, kind, day) = report.map_or(("", Kind::Clouds, true), |report| {
             let (words, kind) = meaning(report.now.sky);
             (words, kind, report.now.day)
@@ -297,12 +333,15 @@ impl Weather {
                 return ui.y;
             };
             let region = plain(&place.spot.region);
-            self.hero(ui, &report, &region);
-            ui.y += 4.0;
-            self.places[at].standing(ui, nth(page, 1));
-            self.hours(ui, &report);
-            self.days(ui, &report);
-            self.more(ui, &report);
+            let come = place.comes(ui).max(0.004);
+            ui.group((0.0, 0.0), 1.0, (0.0, 0.0), come, |ui| {
+                self.hero(ui, &report, &region);
+                ui.y += 4.0;
+                self.places[at].standing(ui, nth(page, 1));
+                self.hours(ui, &report);
+                self.days(ui, &report);
+                self.more(ui, &report);
+            });
             ui.y + 16.0
         });
         if went {
@@ -612,40 +651,49 @@ impl Weather {
                 .field
                 .show(ui, FIELD, r, PLACE, "Name of a city or town")
             {
-                (self.found, self.typed) = (Found::Nothing, None);
+                self.start_again();
             }
             ui.y = 216.0;
-            let t = ui.theme;
+            let offline = ui.system.is_offline();
             let text = match &self.found {
-                _ if ui.system.is_offline() => "There is no connection to the internet.",
+                _ if offline => "There is no connection to the internet.",
                 Found::Nothing => {
                     "What you type here is sent to Open-Meteo.com, to find the place."
                 }
-                Found::Waiting(_) => "Looking…",
-                Found::Places(places) if places.is_empty() => "No place with this name was found.",
-                Found::Places(_) => "",
+                Found::Waiting(_) if self.spots.is_empty() => "Looking…",
+                Found::Places(false) => "No place with this name was found.",
+                Found::Waiting(_) | Found::Places(true) => "",
                 Found::Trouble(why) => why,
             };
-            if !text.is_empty() {
-                let text = text.to_owned();
-                let y = ui.y + 14.0;
-                return y + ui.paragraph(
-                    MARGIN + 16.0,
-                    y,
-                    WIDE - 40.0,
-                    &text,
-                    15.0,
-                    MEDIUM,
-                    t.soft,
-                );
-            }
-            self.results(ui);
-            ui.y + 20.0
+            let text = text.to_owned();
+            let (top, bottom) = (ui.y, self.results(ui, text.is_empty()));
+            // It waits until the places below it made room.
+            let free = (1.0 - (bottom - top) / 64.0).clamp(0.0, 1.0);
+            let key = nth(id("told"), key_of(&text) as usize);
+            let come = ui.from(key, 0.0, 1.0, 0.24, 1.0) * free;
+            let (x, soft) = (MARGIN + 16.0, ui.theme.soft);
+            ui.group((0.0, 0.0), 1.0, (0.0, 0.0), come, |ui| {
+                ui.paragraph(x, top + 14.0, WIDE - 40.0, &text, 15.0, MEDIUM, soft);
+            });
+            bottom.max(top + 60.0) + 20.0
         });
         if went {
             self.step = Some(None);
             ui.unfocus();
         }
+    }
+
+    /// Those that were there before the app was seen do not come one by one.
+    fn all_there(&mut self) {
+        for place in &mut self.places {
+            place.room.jump(1.0);
+        }
+    }
+
+    /// Nothing is looked for, and nothing was found.
+    fn start_again(&mut self) {
+        (self.found, self.typed) = (Found::Nothing, None);
+        self.spots.clear();
     }
 
     /// Looks for what was typed, once it stays as it is.
@@ -655,7 +703,7 @@ impl Weather {
         };
         let name = self.field.text().trim();
         if name.chars().count() < 2 {
-            (self.found, self.typed) = (Found::Nothing, None);
+            self.start_again();
             return;
         }
         if ui.system.is_offline() {
@@ -675,17 +723,16 @@ impl Weather {
         (self.found, self.typed) = (Found::Waiting(number), None);
     }
 
-    fn results(&mut self, ui: &mut Ui) {
-        const ROW: f32 = 64.0;
-        let Found::Places(spots) = &self.found else {
-            return;
-        };
-        ui.card_of(spots.len() as f32 * ROW);
-        let t = ui.theme;
+    /// The places that were found. Returns where they end.
+    fn results(&mut self, ui: &mut Ui, shown: bool) -> f32 {
+        let spots = self.spots.iter().filter(|_| shown);
+        let own = |spot: &Spot| key_of((spot.latitude.to_bits(), spot.longitude.to_bits()));
+        self.rows
+            .set(ui, spots.map(|spot| (own(spot), spot.clone())));
         let mut chosen = None;
-        for (i, spot) in spots.iter().enumerate() {
-            let r = ui.next_row(ROW);
-            let key = nth(id("result"), i);
+        card(ui, &mut self.rows, 64.0, |ui, spot, _, r| {
+            let t = ui.theme;
+            let key = nth(id("result"), own(spot) as usize);
             if ui.tap(key, r) {
                 chosen = Some(spot.clone());
             }
@@ -697,14 +744,16 @@ impl Weather {
             ui.p.text(x, first, &name, 17.0, MEDIUM, t.ink, Align::Left);
             let region = fit(ui.p, &region, 14.0, REGULAR, wide);
             ui.p.text(x, y + 17.0, &region, 14.0, REGULAR, t.soft, Align::Left);
-        }
+        });
+        let bottom = ui.y;
         let Some(spot) = chosen else {
-            return;
+            return bottom;
         };
         ui.feel(Feel::Click);
         ui.unfocus();
         self.add(spot);
         self.step = Some(None); // it is on the list now
+        bottom
     }
 
     /// A place that is there already stays one.
@@ -723,11 +772,23 @@ impl Weather {
             tried: None,
             trouble: None,
             gone: false,
+            room: Spring::new(0.0, 0.34, 0.92),
+            come: Spring::new(1.0, 0.36, 1.0),
         });
     }
 }
 
 impl Place {
+    /// How much is seen of a report that just came.
+    fn comes(&mut self, ui: &mut Ui) -> f32 {
+        self.come.set_target(1.0);
+        self.come.advance(ui.dt());
+        if !self.come.settled(0.002) {
+            ui.keep_moving();
+        }
+        self.come.value().clamp(0.0, 1.0) as f32
+    }
+
     fn name(&self) -> String {
         plain(&self.spot.name)
     }
@@ -963,6 +1024,7 @@ impl App for Weather {
                 _ => {}
             }
         }
+        self.all_there();
     }
 
     fn pose(&mut self, name: &str) {
@@ -992,13 +1054,14 @@ impl App for Weather {
         self.places[3].report = None;
         self.places[3].trouble = Some("The server does not answer.".to_owned());
         self.places[3].tried = Some(0.0);
+        self.all_there();
         let page = match name {
             "weather-places" => return,
             "weather-search" => {
                 self.field.set("Example");
                 let names = ["Example", "Example Bay", "Example upon the River"];
                 let found = names.map(|name| spot(name, "Example County, Example Land"));
-                self.found = Found::Places(found.to_vec());
+                (self.found, self.spots) = (Found::Places(true), found.to_vec());
                 Page::Search
             }
             "weather-snow" => Page::Place(2),
