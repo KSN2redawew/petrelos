@@ -132,6 +132,7 @@ pub fn mine(options: &BTreeMap<String, String>) -> Result<()> {
             cmdline += &format!(" petrel.{name}={value}");
         }
     }
+    cmdline += " op13_hold_reboot=0";
 
     let mut system = Vec::new();
     collect(&kit.join("system"), SYSTEM, &mut system)?;

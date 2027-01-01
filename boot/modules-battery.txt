@@ -10,9 +10,8 @@
 @hold 4080000.remoteproc-mss
 @hold 32300000.remoteproc-cdsp
 @hold 188101c.remoteproc-spss
-# OnePlus's charger comes to life when a driver of theirs takes the battery's channel. So no driver
-# takes one by itself, and petrel-power takes that one by hand.
-@manual rpmsg
+# Allows qti_pmic_glink / qti_battery_charger to bind and expose /sys/class/power_supply/battery
+# backed by Ace 5's direct BQ27541 I2C reader.
 smp2p
 qcom_glink_smem
 qcom_q6v5_pas

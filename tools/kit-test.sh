@@ -43,6 +43,7 @@ import struct, sys
 image = open(sys.argv[1] + "/petrelos.img", "rb").read()
 assert image[:8] == b"ANDROID!" and image[16:20] == bytes(4), "no patch level"
 assert b"petrel.failsafe=180 petrel.clock=" in image[44:1580]
+assert b"op13_hold_reboot=0" in image[44:1580]
 size, = struct.unpack_from("<I", image, 8)
 open(sys.argv[1] + "/Image", "wb").write(image[4096:4096 + size])
 END

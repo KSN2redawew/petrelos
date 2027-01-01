@@ -53,7 +53,9 @@ fn battery_in(sys: &Path) -> Option<Battery> {
             .or_else(|| positive(adc("in_voltage_pmih010x_vbat_sns_qbg_input")? / 1000))
             .or_else(|| vbat_sensor(&sys.join("class/thermal"))),
         input_milliamps: adc("in_current_pmih010x_iin_input").and_then(milli),
-        charge_milliamps: adc("in_current_pmih010x_ichg_fb_input").and_then(milli),
+        charge_milliamps: gauge
+            .charge_milliamps
+            .or_else(|| adc("in_current_pmih010x_ichg_fb_input").and_then(milli)),
         ..gauge
     };
     (battery != Battery::default()).then_some(battery)
@@ -69,17 +71,34 @@ fn gauge(supplies: &Path) -> Option<Battery> {
     let percent = number(&battery.join("capacity"))
         .and_then(|level| u8::try_from(level).ok())
         .filter(|level| *level <= 100);
-    let state = match text(&battery.join("status")).as_deref() {
-        Some("Charging") => Some(State::Charging),
-        Some("Discharging") => Some(State::Discharging),
-        Some("Not charging") => Some(State::NotCharging),
-        Some("Full") => Some(State::Full),
-        _ => None,
+    let charge_milliamps = number(&battery.join("current_now")).and_then(milli);
+    let state = match charge_milliamps {
+        Some(..0) => Some(State::Discharging),
+        Some(1..) => Some(State::Charging),
+        Some(0) => {
+            if percent == Some(100) {
+                Some(State::Full)
+            } else {
+                Some(State::NotCharging)
+            }
+        }
+        None => match text(&battery.join("status")).as_deref() {
+            Some("Charging") => Some(State::Charging),
+            Some("Discharging") => Some(State::Discharging),
+            Some("Not charging") => Some(State::NotCharging),
+            Some("Full") => Some(State::Full),
+            _ => None,
+        },
     };
+    let celsius = number(&battery.join("temp"))
+        .map(|value| value as f32 / 10.0)
+        .filter(|value| (-40.0..120.0).contains(value));
     Some(Battery {
         percent,
         state,
         millivolts: number(&battery.join("voltage_now")).and_then(|value| positive(value / 1000)),
+        charge_milliamps,
+        celsius,
         ..Battery::default()
     })
 }
@@ -219,6 +238,28 @@ mod tests {
             percent: Some(81),
             state: Some(State::Charging),
             millivolts: Some(4020),
+            ..Battery::default()
+        };
+        assert_eq!(battery_in(&sys.0), Some(expected));
+    }
+
+    #[test]
+    fn current_now_overrides_dummy_charging_status() {
+        let gauge = [
+            ("class/power_supply/battery/type", "Battery"),
+            ("class/power_supply/battery/capacity", "74"),
+            ("class/power_supply/battery/status", "Charging"),
+            ("class/power_supply/battery/voltage_now", "3990000"),
+            ("class/power_supply/battery/current_now", "-450000"),
+            ("class/power_supply/battery/temp", "315"),
+        ];
+        let sys = Sys::new("bq27541", &gauge);
+        let expected = Battery {
+            percent: Some(74),
+            state: Some(State::Discharging),
+            millivolts: Some(3990),
+            charge_milliamps: Some(-450),
+            celsius: Some(31.5),
             ..Battery::default()
         };
         assert_eq!(battery_in(&sys.0), Some(expected));

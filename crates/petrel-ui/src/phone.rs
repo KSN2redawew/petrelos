@@ -101,20 +101,26 @@ fn watch(levels: &Sender<Option<Charge>>, shared: &Mutex<Battery>) {
     let mut gauge = None;
     let mut last = None;
     loop {
-        if gauge.is_none() {
-            gauge = Gauge::open().unwrap_or_else(|error| {
-                println!("battery: {error}");
-                None
-            });
-        }
-        let found = match gauge.as_mut().map(Gauge::battery) {
-            Some(Ok(battery)) => battery,
-            Some(Err(error)) => {
-                println!("battery: {error}");
-                gauge = None; // the firmware has gone, and may come back
-                Battery::default()
+        let sysfs = petrel_power::battery().filter(|battery| battery.percent.is_some());
+        let found = if let Some(battery) = sysfs {
+            gauge = None;
+            battery
+        } else {
+            if gauge.is_none() {
+                gauge = Gauge::open().unwrap_or_else(|error| {
+                    println!("battery: {error}");
+                    None
+                });
             }
-            None => Battery::default(),
+            match gauge.as_mut().map(Gauge::battery) {
+                Some(Ok(battery)) => battery,
+                Some(Err(error)) => {
+                    println!("battery: {error}");
+                    gauge = None; // the firmware has gone, and may come back
+                    Battery::default()
+                }
+                None => Battery::default(),
+            }
         };
         if let Ok(mut shared) = shared.lock() {
             *shared = found;

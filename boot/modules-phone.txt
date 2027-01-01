@@ -42,9 +42,7 @@ msm_kgsl
 # The vibration motor, after the display: they share modules.
 [haptics]
 qcom-hv-haptics
-# OnePlus's charger, only because the vibration driver calls two of its functions. The charger works
-# with firmware that does not run in PetrelOS, so its drivers get no device.
-@idle qti_battery_charger
+# qti_battery_charger is pulled in as a dependency and reads the real BQ27541 fuel gauge on Ace 5.
 
 # Voltages, currents and temperatures as the power chips measure them.
 [power]
