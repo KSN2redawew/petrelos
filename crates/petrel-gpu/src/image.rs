@@ -305,7 +305,7 @@ impl Gpu {
     }
 
     /// Copies a shared picture back through the GPU, waiting for it: rows of 4-byte pixels without
-    /// gaps, as they are in memory. Slow; for tests.
+    /// gaps, as they are in memory. Takes some frames.
     pub fn read(&self, picture: &SharedImage) -> Result<Vec<u8>> {
         let device = self.device();
         let size = picture.size();

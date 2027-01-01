@@ -123,6 +123,8 @@ pub(crate) struct Files {
     /// It was in front in the frame before.
     ready: bool,
     step: Option<Step>,
+    /// Somebody outside wants to see this file.
+    wanted: Option<PathBuf>,
 }
 
 /// Where to go after a frame.
@@ -250,6 +252,7 @@ impl Files {
             last: Last::default(),
             ready: false,
             step: None,
+            wanted: None,
         }
     }
 
@@ -1397,8 +1400,17 @@ impl Row<'_> {
 }
 
 impl App for Files {
+    fn visit(&mut self, page: &str) {
+        self.wanted = Some(page.into());
+    }
+
     fn show(&mut self, ui: &mut Ui) {
         self.listen(ui);
+        if !self.dialog.open
+            && let Some(path) = self.wanted.take()
+        {
+            self.open_file(ui, path);
+        }
         // Whatever happened while it was not in front.
         let ready = !ui.deaf;
         if ready && !self.ready {

@@ -12,13 +12,13 @@ mod look;
 mod picture;
 mod trouble;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
-use petrel_shell::{Asker, FileAnswer, FileCommand, Shell, Verb, Work};
+use petrel_shell::{Asker, FileAnswer, FileCommand, PICTURES, Shell, Verb, Work};
 
 use carry::Carrier;
 use disk::Disk;
@@ -122,3 +122,19 @@ impl Files {
 
 #[cfg(test)]
 mod tests;
+
+/// Saves a picture among the user's, and returns where it is, as the shell knows it. `pixels` are red,
+/// green and blue, row by row. Takes a while: not for the thread that draws.
+pub fn save_picture(
+    root: PathBuf,
+    name: &str,
+    size: (u32, u32),
+    pixels: &[u8],
+) -> Result<PathBuf, String> {
+    let disk = Disk::new(root);
+    let folder = Path::new(PICTURES);
+    let file = picture::pack(size, pixels)?;
+    disk.need(folder)
+        .and_then(|()| look::save_bytes(&disk, folder, name.as_ref(), file))
+        .map_err(|trouble| trouble::about(name.as_ref(), &trouble))
+}

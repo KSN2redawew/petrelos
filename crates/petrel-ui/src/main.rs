@@ -19,6 +19,7 @@ mod hand;
 mod mouse;
 mod phone;
 mod radio;
+mod shots;
 mod times;
 
 use std::error::Error;
@@ -42,6 +43,7 @@ use hand::Hand;
 use mouse::Mouse;
 use phone::{Backlight, Phone, Speed};
 use radio::Radio;
+use shots::Shots;
 use times::Times;
 
 const PICTURES: usize = 3;
@@ -123,6 +125,7 @@ struct Ui<'a> {
     blue: Blue,
     desk: Desk,
     mouse: Mouse,
+    shots: Shots,
     files: Files,
     torch: bool,
     times: Times,
@@ -131,6 +134,8 @@ struct Ui<'a> {
     stale: bool,
     /// Since when the power key is down.
     held: Option<Instant>,
+    /// Volume down is down.
+    low: bool,
     /// A finger was there.
     used: bool,
     measuring: Option<Measuring>,
@@ -150,6 +155,8 @@ enum Press {
     Short,
     /// It is still down.
     Long,
+    /// Together with volume down.
+    Both,
 }
 
 /// A key held for this long is not a press any more.
@@ -245,6 +252,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         radio: Radio::new(),
         blue: Blue::default(),
         desk: Desk::default(),
+        shots: Shots::new(),
+        low: false,
         mouse: Mouse::default(),
         files: Files::new("/".into())?,
         times: Times::new(hertz),
@@ -401,8 +410,18 @@ impl Ui<'_> {
         let mut press = None;
         for event in events {
             // While something rings, any key only stops that.
+            let low = event.key == Key::VolumeDown;
+            if low {
+                self.low = event.pressed;
+            }
             if event.pressed && self.shell.stop_ringing() {
                 self.stale = true;
+            } else if event.pressed
+                && (low && self.held.is_some() || event.key == Key::Power && self.low)
+            {
+                // Whichever came first. Letting go of them does nothing more.
+                self.held = None;
+                press = Some(Press::Both);
             } else if event.key == Key::Power {
                 if event.pressed {
                     self.held = Some(event.time);
@@ -416,6 +435,21 @@ impl Ui<'_> {
             press = Some(Press::Long);
         }
         press
+    }
+
+    /// Saves one of the pictures as a file.
+    fn take_shot(&mut self, picture: usize) -> Result<(), Box<dyn Error>> {
+        self.painter.finish()?;
+        let picture = &self.pictures[picture];
+        let size = picture.size();
+        match self.gpu.read(picture) {
+            Ok(pixels) => {
+                let name = self.shell.begin_shot();
+                self.shots.take(pixels, (size.width, size.height), name);
+            }
+            Err(error) => println!("no screenshot: {error}"),
+        }
+        Ok(())
     }
 
     fn measure(&mut self, rush: bool) {
@@ -507,6 +541,8 @@ impl Ui<'_> {
         let (mut asked, mut measured): (Option<Instant>, Option<Instant>) = (None, None);
         let mut brightness = self.shell.brightness();
         let mut sinks: Option<Instant> = None;
+        // The picture that was drawn last.
+        let mut newest: Option<usize> = None;
         // It sinks because nobody touched it, not because of the key.
         let mut tired = false;
         self.phone.set_speed(speed);
@@ -604,8 +640,16 @@ impl Ui<'_> {
                     touched = now;
                     stale = true;
                 }
+                Some(Press::Both) => {
+                    touched = now;
+                    if let Some(newest) = newest {
+                        self.take_shot(newest)?;
+                        stale = true;
+                    }
+                }
                 None => {}
             }
+            stale |= self.shots.exchange(&mut self.shell);
             if let Some(since) = sinks {
                 if self.shell.is_dark() || since.elapsed() > SINK {
                     return Ok(End::Asleep);
@@ -711,6 +755,7 @@ impl Ui<'_> {
                         self.phone.set_brightness(brightness);
                     }
                     queued = true;
+                    newest = Some(next);
                     let cpu = start.elapsed().saturating_sub(waited);
                     self.times.drawn(cpu, self.painter.gpu_time());
                 } else {

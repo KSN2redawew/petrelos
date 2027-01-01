@@ -339,8 +339,11 @@ fn bytes(contents: Contents) -> Result<Vec<u8>> {
 pub fn save(disk: &Disk, folder: &Path, new: &OsStr, contents: Contents) -> Result<PathBuf> {
     check_name(new)?;
     disk.need(folder)?;
+    save_bytes(disk, folder, new, bytes(contents)?)
+}
+
+pub fn save_bytes(disk: &Disk, folder: &Path, new: &OsStr, bytes: Vec<u8>) -> Result<PathBuf> {
     let open = disk.home(folder)?;
-    let bytes = bytes(contents)?;
     enough(disk, bytes.len())?;
     let draft = draft(open.as_fd(), &bytes)?;
     // Another name if somebody was faster.

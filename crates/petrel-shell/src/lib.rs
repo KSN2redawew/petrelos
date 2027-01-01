@@ -14,6 +14,7 @@ mod home;
 mod icons;
 mod keyboard;
 mod meter;
+mod shot;
 mod stage;
 mod system;
 mod time;
@@ -21,10 +22,12 @@ mod ui;
 mod wifi;
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use petrel_motion::Spring;
 use petrel_render::{Color, Face, Look, Painter, Paper, Rect, Scene, Text, rgb};
 
+use shot::{Shot, Tap};
 use stage::Stage;
 use system::{LANDS, System, Timer};
 use ui::Memory;
@@ -95,6 +98,7 @@ pub struct Shell {
     fingers: HashMap<usize, (f32, f32)>,
     /// Where the arrow of a mouse is.
     pointer: Option<(f32, f32)>,
+    shot: Shot,
 }
 
 impl Default for Shell {
@@ -114,6 +118,7 @@ impl Shell {
             system,
             fingers: HashMap::new(),
             pointer: None,
+            shot: Shot::default(),
         }
     }
 
@@ -125,10 +130,12 @@ impl Shell {
         self.memory.now = now;
         self.system.now = now;
         let answered = self.system.check_wifi() | self.system.blue.check(now);
+        let leaves = self.shot.check(now);
         let minute = |time: Option<i64>| time.map(|time| time.div_euclid(60));
         let rings = self.system.check_timer(now);
         rings
             || answered
+            || leaves
             || before != wall && (minute(before) != minute(wall) || self.memory.seconds)
     }
 
@@ -225,6 +232,23 @@ impl Shell {
 
     pub fn bluetooth_commands(&mut self) -> Vec<BluetoothCommand> {
         self.system.blue.take(self.system.now)
+    }
+
+    /// A picture of the screen was just taken. Returns a name for its file.
+    pub fn begin_shot(&mut self) -> String {
+        self.shot.begin(self.memory.now);
+        self.memory.feels.push(Feel::Click);
+        shot::name(self.system.wall)
+    }
+
+    /// The picture, made small.
+    pub fn show_shot(&mut self, small: Stamp) {
+        self.shot.show(small);
+    }
+
+    /// Where its file is, or why there is none.
+    pub fn shot_saved(&mut self, result: Result<PathBuf, String>) {
+        self.shot.saved(result);
     }
 
     /// Where the arrow of a mouse is, in points. True if the picture changes with it.
@@ -327,6 +351,7 @@ impl Shell {
         self.fingers.clear();
         self.system.watches_wifi = false;
         (self.system.blue.watched, self.system.blue.looks) = (false, false);
+        self.shot.forget();
         self.memory.let_go(self.memory.now);
         self.stage.lock();
         // No frame comes after this one, so apps hear now that nobody sees them.
@@ -426,6 +451,11 @@ impl Shell {
             Some(name) => (name, true),
             None => (name, false),
         };
+        if let (true, Some(small)) = (name == "shot", shot::pose()) {
+            self.shot.begin(0.0);
+            self.shot.show(small);
+            return self.pose("clock");
+        }
         self.system.dark = dark;
         self.dark.jump(f64::from(u8::from(dark)));
         if name == "alert" {
@@ -438,6 +468,20 @@ impl Shell {
     pub fn touch(&mut self, finger: usize, phase: Phase, x: f32, y: f32, time: f64) {
         self.memory.now = self.memory.now.max(time);
         let (memory, system, stage) = (&mut self.memory, &mut self.system, &mut self.stage);
+        let print = match phase {
+            Phase::Down => self.shot.down(finger, (x, y)),
+            Phase::Move => self.shot.moved(finger, x),
+            Phase::Up => self.shot.up(finger, false, time),
+            Phase::Cancel => self.shot.up(finger, true, time),
+        };
+        match print {
+            Tap::Nothing => {}
+            Tap::Taken => return memory.wake(),
+            Tap::Open(path) => {
+                stage.show_file(&path);
+                return memory.wake();
+            }
+        }
         match phase {
             Phase::Down => {
                 self.fingers.insert(finger, (x, y));
@@ -505,6 +549,7 @@ impl Shell {
                 p.shape(r, Look::paint(rgb(0xFF7A4D, 0.35), 26.0));
             }
         }
+        moving |= self.shot.draw(&mut p, dt);
         if let Some((x, y)) = self.pointer {
             let (x, y) = (x + 7.0, y + 9.0);
             p.icon(x, y, icons::ARROW, 24.0, FOAM);

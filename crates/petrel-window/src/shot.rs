@@ -16,7 +16,7 @@ use crate::folder::Folder;
 use crate::vulkan::{Context, host_buffer};
 
 const SIZE: (u32, u32) = (1440, 3168);
-const STATES: [&str; 64] = [
+const STATES: [&str; 65] = [
     "lock",
     "asking",
     "unlocking",
@@ -60,6 +60,7 @@ const STATES: [&str; 64] = [
     "pairing",
     "pairing-code",
     "pairing-type",
+    "shot",
     "files",
     "files-choose",
     "files-new",

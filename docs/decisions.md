@@ -2,6 +2,10 @@
 
 Newest first. Each entry says what was decided, why, and what it rests on.
 
+## 2027-01-01: Screenshots are files in Pictures
+
+The power key together with volume down saves what was drawn last, read back from the GPU, and not what the display shows: the kernel's display driver would have to be stopped for that. Packing it as PNG happens on a thread of its own. The screen flashes, and a small print of the picture waits in the corner for a few seconds. A tap opens the file, but not past the lock. Like all files it is in memory, and gone after a restart. Seen working in a virtual machine, with virtual keys. Not tested on the phone.
+
 ## 2027-01-01: Android apps run on our own code, in locked processes
 
 The wish was native `.apk` support. Android's own runtime needs its services, SELinux policy, binder and hundreds of megabytes of libraries, which would be Android inside PetrelOS. So `petrel-apk` reads the app's code and does the work of the parts of Android that it calls. Only simple apps work, and each one says what it lacks. Google's libraries and native code are far away.

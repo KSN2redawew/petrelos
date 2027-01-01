@@ -144,14 +144,19 @@ pub fn draw(drawing: &Drawing) -> Result<Vec<u8>> {
             }
         }
     }
+    pack((width as u32, height as u32), &pixels)
+}
+
+/// A PNG file of pixels in red, green and blue.
+pub fn pack((width, height): (u32, u32), pixels: &[u8]) -> Result<Vec<u8>> {
     let mut file = Vec::new();
-    let mut encoder = Encoder::new(&mut file, width as u32, height as u32);
+    let mut encoder = Encoder::new(&mut file, width, height);
     encoder.set_color(ColorType::Rgb);
     encoder.set_depth(BitDepth::Eight);
     encoder.set_compression(Compression::Fast);
     let mut writer = encoder.write_header().map_err(|error| error.to_string())?;
     writer
-        .write_image_data(&pixels)
+        .write_image_data(pixels)
         .and_then(|()| writer.finish())
         .map_err(|error| error.to_string())?;
     Ok(file)

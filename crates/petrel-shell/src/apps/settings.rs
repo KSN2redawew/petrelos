@@ -516,7 +516,7 @@ impl Settings {
         );
         let zone = zone(ui.system.zone);
         ui.p.text(
-            r.x + r.w - 118.0,
+            r.x + r.w - 122.0,
             y + 6.0,
             &zone,
             16.0,
@@ -529,7 +529,7 @@ impl Settings {
             .into_iter()
             .enumerate()
         {
-            let x = r.x + r.w - 84.0 + i as f32 * 50.0;
+            let x = r.x + r.w - 88.0 + i as f32 * 54.0;
             if ui.round(nth(id("zone"), i), (x, y), 40.0, icon, Style::Quiet) {
                 ui.system.zone = (ui.system.zone + by).clamp(-12 * 60, 14 * 60);
             }

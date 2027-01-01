@@ -464,7 +464,7 @@ fn a_cancelled_touch_is_not_a_tap() {
     assert_eq!(phone.showing(), "home");
 }
 
-const POSES: [&str; 44] = [
+const POSES: [&str; 45] = [
     "lock",
     "asking",
     "unlocking",
@@ -508,6 +508,7 @@ const POSES: [&str; 44] = [
     "pairing",
     "pairing-code",
     "pairing-type",
+    "shot",
     "files",
 ];
 

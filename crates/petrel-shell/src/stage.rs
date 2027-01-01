@@ -2,10 +2,12 @@
 //! What is where on the screen: the lock screen, the open apps, the cards of the recent ones, the
 //! controls, and the gestures that lead from one to the other.
 
+use std::path::Path;
+
 use petrel_motion::{Spring, VelocityTracker, project, rubber_band};
 use petrel_render::{Align, Behind, Glass, Look, Painter, Rect, Veil, mix, rgb};
 
-use crate::apps::{self, ALL, APPS, App, CLOCK, SETTINGS, time_left};
+use crate::apps::{self, ALL, APPS, App, CLOCK, FILES, SETTINGS, time_left};
 use crate::controls::{self, Controls, Part};
 use crate::home::{Home, TILE};
 use crate::keyboard::Keyboard;
@@ -493,6 +495,17 @@ impl Stage {
             self.open(i);
             memory.wake();
         }
+    }
+
+    /// Opens the files with this one in front, unless the phone is locked.
+    pub fn show_file(&mut self, path: &Path) {
+        if self.lock.target() == 0.0 {
+            return;
+        }
+        self.pull.release(0.0);
+        self.pull.set_target(0.0);
+        self.apps[FILES].visit(&path.to_string_lossy());
+        self.open(FILES);
     }
 
     /// An app that is not on the home screen any more has no card either.

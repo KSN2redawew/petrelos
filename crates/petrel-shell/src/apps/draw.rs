@@ -318,12 +318,12 @@ impl App for Draw {
                 }
                 let y = bar.y + 82.0;
                 if ui.system.has_files {
-                    self.keep(ui, (bar.x + bar.w - 132.0, y));
+                    self.keep(ui, (bar.x + bar.w - 140.0, y));
                 }
                 let there = |stroke: &&mut Stroke| stroke.shown.target() > 0.0;
                 if ui.round(
                     id("undo"),
-                    (bar.x + bar.w - 82.0, y),
+                    (bar.x + bar.w - 86.0, y),
                     42.0,
                     icons::UNDO,
                     Style::Quiet,
