@@ -140,6 +140,8 @@ struct Ui<'a> {
     /// A finger was there.
     used: bool,
     measuring: Option<Measuring>,
+    /// Since when the picture sinks, because the screen shall go off.
+    sinks: Option<Instant>,
 }
 
 /// While smoothness is measured, a fresh shell is on the screen and the user's own one waits here.
@@ -251,6 +253,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         buttons: Buttons::default(),
         used: false,
         measuring: None,
+        sinks: None,
         arguments,
     };
     if ui.arguments.measure {
@@ -269,8 +272,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         });
         // The screen is off now.
         ui.phone.set_speed(Speed::Rest);
+        let sinks = ui.sinks.take().is_some();
         let end = match result {
             Ok(end) => end,
+            // It was to go off anyway, and then the phone has to be locked.
+            Err(error) if sinks => {
+                println!("the screen failed on its way off: {error}");
+                End::Asleep
+            }
             // Starting this program again would lose everything that is open in it.
             Err(error) => {
                 failures.retain(|at| at.elapsed() < Duration::from_secs(60));
@@ -524,7 +533,7 @@ impl Ui<'_> {
         let mut second = Instant::now();
         let (mut asked, mut measured): (Option<Instant>, Option<Instant>) = (None, None);
         let mut brightness = self.shell.brightness();
-        let mut sinks: Option<Instant> = None;
+        self.sinks = None;
         // The picture that was drawn last.
         let mut newest: Option<usize> = None;
         // It sinks because nobody touched it, not because of the key.
@@ -556,8 +565,8 @@ impl Ui<'_> {
                 }
                 let limit = self.shell.timeout().map(Duration::from_secs);
                 if !self.arguments.play && limit.is_some_and(|limit| touched.elapsed() > limit) {
-                    tired |= sinks.is_none();
-                    sinks.get_or_insert(now);
+                    tired |= self.sinks.is_none();
+                    self.sinks.get_or_insert(now);
                 }
                 if let Some(text) = self.times.second() {
                     stale |= self.shell.set_frames(&text);
@@ -612,12 +621,12 @@ impl Ui<'_> {
             for press in presses {
                 match press {
                     // A second press while it sinks brings it back.
-                    Press::Short if sinks.take().is_some() => {
+                    Press::Short if self.sinks.take().is_some() => {
                         self.shell.rise();
                         touched = now;
                         stale = true;
                     }
-                    Press::Short => (sinks, tired) = (Some(now), false),
+                    Press::Short => (self.sinks, tired) = (Some(now), false),
                     Press::Long => {
                         self.shell.show_power_menu();
                         touched = now;
@@ -633,7 +642,7 @@ impl Ui<'_> {
                 }
             }
             stale |= self.shots.exchange(&mut self.shell);
-            if let Some(since) = sinks {
+            if let Some(since) = self.sinks {
                 if self.shell.is_dark() || since.elapsed() > SINK {
                     return Ok(End::Asleep);
                 }
@@ -652,7 +661,7 @@ impl Ui<'_> {
             }
             if self.fingers_changed() | worked {
                 touched = now;
-                if std::mem::take(&mut tired) && sinks.take().is_some() {
+                if std::mem::take(&mut tired) && self.sinks.take().is_some() {
                     self.shell.rise();
                     stale = true;
                 }
@@ -684,7 +693,7 @@ impl Ui<'_> {
                             stale = true;
                             break;
                         }
-                        Request::ScreenOff => sinks = Some(now),
+                        Request::ScreenOff => self.sinks = Some(now),
                         Request::Restart => return Ok(End::Restart),
                         Request::PowerOff => return Ok(End::PowerOff),
                         Request::Lock => self.shell.lock(),
