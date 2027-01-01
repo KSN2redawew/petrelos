@@ -276,7 +276,7 @@ pub(crate) struct System {
     pub charge: Option<Charge>,
     pub requests: Vec<Request>,
     /// An app that shall be opened at one of its pages.
-    pub visit: Option<(usize, String)>,
+    pub visit: Option<(usize, Option<String>)>,
     /// Seconds on the clock that never jumps.
     pub now: f64,
     /// Wi-Fi as it is shown: what the radio told, and what was just asked of it.

@@ -11,6 +11,7 @@ use crate::apps::{self, ALL, APPS, App, CLOCK, FILES, SETTINGS, time_left};
 use crate::controls::{self, Controls, Part};
 use crate::home::Home;
 use crate::keyboard::Keyboard;
+use crate::notices::{Goal, IN_CONTROLS, ON_LOCK, Scene};
 use crate::system::{Bell, Charge, LIGHTS, Link, Request, System, Timer};
 use crate::taste::CLOCKS;
 use crate::ui::{Feel, Kind, Memory, Style, Theme, Ui, id, nth};
@@ -158,6 +159,11 @@ pub(crate) struct Stage {
     keyboard: Keyboard,
     /// The message at the top that something is over.
     alert: Spring,
+    /// Where a notice leads that was tapped before the passcode was typed.
+    then: Goal,
+    /// How many wrong passcodes were typed in a row, and until when there is no other try.
+    wrong: u32,
+    barred: f64,
     /// What rings, or did last.
     bell: Bell,
     /// The small sign at the top that something still runs.
@@ -198,6 +204,9 @@ fn past(v: f64, room: f64) -> f64 {
 fn scope(i: usize) -> crate::ui::Id {
     nth(id("app"), i)
 }
+
+/// How many wrong passcodes in a row are for free.
+const TRIES: u32 = 5;
 
 /// A small battery and its level, ending at `right`. Returns where it begins.
 fn battery(
@@ -257,6 +266,9 @@ impl Stage {
             controls: Controls::new(),
             keyboard: Keyboard::new(),
             alert: Spring::new(0.0, 0.42, 0.78),
+            then: None,
+            wrong: 0,
+            barred: 0.0,
             bell: Bell::Timer,
             pill: Spring::new(0.0, 0.36, 0.8),
             menu: Spring::new(0.0, 0.36, 1.0),
@@ -281,6 +293,53 @@ impl Stage {
 
     pub fn unlock(&mut self) {
         self.lock.set_target(1.0);
+    }
+
+    /// Goes where a notice leads. With a passcode, that has to be typed first.
+    pub fn follow(&mut self, goal: Goal, system: &mut System) {
+        if self.lock.target() == 1.0 {
+            system.visit = goal;
+        } else if system.passcode.is_some() {
+            self.then = goal;
+            self.pad.release(0.0);
+            self.pad.set_target(1.0);
+        } else {
+            self.lock.release(0.0);
+            self.lock.set_target(1.0);
+            system.visit = goal;
+        }
+    }
+
+    /// Where notices are now.
+    pub fn notices(&self, system: &System) -> Scene {
+        let pull = (self.pull.value() as f32).clamp(0.0, 1.0);
+        let free = self.alert.target() == 0.0 && self.menu.target() == 0.0;
+        if pull > 0.0 || self.pull.target() == 1.0 {
+            return Scene {
+                top: IN_CONTROLS + (self.pull.value() as f32 - 1.0).max(0.0) * 80.0,
+                come: part(pull, 0.45, 1.0),
+                open: free && self.pull.target() == 1.0 && pull > 0.8,
+                banner: false,
+                clears: true,
+            };
+        }
+        let lock = self.lock.value() as f32;
+        let shows = system.taste.tells_locked;
+        let pad = part(self.pad.value() as f32, 0.0, 0.5);
+        let locked = self.lock.target() == 0.0;
+        Scene {
+            top: ON_LOCK,
+            come: if shows {
+                (1.0 - part(lock, 0.08, 0.5))
+                    * (1.0 - pad)
+                    * self.wake.value().clamp(0.0, 1.0) as f32
+            } else {
+                0.0
+            },
+            open: free && shows && locked && self.pad.target() == 0.0,
+            banner: free && !locked,
+            clears: false,
+        }
     }
 
     pub fn launch(&mut self, i: usize) {
@@ -359,6 +418,7 @@ impl Stage {
         self.rise.jump(0.0);
         self.pull.jump(0.0);
         self.menu.jump(0.0);
+        self.then = None;
         self.typed.clear();
         let open = self.opened();
         for (i, window) in self.windows.iter_mut().enumerate() {
@@ -553,7 +613,11 @@ impl Stage {
             memory.wake();
         }
         if let Some((i, page)) = system.visit.take() {
-            self.apps[i].visit(&page);
+            if let Some(page) = page {
+                self.apps[i].visit(&page);
+            }
+            self.pull.release(0.0);
+            self.pull.set_target(0.0);
             self.open(i);
             memory.wake();
         }
@@ -962,6 +1026,7 @@ impl Stage {
             }
             Grip::Pad => {
                 if tapped || vy > 200.0 {
+                    self.then = None;
                     self.pad.set_target(0.0);
                 }
             }
@@ -1358,8 +1423,20 @@ impl Stage {
             let key = nth(controls::PAD, 1);
             ui.p.text(x, 296.0, "Passcode", 19.0, MEDIUM, FOAM, Align::Center);
             controls::dots(ui, key, (x, 334.0), self.typed.len(), FOAM);
-            let pressed = controls::pad(ui, controls::PAD, 382.0, faded(FOAM, 0.16), FOAM);
-            for key in pressed {
+            let wait = self.barred - ui.now();
+            if wait > 0.0 {
+                ui.each_second();
+                let text = format!("Too many tries. Wait {}", time_left(wait));
+                let soft = faded(FOAM, 0.8);
+                ui.p.text(x, 366.0, &text, 15.0, MEDIUM, soft, Align::Center);
+            }
+            let free = ui.to(nth(key, 98), f32::from(u8::from(wait <= 0.0)), 0.3, 1.0);
+            let mut pressed = Vec::new();
+            ui.group((0.0, 0.0), 1.0, (0.0, 0.0), lerp(0.55, 1.0, free), |ui| {
+                pressed = controls::pad(ui, controls::PAD, 382.0, faded(FOAM, 0.16), FOAM);
+            });
+            // Its keys still catch fingers, which would put it away otherwise.
+            for key in pressed.into_iter().filter(|_| wait <= 0.0) {
                 match key {
                     '<' => {
                         self.typed.pop();
@@ -1372,7 +1449,15 @@ impl Stage {
                 if ui.system.passcode.as_ref() == Some(&self.typed) {
                     self.pad.set_target(0.0);
                     self.lock.set_target(1.0);
+                    (self.wrong, self.barred) = (0, 0.0);
+                    ui.system.visit = self.then.take();
                 } else {
+                    self.wrong += 1;
+                    if self.wrong >= TRIES {
+                        // Half a minute, and twice as long after every other wrong one.
+                        let more = (self.wrong - TRIES).min(5);
+                        self.barred = ui.now() + 30.0 * f64::from(1 << more);
+                    }
                     ui.feel(Feel::Heavy);
                     ui.kick(nth(key, 99), 1100.0);
                 }

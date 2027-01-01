@@ -98,6 +98,10 @@ pub(crate) struct Taste {
     pub follows_night: bool,
     /// The wallpaper from a file.
     pub picture: Option<Arc<Photo>>,
+    /// No notice comes in at the top.
+    pub quiet: bool,
+    /// Whether the lock screen shows them.
+    pub tells_locked: bool,
 }
 
 impl Taste {
@@ -116,6 +120,8 @@ impl Taste {
             warm: When::Never,
             follows_night: false,
             picture: None,
+            quiet: false,
+            tells_locked: true,
         }
     }
 

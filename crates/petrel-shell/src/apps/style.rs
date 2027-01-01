@@ -186,6 +186,18 @@ pub(super) fn lock(ui: &mut Ui, message: &mut Writing) {
         ui.system.taste.message.clone_from(&message.text);
     }
     ui.space(14.0);
+    ui.card_of(144.0);
+    let taste = &ui.system.taste;
+    let (tells, quiet) = (taste.tells_locked, taste.quiet);
+    let detail = "What happened while it was locked";
+    if ui.switch(id("tells"), "Show notices", detail, tells) {
+        ui.system.taste.tells_locked = !tells;
+    }
+    let detail = "New notices only wait in the controls";
+    if ui.switch(id("quiet"), "Do not disturb", detail, quiet) {
+        ui.system.taste.quiet = !quiet;
+    }
+    ui.space(14.0);
 }
 
 /// What the screen does to colours.
@@ -231,7 +243,7 @@ pub(super) fn wallpaper(ui: &mut Ui) {
         ui.card(1);
         let sign = Some((icons::PICTURE, rgb(0x2C7F86, 1.0)));
         if ui.link(id("own picture"), sign, "Choose a picture", "") {
-            ui.system.visit = Some((FILES, PICTURES.to_owned()));
+            ui.system.visit = Some((FILES, Some(PICTURES.to_owned())));
         }
         ui.space(14.0);
     }

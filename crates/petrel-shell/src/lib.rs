@@ -15,6 +15,7 @@ mod home;
 mod icons;
 mod keyboard;
 mod meter;
+mod notices;
 mod shot;
 mod stage;
 mod system;
@@ -29,6 +30,7 @@ use std::path::PathBuf;
 use petrel_motion::Spring;
 use petrel_render::{Color, Face, Look, Painter, Paper, Rect, Scene, Text, rgb};
 
+use notices::{Notice, Notices};
 use shot::{Shot, Tap};
 use stage::Stage;
 use system::{Bell, LANDS, System, Timer};
@@ -105,6 +107,7 @@ pub struct Shell {
     /// Where the arrow of a mouse is.
     pointer: Option<(f32, f32)>,
     shot: Shot,
+    notices: Notices,
 }
 
 impl Default for Shell {
@@ -127,6 +130,7 @@ impl Shell {
             fingers: HashMap::new(),
             pointer: None,
             shot: Shot::default(),
+            notices: Notices::new(),
         }
     }
 
@@ -138,10 +142,22 @@ impl Shell {
         self.memory.now = now;
         self.system.now = now;
         let answered = self.system.check_wifi() | self.system.blue.check(now);
-        let leaves = self.shot.check(now);
+        let leaves = self.shot.check(now) | self.notices.check(now);
         let minute = |time: Option<i64>| time.map(|time| time.div_euclid(60));
-        let rings = self.system.check_timer(now)
-            | (self.system.alarms.check(before, wall, now) != alarm::News::Nothing);
+        let alarms = self.system.alarms.check(before, wall, now);
+        if let alarm::News::Missed(minute) = alarms {
+            let at = time::minute(i64::from(minute) * 60, self.system.long_hours);
+            let notice = Notice {
+                about: "alarm",
+                icon: icons::BELL,
+                color: 0xC8503A,
+                title: "Missed alarm".to_owned(),
+                text: format!("It rang at {at}"),
+                goal: Some((apps::CLOCK, Some("alarm".to_owned()))),
+            };
+            self.notices.post(notice, &self.system, false);
+        }
+        let rings = self.system.check_timer(now) | (alarms != alarm::News::Nothing);
         let (was, is) = (taste::is_night(before), taste::is_night(wall));
         if self.system.taste.follows_night && was != is {
             self.system.dark = is;
@@ -177,6 +193,7 @@ impl Shell {
 
     /// True if the picture changes with it.
     pub fn set_charge(&mut self, charge: Option<Charge>) -> bool {
+        self.notices.watch(charge, &self.system);
         std::mem::replace(&mut self.system.charge, charge) != charge
     }
 
@@ -229,7 +246,32 @@ impl Shell {
 
     /// What the radio says about Wi-Fi. True if the picture changes with it.
     pub fn set_wifi(&mut self, wifi: Wifi) -> bool {
-        self.system.tell_wifi(wifi)
+        let joined = |wifi: &Wifi| match &wifi.link {
+            Link::Joined { name, .. } if wifi.present && wifi.on => Some(name.clone()),
+            _ => None,
+        };
+        let before = joined(&self.system.wifi);
+        let changed = self.system.tell_wifi(wifi);
+        let (after, wifi) = (joined(&self.system.wifi), &self.system.wifi);
+        if after.is_some() && before.is_none() {
+            self.notices.withdraw("wifi");
+        }
+        if let (Some(name), None, true) = (
+            before,
+            after,
+            wifi.present && wifi.on && !self.system.watches_wifi,
+        ) {
+            let notice = Notice {
+                about: "wifi",
+                icon: icons::WIFI,
+                color: apps::WIFI_COLOR,
+                title: crate::wifi::name(&name),
+                text: "The Wi-Fi connection is lost".to_owned(),
+                goal: Some((apps::SETTINGS, Some("wifi".to_owned()))),
+            };
+            self.notices.post(notice, &self.system, false);
+        }
+        changed
     }
 
     /// What the radio shall do since the last call. While the page with the networks is open it also
@@ -240,7 +282,41 @@ impl Shell {
 
     /// The same for Bluetooth. Before the first call there is no sign of it.
     pub fn set_bluetooth(&mut self, state: Bluetooth) -> bool {
-        self.system.blue.tell(self.system.now, state)
+        let linked = |state: &Bluetooth| -> Vec<(usize, String)> {
+            let on = state.present && state.is_on();
+            let gadgets = state.gadgets.iter();
+            gadgets
+                .filter(|gadget| on && gadget.link == GadgetLink::Connected)
+                .map(|gadget| (gadget.id, bluetooth::name(gadget)))
+                .collect()
+        };
+        let before = linked(&self.system.blue.state);
+        let began = self.system.blue.state.present;
+        let changed = self.system.blue.tell(self.system.now, state);
+        if self.system.blue.watched || !began {
+            return changed;
+        }
+        let blue = &self.system.blue.state;
+        let after = linked(blue);
+        let on = blue.present && blue.is_on();
+        let differs = |a: &[(usize, String)], b: &[(usize, String)]| {
+            let new = a.iter().find(|one| b.iter().all(|other| other.0 != one.0));
+            new.map(|one| one.1.clone())
+        };
+        let news = (differs(&after, &before).map(|name| (name, "Connected")))
+            .or_else(|| Some((differs(&before, &after).filter(|_| on)?, "Disconnected")));
+        if let Some((title, text)) = news {
+            let notice = Notice {
+                about: "bluetooth",
+                icon: icons::BLUETOOTH,
+                color: apps::BLUETOOTH_COLOR,
+                title,
+                text: text.to_owned(),
+                goal: Some((apps::SETTINGS, Some("bluetooth".to_owned()))),
+            };
+            self.notices.post(notice, &self.system, false);
+        }
+        changed
     }
 
     pub fn bluetooth_commands(&mut self) -> Vec<BluetoothCommand> {
@@ -261,6 +337,18 @@ impl Shell {
 
     /// Where its file is, or why there is none.
     pub fn shot_saved(&mut self, result: Result<PathBuf, String>) {
+        if let Ok(path) = &result {
+            let notice = Notice {
+                about: "shot",
+                icon: icons::PICTURE,
+                color: 0x2C7F86,
+                title: "Screenshot saved".to_owned(),
+                text: files::label(path.file_name().unwrap_or_default()),
+                goal: Some((apps::FILES, Some(path.to_string_lossy().into_owned()))),
+            };
+            // The print in the corner says it already.
+            self.notices.post(notice, &self.system, true);
+        }
         self.shot.saved(result);
     }
 
@@ -277,6 +365,33 @@ impl Shell {
     /// What came of it, and what is still going on. Before the first call there are no files, and
     /// nothing in the shell offers any. True if the picture changes with it.
     pub fn set_files(&mut self, answers: Vec<(Asker, FileAnswer)>, work: Option<Work>) -> bool {
+        let verb = self.system.work.map(|work| work.verb);
+        let over = answers.iter().find_map(|(_, answer)| match answer {
+            FileAnswer::Over(result) => Some(result.clone()),
+            _ => None,
+        });
+        if let (Some(result), Some(verb)) = (over, verb)
+            && self.stage.showing() != "Files"
+        {
+            let (done, not) = match verb {
+                Verb::Copy => ("Copied", "Not copied"),
+                Verb::Move => ("Moved", "Not moved"),
+                Verb::Delete => ("Deleted", "Not deleted"),
+            };
+            let (title, text) = match result {
+                Ok(text) => (done, text.unwrap_or_else(|| "All of it is done".to_owned())),
+                Err(why) => (not, why),
+            };
+            let notice = Notice {
+                about: "files",
+                icon: icons::FOLDER,
+                color: 0x3F6E9A,
+                title: title.to_owned(),
+                text,
+                goal: Some((apps::FILES, None)),
+            };
+            self.notices.post(notice, &self.system, false);
+        }
         self.system.tell_files(answers, work)
     }
 
@@ -288,7 +403,25 @@ impl Shell {
     /// What they did. Before the first call there is nobody who runs any, and nothing in the shell
     /// offers it. True if the picture changes with it.
     pub fn set_android(&mut self, news: Vec<AndroidNews>) -> bool {
-        self.system.android.tell(news)
+        let android = &mut self.system.android;
+        let installs =
+            (android.installs.as_ref()).map(|(slot, guest)| (*slot, guest.info.name.clone()));
+        let changed = android.tell(news);
+        if let Some((slot, name)) = installs.filter(|_| android.installs.is_none())
+            && self.stage.showing() != "Files"
+        {
+            let works = android.failed.is_none();
+            let notice = Notice {
+                about: "install",
+                icon: icons::PACKAGE,
+                color: 0x3B7350,
+                title: name,
+                text: if works { "Installed" } else { "Not installed" }.to_owned(),
+                goal: works.then_some((apps::APPS.len() + slot, None)),
+            };
+            self.notices.post(notice, &self.system, false);
+        }
+        changed
     }
 
     /// Tells that the phone has a motor that works.
@@ -368,6 +501,7 @@ impl Shell {
         self.system.watches_wifi = false;
         (self.system.blue.watched, self.system.blue.looks) = (false, false);
         self.shot.forget();
+        self.notices.rest();
         self.memory.let_go(self.memory.now);
         self.stage.lock();
         // No frame comes after this one, so apps hear now that nobody sees them.
@@ -511,10 +645,63 @@ impl Shell {
                 self.system.alarms.list.push(alarm);
             }
         }
+        if let Some(rest) = name.strip_prefix("told-") {
+            let known = self.pose(rest);
+            self.pose_notices();
+            return known;
+        }
         if name == "alarm-rings" {
             self.system.alarms.rings = Some((405, -0.6));
         }
         self.stage.pose(name, &mut self.memory, &mut self.system)
+    }
+
+    /// Made up, for pictures.
+    fn pose_notices(&mut self) {
+        let example = |about, icon, color, title: &str, text: &str| Notice {
+            about,
+            icon,
+            color,
+            title: title.to_owned(),
+            text: text.to_owned(),
+            goal: Some((apps::CLOCK, None)),
+        };
+        for notice in [
+            example(
+                "wifi",
+                icons::WIFI,
+                apps::WIFI_COLOR,
+                "Example",
+                "The Wi-Fi connection is lost",
+            ),
+            example(
+                "shot",
+                icons::PICTURE,
+                0x2C7F86,
+                "Screenshot saved",
+                "Screenshot 31 December 19.14.png",
+            ),
+            example(
+                "alarm",
+                icons::BELL,
+                0xC8503A,
+                "Missed alarm",
+                "It rang at 06:45",
+            ),
+            example(
+                "battery",
+                icons::BATTERY,
+                0x3B7350,
+                "Battery full",
+                "100%. It can come off the cable",
+            ),
+        ] {
+            self.notices.post(notice, &self.system, false);
+        }
+        for _ in 0..200 {
+            let scene = self.stage.notices(&self.system);
+            self.notices.advance(0.01, scene);
+        }
     }
 
     /// A finger, by its number, in points.
@@ -532,6 +719,21 @@ impl Shell {
             Tap::Taken => return memory.wake(),
             Tap::Open(path) => {
                 stage.show_file(&path);
+                return memory.wake();
+            }
+        }
+        let notice = match phase {
+            Phase::Down => self.notices.down(finger, (x, y), time),
+            Phase::Move => self.notices.moved(finger, (x, y)),
+            Phase::Up => self.notices.up(finger, false, time),
+            Phase::Cancel => self.notices.up(finger, true, time),
+        };
+        match notice {
+            notices::Tap::Nothing => {}
+            notices::Tap::Taken => return memory.wake(),
+            notices::Tap::Passed(from, since) => stage.down(memory, system, finger, from, since),
+            notices::Tap::Open(goal) => {
+                stage.follow(goal, system);
                 return memory.wake();
             }
         }
@@ -576,6 +778,8 @@ impl Shell {
         }
         moving |= self.stage.advance(dt, &self.system);
         self.stage.end_closed(&mut self.memory);
+        let scene_of_notices = self.stage.notices(&self.system);
+        moving |= self.notices.advance(dt, scene_of_notices);
 
         let taste = &self.system.taste;
         let warm = taste.warm.now(self.system.wall);
@@ -607,6 +811,8 @@ impl Shell {
             self.stage.front(&mut p, memory, system, theme);
         }
         self.stage.after(memory, system);
+        self.notices.draw(&mut p, system.long_hours);
+        self.notices.draw_banner(&mut p);
         if system.watches_wifi && !watched {
             system.next_scan = 0.0;
         }

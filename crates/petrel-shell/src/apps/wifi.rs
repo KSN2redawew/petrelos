@@ -475,7 +475,7 @@ fn network(ui: &mut Ui, key: Id, r: Rect, network: &Network, line: bool) -> bool
 }
 
 /// The colour of the row that leads here.
-pub(super) const COLOR: u32 = 0x1F7A8C;
+pub(crate) const COLOR: u32 = 0x1F7A8C;
 
 #[cfg(test)]
 mod tests {

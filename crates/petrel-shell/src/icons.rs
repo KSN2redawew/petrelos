@@ -151,3 +151,7 @@ pub const HOME: Icon = line(
 /// A bell.
 pub const BELL: Icon =
     line("M6.500 16.500v-6a5.500 5.500 0 0 1 11 0v6l1.800 2H4.700zM10.300 21.200h3.400");
+/// A battery.
+pub const BATTERY: Icon = line(
+    "M5 7.500h11.500a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2zM21.300 10.500v3M6.500 11v2",
+);

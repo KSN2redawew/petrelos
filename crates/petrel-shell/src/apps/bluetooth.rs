@@ -11,7 +11,7 @@ use crate::wifi::{fit, plain};
 use crate::{BOLD, MARGIN, MEDIUM, REGULAR, WIDTH, controls, lerp};
 
 /// The colour of the row that leads here.
-pub(super) const COLOR: u32 = 0x3A62A8;
+pub(crate) const COLOR: u32 = 0x3A62A8;
 const ROW: f32 = 68.0;
 const LIST: Id = id("gadget");
 const PAD: Id = id("pairing pad");

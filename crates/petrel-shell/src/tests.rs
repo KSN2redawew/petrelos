@@ -69,6 +69,16 @@ impl Phone {
         );
     }
 
+    /// Types a passcode on the lock screen.
+    pub fn enter(&mut self, code: &str) {
+        for digit in code.bytes().map(|digit| usize::from(digit - b'0')) {
+            let i = if digit == 0 { 10 } else { digit - 1 };
+            let x = WIDTH / 2.0 + ((i % 3) as f32 - 1.0) * 106.0;
+            self.tap((x, 382.0 + 41.0 + (i / 3) as f32 * 98.0));
+            self.frames(30);
+        }
+    }
+
     /// What rings never rests.
     pub fn rest_while_ringing(&mut self) {
         self.frames(150);
@@ -1652,4 +1662,117 @@ fn an_alarm_is_set_rings_and_comes_back() {
     phone.tap((WIDTH - 90.0, 108.0));
     phone.rest();
     assert!(!phone.shell.rings() && !phone.shell.system.alarms.list[0].on);
+}
+
+fn charge(percent: u8, charging: bool) -> Option<Charge> {
+    Some(Charge { percent, charging })
+}
+
+#[test]
+fn a_notice_comes_waits_and_leads_somewhere() {
+    let mut phone = Phone::new("home");
+    phone.shell.set_charge(charge(16, false));
+    phone.rest();
+    assert!(phone.shell.notices.is_empty());
+    phone.shell.set_charge(charge(15, false));
+    phone.rest();
+    assert_eq!(phone.shell.notices.banner(), Some("Battery low"));
+    // It stands still without a single frame, and then it leaves.
+    phone.now += 5.0;
+    phone
+        .shell
+        .set_time(phone.now, Some(1_798_744_500 + phone.now as i64));
+    phone.rest();
+    assert_eq!(phone.shell.notices.banner(), None);
+    assert_eq!(phone.shell.notices.titles(), ["Battery low"]);
+    // The same news twice is one notice, and the cable takes it away.
+    phone.shell.set_charge(charge(5, false));
+    assert_eq!(phone.shell.notices.titles(), ["Battery almost empty"]);
+    phone.shell.set_charge(charge(6, true));
+    assert!(phone.shell.notices.is_empty());
+
+    let path = PathBuf::from("/home/Pictures/Example.png");
+    phone.shell.shot_saved(Ok(path));
+    phone.rest();
+    assert_eq!(phone.shell.notices.banner(), None);
+    phone.swipe((200.0, 10.0), (200.0, 500.0), 0.2);
+    phone.rest();
+    assert_eq!(phone.showing(), "controls");
+    phone.tap((WIDTH / 2.0, notices::IN_CONTROLS + 20.0));
+    phone.rest();
+    assert_eq!(phone.showing(), "Files");
+    assert!(phone.shell.notices.is_empty());
+}
+
+#[test]
+fn notices_are_thrown_aside_or_cleared() {
+    let mut phone = Phone::new("told-controls");
+    phone.rest();
+    assert_eq!(phone.shell.notices.titles().len(), 4);
+    let y = notices::IN_CONTROLS + 20.0;
+    phone.swipe((100.0, y), (330.0, y), 0.15);
+    phone.rest();
+    assert_eq!(phone.shell.notices.titles().len(), 3);
+    assert_eq!(phone.showing(), "controls");
+    // Pulling up at one puts the controls away.
+    phone.swipe((200.0, y + 90.0), (200.0, 20.0), 0.15);
+    phone.rest();
+    assert_eq!(phone.showing(), "home");
+    phone.swipe((200.0, 10.0), (200.0, 500.0), 0.2);
+    phone.rest();
+    phone.tap((WIDTH - MARGIN - 36.0, notices::IN_CONTROLS - 24.0));
+    phone.rest();
+    assert!(phone.shell.notices.is_empty());
+}
+
+#[test]
+fn a_notice_on_the_lock_screen_asks_for_the_passcode() {
+    let mut phone = Phone::new("told-lock");
+    phone.shell.system.passcode = Some("2580".to_owned());
+    phone.rest();
+    phone.tap((WIDTH / 2.0, notices::ON_LOCK + 20.0));
+    phone.rest();
+    assert_eq!(phone.showing(), "passcode");
+    phone.enter("2580");
+    phone.rest();
+    assert_eq!(phone.showing(), "Clock");
+    // A swipe up that begins on a notice unlocks as anywhere else.
+    phone.shell.system.passcode = None;
+    phone.shell.lock();
+    phone.rest();
+    let y = notices::ON_LOCK + 30.0;
+    phone.swipe((200.0, y), (200.0, y - 260.0), 0.12);
+    phone.rest();
+    assert_eq!(phone.showing(), "Clock");
+}
+
+#[test]
+fn wrong_passcodes_have_to_wait() {
+    let mut phone = Phone::new("lock");
+    phone.shell.system.passcode = Some("2580".to_owned());
+    phone.swipe((200.0, 700.0), (200.0, 300.0), 0.12);
+    phone.rest();
+    for _ in 0..5 {
+        phone.enter("1111");
+        phone.rest();
+    }
+    phone.enter("2580");
+    phone.rest();
+    assert_eq!(
+        phone.showing(),
+        "passcode",
+        "nothing counts for half a minute"
+    );
+    // Neither does switching the screen off help.
+    phone.shell.lock();
+    phone.swipe((200.0, 700.0), (200.0, 300.0), 0.12);
+    phone.rest();
+    phone.enter("2580");
+    phone.rest();
+    assert_eq!(phone.showing(), "passcode");
+    phone.now += 31.0;
+    phone.frames(60);
+    phone.enter("2580");
+    phone.rest();
+    assert_eq!(phone.showing(), "home");
 }

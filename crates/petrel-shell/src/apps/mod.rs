@@ -31,7 +31,9 @@ use crate::taste::{GLASS, Paint};
 use crate::ui::Ui;
 use crate::{FOAM, faded, icons};
 
+pub(crate) use bluetooth::COLOR as BLUETOOTH_COLOR;
 pub(crate) use clock::left as time_left;
+pub(crate) use wifi::COLOR as WIFI_COLOR;
 
 pub(crate) trait App {
     /// Draws the app and answers touches. The page is `WIDTH` by `HEIGHT` points; the top 48 belong to
