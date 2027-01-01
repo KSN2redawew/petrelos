@@ -298,7 +298,10 @@ fn main() -> Result<(), Box<dyn Error>> {
                 println!("{}", ui.times.summary());
                 ui.shell.lock();
                 ui.shell.wake();
-                if !ui.asleep()? {
+                ui.phone.set_lit(false);
+                let on = ui.asleep()?;
+                ui.phone.set_lit(true);
+                if !on {
                     break End::Finished;
                 }
             }
