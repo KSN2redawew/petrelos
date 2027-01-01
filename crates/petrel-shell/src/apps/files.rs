@@ -2,10 +2,11 @@
 //! Files: folders, what is in them, and everything that can be done with it. What it shows was read
 //! by somebody else, on another thread (`crate::files`), so it draws on while it waits.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use petrel_motion::Spring;
 use petrel_render::{Align, Color, Icon, Look, Rect, rgb};
 
 use crate::android::AndroidCommand;
@@ -58,6 +59,7 @@ struct Folder {
     waits: Option<u64>,
     /// Something changed since it was read.
     stale: bool,
+    before: Option<Before>,
 }
 
 struct About {
@@ -202,6 +204,42 @@ fn these(paths: &[PathBuf]) -> String {
     }
 }
 
+/// How a folder looked before something in it changed, so that its lines slide to their new places.
+struct Before {
+    places: HashMap<OsString, usize>,
+    /// Those that are gone: where they were, and what was written there.
+    gone: Vec<(usize, FileKind, (String, String))>,
+    count: usize,
+    /// From 1 to 0 on the way.
+    way: Spring,
+}
+
+impl Before {
+    /// None if all of them are where they were.
+    fn new(old: &Listing, written: &[Option<(String, String)>], new: &Listing) -> Option<Self> {
+        let same = |(a, b): (&FileEntry, &FileEntry)| a.name == b.name;
+        let equal = old.entries.len() == new.entries.len()
+            && old.entries.iter().zip(&new.entries).all(same);
+        if equal || old.folder != new.folder || old.entries.is_empty() {
+            return None;
+        }
+        let there: HashSet<&OsString> = new.entries.iter().map(|entry| &entry.name).collect();
+        let gone = old.entries.iter().zip(written).enumerate();
+        let gone = gone.filter(|(_, (entry, _))| !there.contains(&entry.name));
+        let mut way = Spring::new(1.0, 0.36, 1.0);
+        way.set_target(0.0);
+        let names = old.entries.iter().enumerate();
+        Some(Self {
+            places: names.map(|(i, entry)| (entry.name.clone(), i)).collect(),
+            gone: gone
+                .filter_map(|(i, (entry, written))| Some((i, entry.kind, written.clone()?)))
+                .collect(),
+            count: old.entries.len(),
+            way,
+        })
+    }
+}
+
 impl Folder {
     fn new(key: u64, path: PathBuf) -> Self {
         Self {
@@ -213,6 +251,7 @@ impl Folder {
             written_for: (None, 0, true),
             waits: None,
             stale: true,
+            before: None,
         }
     }
 
@@ -224,6 +263,8 @@ impl Folder {
         self.waits = None;
         match listing {
             Ok(listing) => {
+                let old = self.listing.as_ref();
+                self.before = old.and_then(|old| Before::new(old, &self.written, &listing));
                 self.path.clone_from(&listing.folder);
                 self.written = vec![None; listing.entries.len()];
                 self.listing = Some(listing);
@@ -655,7 +696,19 @@ impl Files {
             return;
         };
 
-        let all = listing.entries.len() as f32 * ROW;
+        let (dt, before) = (ui.dt(), &mut folder.before);
+        let left = before.as_mut().map_or(0.0, |before| {
+            before.way.advance(dt);
+            before.way.value().clamp(0.0, 1.0) as f32
+        });
+        if left > 0.001 {
+            ui.keep_moving();
+        } else {
+            *before = None;
+        }
+        let count = listing.entries.len();
+        let was = before.as_ref().map_or(count, |before| before.count);
+        let all = lerp(count as f32, was as f32, left) * ROW;
         let card = Rect::new(MARGIN - 4.0, ui.y, WIDTH - MARGIN * 2.0 + 8.0, all);
         ui.p.shape(card, Look::paint(t.card, 24.0));
         // Only what is seen is drawn, however many there are.
@@ -664,9 +717,36 @@ impl Files {
         let seen = (HEIGHT / ROW) as usize + 2;
         let mut tapped = None;
         let mut held = None;
+        for (i, kind, (name, detail)) in before.iter().flat_map(|before| &before.gone) {
+            let r = Rect::new(card.x, card.y + *i as f32 * ROW, card.w, ROW);
+            if *i < first || *i > first + seen {
+                continue;
+            }
+            let row = Row {
+                name,
+                detail,
+                kind: *kind,
+                chosen: None,
+                dim: false,
+                line: false,
+            };
+            let deaf = std::mem::replace(&mut ui.deaf, true);
+            let opacity = (left * 2.0 - 1.0).max(0.0);
+            ui.group((0.0, 0.0), 1.0, (0.0, 0.0), opacity, |ui| {
+                row.show(ui, nth(nth(page, 6), *i), r);
+            });
+            ui.deaf = deaf;
+        }
         for (i, entry) in listing.entries.iter().enumerate().skip(first).take(seen) {
-            let r = Rect::new(card.x, card.y + i as f32 * ROW, card.w, ROW);
-            let key = nth(nth(page, 5), i);
+            let place = before.as_ref().map(|before| before.places.get(&entry.name));
+            let (by, seen) = match place {
+                // From far away it starts close by.
+                Some(Some(&was)) => ((was as f32 - i as f32).clamp(-12.0, 12.0) * left, 1.0),
+                Some(None) => (0.0, 1.0 - left),
+                None => (0.0, 1.0),
+            };
+            let r = Rect::new(card.x, card.y + (i as f32 + by) * ROW, card.w, ROW);
+            let key = nth(nth(page, 5), crate::flow::key(&entry.name) as usize);
             let chosen = match &self.chosen {
                 Some((_, names)) if chooses => Some(names.contains(&entry.name)),
                 _ => None,
@@ -690,7 +770,10 @@ impl Files {
                 line: i > 0,
             };
             let names_only = listing.zone == Zone::Names;
-            let (tap, long) = row.show(ui, key, r);
+            let (mut tap, mut long) = (false, false);
+            ui.group((0.0, 0.0), 1.0, (0.0, 0.0), seen, |ui| {
+                (tap, long) = row.show(ui, key, r);
+            });
             if tap && !dim {
                 tapped = Some(i);
             }

@@ -705,6 +705,11 @@ impl<'a, 'p> Ui<'a, 'p> {
         self.memory.dt
     }
 
+    /// Counts the frames.
+    pub fn frame(&self) -> u64 {
+        self.memory.frame
+    }
+
     /// Asks for another frame after this one.
     pub fn keep_moving(&mut self) {
         self.memory.moving = true;
@@ -989,16 +994,15 @@ impl<'a, 'p> Ui<'a, 'p> {
 
     /// Moves just far enough that a part of the page can be seen, above the keyboard.
     pub fn scroll_into_view(&mut self, id: Id, top: f32, bottom: f32) {
-        let own = self.own(id);
         let end = HEIGHT - crate::keyboard::TALL;
+        let (least, most) = (bottom - end + 12.0, top - 100.0);
+        let own = self.own(id);
         if let Some(scroll) = self.memory.scrolls.get_mut(&own)
             && !scroll.held
         {
             let now = scroll.offset as f32;
-            let wanted = now.clamp(
-                (bottom - end + 12.0).max(0.0),
-                (top - 100.0).max(0.0).max(bottom - end + 12.0),
-            );
+            let least = least.max(0.0);
+            let wanted = now.clamp(least, most.max(least));
             if wanted != now {
                 scroll.most = scroll.most.max(f64::from(wanted));
                 scroll.edge.jump(scroll.offset);
@@ -1008,6 +1012,18 @@ impl<'a, 'p> Ui<'a, 'p> {
                 self.memory.moving = true;
             }
         }
+    }
+
+    /// Goes down with what grows at the end of a part that scrolls. False if a finger wants to go
+    /// somewhere else.
+    pub fn scroll_along(&mut self, id: Id, bottom: f32) -> bool {
+        let own = self.own(id);
+        let Some(scroll) = self.memory.scrolls.get_mut(&own).filter(|own| !own.held) else {
+            return false;
+        };
+        scroll.offset = scroll.offset.max(f64::from(bottom) - scroll.view);
+        scroll.velocity = 0.0;
+        true
     }
 
     /// Forgets how far a page that is gone was scrolled.

@@ -13,6 +13,7 @@ mod controls;
 mod events;
 mod files;
 mod find;
+mod flow;
 mod home;
 mod icons;
 mod keep;

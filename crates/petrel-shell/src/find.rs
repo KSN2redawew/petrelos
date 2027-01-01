@@ -6,6 +6,7 @@ use petrel_render::{Align, Glass, Icon, Look, Rect, rgb};
 
 use crate::apps::notes::Writing;
 use crate::apps::{self, ALL, APPS, App, CALCULATOR, CALENDAR, NOTES, SETTINGS, line};
+use crate::flow::{Flow, key};
 use crate::notices::Goal;
 use crate::system::System;
 use crate::ui::{Feel, Id, Kind, Ui, id, nth};
@@ -130,11 +131,13 @@ const PAGES: [(&str, &str, &str, Icon, u32); 15] = [
     ),
 ];
 
+#[derive(Clone)]
 enum Sign {
     App(usize),
     Icon(Icon, u32),
 }
 
+#[derive(Clone)]
 struct Hit {
     sign: Sign,
     title: String,
@@ -142,6 +145,16 @@ struct Hit {
     goal: Goal,
     /// Lower is better.
     rank: u32,
+}
+
+impl Hit {
+    fn key(&self) -> u64 {
+        match &self.goal {
+            // A sum stays where it is while it grows.
+            Some((CALCULATOR, Some(_))) => 1,
+            goal => key((goal, &self.title)),
+        }
+    }
 }
 
 /// How well a name fits what was typed: at its beginning, at that of a word, or anywhere. Every word
@@ -244,6 +257,7 @@ fn search(system: &System, all: &[Box<dyn App>], typed: &str) -> Vec<Hit> {
 #[derive(Default)]
 pub(crate) struct Find {
     pub typed: Writing,
+    rows: Flow<Hit>,
 }
 
 impl Find {
@@ -287,16 +301,28 @@ impl Find {
         let area = Rect::new(0.0, TOP, WIDTH, ui.bottom() - TOP);
         let empty = self.typed.text.trim().is_empty();
         ui.scroll(id("find list"), area, |ui, _| {
+            let mut tall = 0.0;
             if empty {
-                return grid(ui, &mut goal);
+                let come = ui.to(id("find all"), 1.0, 0.3, 1.0);
+                ui.group((0.0, 0.0), 1.0, (0.0, 0.0), come, |ui| {
+                    tall = grid(ui, &mut goal)
+                });
+                return tall;
             }
-            if hits.is_empty() {
+            let none = ui.to(
+                id("find none"),
+                f32::from(u8::from(hits.is_empty())),
+                0.3,
+                1.0,
+            );
+            ui.group((0.0, (1.0 - none) * 10.0), 1.0, (0.0, 0.0), none, |ui| {
                 let soft = faded(FOAM, 0.75);
                 let text = "Nothing like this on the phone";
                 ui.p.text(WIDTH / 2.0, 70.0, text, 17.0, MEDIUM, soft, Align::Center);
-                return 100.0;
-            }
-            rows(ui, &hits, &mut goal)
+            });
+            self.rows
+                .set(ui, hits.iter().map(|hit| (hit.key(), hit.clone())));
+            rows(ui, &mut self.rows, &mut goal).max(100.0)
         });
         goal
     }
@@ -329,18 +355,26 @@ fn grid(ui: &mut Ui, goal: &mut Goal) -> f32 {
     all.len().div_ceil(4) as f32 * 104.0 + 20.0
 }
 
-fn rows(ui: &mut Ui, hits: &[Hit], goal: &mut Goal) -> f32 {
-    let card = Rect::new(LEFT, 0.0, WIDE, hits.len() as f32 * ROW);
-    ui.p.shape(card, Look::glass(GLASS, 26.0, Glass::OfVeil));
-    for (i, hit) in hits.iter().enumerate() {
-        let r = Rect::new(LEFT, i as f32 * ROW, WIDE, ROW);
-        let key = nth(id("find row"), i);
-        ui.hot(key, r, Kind::Tap);
-        if ui.tapped(key).is_some() {
-            goal.clone_from(&hit.goal);
-            ui.feel(Feel::Tick);
+fn rows(ui: &mut Ui, flow: &mut Flow<Hit>, goal: &mut Goal) -> f32 {
+    let all = flow.arrange(ui, 0.0, |_, _| ROW);
+    if all > 1.0 {
+        let card = Rect::new(LEFT, 0.0, WIDE, all);
+        ui.p.shape(
+            card,
+            Look::glass(GLASS, 26.0_f32.min(all / 2.0), Glass::OfVeil),
+        );
+    }
+    flow.draw(ui, |ui, hit, at, r| {
+        let r = Rect::new(LEFT, r.y, WIDE, r.h);
+        if at.is_some() {
+            let key = nth(id("find row"), hit.key() as usize);
+            ui.hot(key, r, Kind::Tap);
+            if ui.tapped(key).is_some() {
+                goal.clone_from(&hit.goal);
+                ui.feel(Feel::Tick);
+            }
+            ui.row_light(key, r);
         }
-        ui.row_light(key, r);
         let y = r.center().1;
         let sign = Rect::new(r.x + 14.0, y - 19.0, 38.0, 38.0);
         match hit.sign {
@@ -361,8 +395,8 @@ fn rows(ui: &mut Ui, hits: &[Hit], goal: &mut Goal) -> f32 {
         let detail = fit(ui.p, &hit.detail, 14.0, MEDIUM, wide);
         let soft = faded(FOAM, 0.7);
         ui.p.text(x, y + 17.0, &detail, 14.0, MEDIUM, soft, Align::Left);
-    }
-    card.h + 20.0
+    });
+    all + 20.0
 }
 
 /// How far a finger pulls until the page is all there.
