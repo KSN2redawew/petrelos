@@ -194,6 +194,12 @@ fn stop(name: &str) {
     }
 }
 
+/// Holds the interface where it is, so that it switches nothing on any more while the phone restarts.
+/// The last picture stays on the screen.
+pub fn freeze_interface() {
+    signal(&mut state(), interface::PROGRAM, Signal::STOP);
+}
+
 /// Returns the program if it runs.
 fn signal<'a>(state: &'a mut State, name: &str, signal: Signal) -> Option<&'a mut Program> {
     let program = state.programs.iter_mut().find(|p| p.name == name)?;

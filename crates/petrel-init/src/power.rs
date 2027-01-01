@@ -174,8 +174,10 @@ fn darken() {
 
 /// No sync: nothing is mounted from storage, and there must be nothing to write.
 fn finish(command: RebootCommand) -> ! {
-    darken();
+    // It could switch the light on again, so it has to stand still before the light goes off.
+    crate::start::freeze_interface();
     flush_caches();
+    darken();
     loop {
         if let Err(error) = reboot(command) {
             log!("reboot: {error}");
