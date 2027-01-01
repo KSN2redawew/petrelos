@@ -25,7 +25,7 @@ cargo build --release -p petrel-init --target aarch64-unknown-linux-musl --featu
 ## Layout
 
 - `crates/petrel-init`: PID 1. The `dev` feature adds the USB development channel. `start.rs` runs what the image brings.
-- `crates/petrel-image`: puts PetrelOS into a prebuilt kernel `Image` and packs a boot image.
+- `crates/petrel-image`: puts PetrelOS into a prebuilt kernel `Image` and packs a boot image. `mine` does it with the firmware of the phone on the cable.
 - `crates/petrel-motion`: springs, finger speed and soft edges. No clock, no drawing.
 - `crates/petrel-render`: draws with Vulkan. After changing a shader, run `tools/shaders.sh` and commit the `.spv` files. `plan.rs` decides what is blurred and what is kept, and needs no GPU.
 - `crates/petrel-shell`: lock screen, home, recent apps, controls and all apps. `stage.rs` has the gestures, `ui.rs` the toolkit, `apps/` one file for each app.
@@ -42,6 +42,7 @@ cargo build --release -p petrel-init --target aarch64-unknown-linux-musl --featu
 - `crates/petrel-bluetooth`: starts the Bluetooth chip, pairs, and makes keyboards, mice and game controllers work. `petrel-ui` connects it to the shell if the chip and its firmware are there. `tools/bluetooth-test.sh` tests it, only in a virtual machine.
 - `crates/petrel-torch`: the camera light. Whoever restarts the phone switches it off first.
 - `crates/petrel-gpu-demo`: test program for the GPU. `tools/package-gpu.sh` packs it for the phone.
+- `kit/`: the guide in the kit for users, which `.github/workflows/kit.yml` puts together. No firmware may get into it.
 - `boot/`: which kernel modules an image has, which it must never have, and what it starts by itself.
 
 ## State

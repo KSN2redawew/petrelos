@@ -70,8 +70,10 @@ jobs:
           sed 's/$/\r/' kit/README.txt > all/README.txt
           echo 'Put .apk files here.' > all/apps/README.txt
           # None of these may ever be in it.
-          ! find all -iname '*.mbn' -o -iname 'gen8*' -o -iname 'adsp*' -o -iname 'amss*' -o -iname 'brhbt*' \
-            -o -iname 'bdwlan*' | grep .
+          if find all -iname '*.mbn' -o -iname 'gen8*' -o -iname 'adsp*' -o -iname 'amss*' -o -iname 'brhbt*' \
+            -o -iname 'bdwlan*' | grep .; then
+            echo '::error::there is firmware in the kit'; exit 1
+          fi
           cp -r all linux; cp -r all windows
           install -m 755 program-linux/petrel-image linux/petrelos
           cp program-windows/petrel-image.exe windows/petrelos.exe
