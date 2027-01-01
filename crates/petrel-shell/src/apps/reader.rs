@@ -18,7 +18,7 @@ const WIDE: f32 = WIDTH - MARGIN * 2.0;
 /// Where a page begins, below the bar with its address.
 const TOP: f32 = 112.0;
 /// So much text is broken into lines in one frame.
-const STEP: usize = 24_000;
+const STEP: usize = 8_000;
 /// How far outside of the screen pictures are asked for already.
 const NEAR: f32 = 700.0;
 /// A taller picture is made smaller.
@@ -44,10 +44,35 @@ struct Laid {
     lines: Vec<Line>,
 }
 
+/// How wide each letter is, at a size of 1.
+#[derive(Default)]
+struct Widths {
+    /// Those that most of a page is made of are found without a search.
+    plain: Vec<(Face, [f32; 128])>,
+    others: HashMap<(Face, char), f32>,
+}
+
+impl Widths {
+    fn of(&mut self, p: &mut Painter, face: Face, letter: char) -> f32 {
+        let mut measure = |letter: char| p.width(letter.encode_utf8(&mut [0; 4]), 1.0, face);
+        if !letter.is_ascii() {
+            let wide = self.others.entry((face, letter));
+            return *wide.or_insert_with(|| measure(letter));
+        }
+        let known = self.plain.iter().find(|(own, _)| *own == face);
+        if let Some((_, all)) = known {
+            return all[letter as usize];
+        }
+        let all = std::array::from_fn(|i| measure(i as u8 as char));
+        self.plain.push((face, all));
+        all[letter as usize]
+    }
+}
+
 pub(super) struct Reader {
     pub page: WebPage,
     laid: Vec<Laid>,
-    widths: HashMap<(Face, char), f32>,
+    widths: Widths,
     /// Menus and the like are shown, too.
     pub whole: bool,
     /// Much of it is in letters that have no shape here.
@@ -173,7 +198,7 @@ impl Reader {
             foreign: (known as f32) < all as f32 * ENOUGH,
             page,
             laid: Vec::new(),
-            widths: HashMap::new(),
+            widths: Widths::default(),
             whole: false,
             goal: None,
         }
@@ -205,7 +230,10 @@ impl Reader {
     fn lay(&mut self, p: &mut Painter, pictures: &Pictures) -> bool {
         let goal = self.goal;
         let far = |reader: &Self| match goal {
-            Some(Goal::Block(at)) => reader.laid.len() > at && reader.bottom() > HEIGHT,
+            Some(Goal::Block(at)) => {
+                let top = reader.laid.get(at).map(|laid| laid.top);
+                top.is_some_and(|top| reader.bottom() > top + HEIGHT)
+            }
             Some(Goal::Offset(offset)) => reader.bottom() > offset + HEIGHT,
             None => true,
         };
@@ -215,8 +243,10 @@ impl Reader {
             let block = &mut self.page.blocks[at];
             for run in &mut block.runs {
                 done += run.text.len() + 20;
-                // Signs without a shape would all look the same.
-                (run.text).retain(|c| c == '\n' || p.has(c) || c.is_alphanumeric());
+                if !run.text.is_ascii() {
+                    // Signs without a shape would all look the same.
+                    (run.text).retain(|c| c == '\n' || p.has(c) || c.is_alphanumeric());
+                }
             }
             let block = &self.page.blocks[at];
             let style = style(block);
@@ -233,10 +263,7 @@ impl Reader {
                 _ => {
                     let lines = lines(&block.runs, most, |run, c| {
                         let face = face_of(run, &style);
-                        let wide = widths.entry((face, c));
-                        let wide =
-                            wide.or_insert_with(|| p.width(c.encode_utf8(&mut [0; 4]), 1.0, face));
-                        *wide * style.size + loose
+                        widths.of(p, face, c) * style.size + loose
                     });
                     (style.gap, lines.len() as f32 * style.step, lines)
                 }

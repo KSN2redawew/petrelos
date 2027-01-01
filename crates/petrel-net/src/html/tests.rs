@@ -101,6 +101,16 @@ fn lists_quotes_tables_and_code() {
 }
 
 #[test]
+fn a_number_belongs_to_the_text_after_it() {
+    let html = "<table><tr><td>1.<td><div><a href=x>a</a></div><td>b</table>";
+    assert_eq!(show(html), ["  1. [a](https://example.com/a/x)", "b"]);
+    assert_eq!(
+        show("<p>1.<p>2.<h1>c</h1><p>3.<ul><li>d</ul>4."),
+        ["1.", "2.", "# c", "3.", "  - d", "4."]
+    );
+}
+
+#[test]
 fn links_lead_to_the_web_and_nowhere_else() {
     let html = "<a href=x>1</a> <a href='//other.org/y?a=1&b=2'>2</a> <a href=#z>3</a>
         <a href='javascript:x()'>4</a> <a href='mailto:a@b.c'>5</a> <a href='file:///etc'>6</a>

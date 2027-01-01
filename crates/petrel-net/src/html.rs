@@ -77,6 +77,8 @@ struct Reader {
     cell: bool,
     /// The sign of a list item that has no text yet.
     sign: Option<String>,
+    /// That sign was text on the page, and not a list of its own.
+    numbered: bool,
     scripts: bool,
     /// The page says that another one comes soon.
     turn: Option<Url>,
@@ -112,6 +114,7 @@ pub fn read(html: &str, url: &Url) -> Readable {
         space: false,
         cell: false,
         sign: None,
+        numbered: false,
         scripts: false,
         turn: None,
     };
@@ -248,6 +251,9 @@ impl Reader {
         if is_block(name) {
             self.flush();
         }
+        if matches!(name, "ul" | "ol") {
+            self.let_number_go();
+        }
         if let Some(anchor) = tag
             .value("id")
             .or(tag.value("name").filter(|_| name == "a"))
@@ -368,6 +374,7 @@ impl Reader {
             self.flush();
         }
         if self.open[at].name == "li" {
+            self.let_number_go();
             self.sign = None; // it was empty
         }
         self.look = self.open[at].before;
@@ -376,6 +383,7 @@ impl Reader {
 
     /// The sign of a list item waits for its text.
     fn item(&mut self, tag: &Tag) {
+        self.let_number_go();
         let list = self.open.iter_mut().rev();
         let mut list = list
             .skip(1)
@@ -541,6 +549,23 @@ impl Reader {
         if runs.is_empty() {
             return;
         }
+        // On some pages the numbers of a list are paragraphs, or cells of a table.
+        if let [
+            Run {
+                text, link: None, ..
+            },
+        ] = runs.as_slice()
+            && text.len() <= 5
+            && let Some(number) = text.strip_suffix('.')
+            && !number.is_empty()
+            && number.bytes().all(|c| c.is_ascii_digit())
+            && !self.look.exact
+        {
+            let number = text.clone();
+            self.let_number_go();
+            (self.sign, self.numbered) = (Some(number), true);
+            return;
+        }
         let kind = if self.look.exact {
             BlockKind::Code
         } else if self.look.heading > 0 {
@@ -555,11 +580,27 @@ impl Reader {
         self.push(kind, runs);
     }
 
+    /// A number that no text followed is only a number.
+    fn let_number_go(&mut self) {
+        if std::mem::take(&mut self.numbered)
+            && let Some(text) = self.sign.take()
+        {
+            let run = Run {
+                text,
+                ..Run::default()
+            };
+            self.push(BlockKind::Paragraph, vec![run]);
+        }
+    }
+
     fn push(&mut self, kind: BlockKind, runs: Vec<Run>) {
+        self.let_number_go();
+        let is_item = matches!(kind, BlockKind::Item(_));
+        let depth = self.look.depth.max(u8::from(is_item));
         self.page.blocks.push(Block {
             kind,
             runs,
-            depth: self.look.depth,
+            depth,
             quote: self.look.quote,
         });
         self.parts.push(self.look.part);
@@ -672,6 +713,7 @@ impl Reader {
 
     fn finish(mut self, url: &Url) -> Readable {
         self.flush();
+        self.let_number_go();
         let mut page = self.page;
         page.url = url.as_str().to_owned();
         page.empty = self.scripts && self.text < LITTLE;

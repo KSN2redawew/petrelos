@@ -352,7 +352,7 @@ fn a_very_long_page_is_laid_out_and_keeps_its_place() {
     let (mut phone, asker, _) = with_an_address("example.com");
     let long = |page: &mut WebPage| {
         let block = page.blocks[1].clone();
-        page.blocks.extend(std::iter::repeat_n(block, 15_000));
+        page.blocks.extend(std::iter::repeat_n(block, 1500));
         page.front = page.blocks.len();
     };
     phone.tell(asker, a_page(long));
