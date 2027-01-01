@@ -1,0 +1,92 @@
+name: Kit
+
+# What somebody with a OnePlus 13 needs to make an image: everything but the phone's firmware. The kernel
+# and Turnip come from the newest good runs of their own workflows.
+
+on:
+  push:
+    paths:
+      - .github/workflows/kit.yml
+      - kit/**
+      - boot/**
+      - crates/petrel-image/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  program:
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-22.04, name: linux, program: petrel-image }
+          - { os: windows-2022, name: windows, program: petrel-image.exe }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo test --locked -p petrel-image
+      - run: cargo build --locked --release -p petrel-image
+      - uses: actions/upload-artifact@v4
+        with:
+          name: program-${{ matrix.name }}
+          path: target/release/${{ matrix.program }}
+          retention-days: 1
+
+  kit:
+    needs: program
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - name: Kernel and Turnip
+        run: |
+          newest() { gh run list -w "$1" -s success -L 1 --json databaseId -q '.[0].databaseId'; }
+          gh run download "$(newest kernel.yml)" -n kernel-test-102-room -D kernel-room
+          gh run download "$(newest mesa.yml)" -n turnip-aarch64-musl -D turnip
+      - name: Programs for the phone
+        run: |
+          # Without the "dev" feature: that gives root to anybody with a cable.
+          cargo build --locked --release -p petrel-init --target aarch64-unknown-linux-musl
+          tools/package-gpu.sh turnip - > /dev/null
+          rm out/gpu/petrel-gpu-demo
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: program-*
+      - name: Put it together
+        run: |
+          mkdir -p all/kit/system all/apps
+          cp kernel-room/Image target/aarch64-unknown-linux-musl/release/petrel-init all/kit/
+          cp boot/modules-{phone,battery,wifi,bluetooth,deny}.txt boot/start-phone.txt all/kit/
+          cp out/gpu/* all/kit/system/
+          cp LICENSE all/LICENSE.txt
+          sed 's/$/\r/' kit/README.txt > all/README.txt
+          echo 'Put .apk files here.' > all/apps/README.txt
+          # None of these may ever be in it.
+          ! find all -iname '*.mbn' -o -iname 'gen8*' -o -iname 'adsp*' -o -iname 'amss*' -o -iname 'brhbt*' \
+            -o -iname 'bdwlan*' | grep .
+          cp -r all linux; cp -r all windows
+          install -m 755 program-linux/petrel-image linux/petrelos
+          cp program-windows/petrel-image.exe windows/petrelos.exe
+          linux/petrelos mine --adb false 2>&1 | tee words.txt || true
+          grep -q 'no phone' words.txt
+          mkdir dist
+          for name in linux windows; do
+            mv $name petrelos-oneplus13
+            zip -qr9 "dist/petrelos-oneplus13-$name.zip" petrelos-oneplus13
+            rm -r petrelos-oneplus13
+          done
+          ls -l dist; unzip -l dist/petrelos-oneplus13-windows.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: petrelos-kit
+          path: dist
+          compression-level: 0
+          retention-days: 90

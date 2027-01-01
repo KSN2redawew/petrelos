@@ -2,6 +2,8 @@
 
 Read [safety.md](safety.md) first. The bootloader must already be unlocked. Unlocking erases the phone.
 
+The [kit](../kit/README.txt) makes an image with everything in it. What follows is for development.
+
 ## Making an image
 
 1. Get `Image` from the AnyKernel3 zip of kernel release [test-102](https://github.com/palazik/op13_kernel_6.18/releases/tag/test-102). Do not flash the zip.

@@ -19,13 +19,19 @@ Named after the petrel, a seabird that glides just above the waves.
 | Starting the interface without a PC | Works in QEMU |
 | Vibration, torch, battery level | Work on the phone |
 | Volume keys, and screenshots with power and volume down | Work in a virtual machine |
-| Simple Android apps (`.apk`), run by our own code | Some work on a PC ([which](crates/petrel-apk/README.md)) |
+| Simple Android apps (`.apk`), run by our own code and installed from Files | Some work on a PC ([which](crates/petrel-apk/README.md)) |
 | Wi-Fi with WPA2 | Works on the phone when a PC starts it. Starting by itself is written, not tested there |
 | A kernel with room for all of this (same source and configuration) | Starts in QEMU |
 | Bluetooth for keyboards, mice and game controllers | Written, with its pages in the settings. Tested only with pretended devices in a virtual machine |
 | Sound, calls, storage | Not there yet |
 
 To try the interface on a Linux PC with Vulkan: `cargo run --release -p petrel-window`.
+
+## On your OnePlus 13
+
+The phone's firmware may not be passed on, so there is no finished image to download. The [kit](kit/README.txt) makes one instead: a program for Linux or Windows copies the firmware from your own phone, which must run Android with root, and puts it together with the rest. It only reads from the phone.
+
+The kit comes from the [Kit workflow](https://github.com/palazik/petrelos/actions/workflows/kit.yml). Its program was tested against a copy of one phone's files, not yet on a phone.
 
 ## How it runs
 

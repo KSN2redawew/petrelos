@@ -77,6 +77,17 @@ pub fn unpack_layer(image: &[u8], layer: Layer) -> Result<Vec<u8>> {
     )?)
 }
 
+/// Keeps the window at 8 MiB, well under what the kernel's decompressor accepts. Several cores share the
+/// work, but it stays one frame.
+fn pack(archive: &[u8]) -> Result<Vec<u8>> {
+    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    let mut encoder = zstd::stream::Encoder::new(Vec::new(), 19)?;
+    encoder.window_log(23)?;
+    encoder.multithread(cores.clamp(1, 8) as u32)?;
+    encoder.write_all(archive)?;
+    Ok(encoder.finish()?)
+}
+
 /// Takes about half a minute, and the largest window that the kernel accepts: 128 MiB.
 fn pack_tightly(archive: &[u8]) -> Result<Vec<u8>> {
     let mut encoder = zstd::stream::Encoder::new(Vec::new(), 22)?;
@@ -87,8 +98,7 @@ fn pack_tightly(archive: &[u8]) -> Result<Vec<u8>> {
 }
 
 pub fn replace_layer(image: &mut [u8], layer: Layer, archive: &[u8]) -> Result<usize> {
-    // Level 19 keeps the window at 8 MiB, well under what the kernel's decompressor accepts.
-    let mut packed = zstd::stream::encode_all(archive, 19)?;
+    let mut packed = pack(archive)?;
     if packed.len() > layer.room() {
         packed = pack_tightly(archive)?;
     }

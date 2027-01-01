@@ -3,8 +3,11 @@
 
 mod cpio;
 mod kernel;
+mod kit;
 mod modules;
+mod phone;
 mod rename;
+mod tar;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -19,12 +22,15 @@ const USAGE: &str = "\
 usage:
   petrel-image inspect --kernel Image
   petrel-image empty --kernel Image --drop FILE --out Image
+  petrel-image mine [--out boot.img]
   petrel-image build --kernel Image --init petrel-init --modules LIST --deny LIST --out boot.img
                      [--cmdline TEXT] [--kernel-out Image] [--system DIR --start FILE]
                      [--allow MODULE]
 
 inspect  shows the module layer built into the kernel
 empty    takes one file out of that layer, which leaves its place as room
+mine     makes an image for the phone on the cable, with the firmware that is on that phone. The kit
+         with everything else must lie beside this program. Without a command it does this too
 build    replaces it with PetrelOS and packs a boot image (header v4, no patch level, no signature).
          With --system and --start it brings programs and starts them by itself. --allow lifts one
          rule that the deny list marks for this";
@@ -32,6 +38,7 @@ build    replaces it with PetrelOS and packs a boot image (header v4, no patch l
 const LAYER_MODULES: &str = "lib/modules/";
 /// Where the modules go. Not /lib/modules: the phone's own ramdisk has the stock kernel's there.
 const MODULES: &str = "petrel/modules/";
+const SYSTEM: &str = "petrel/system";
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
@@ -49,6 +56,7 @@ fn main() -> Result<()> {
     match command.as_str() {
         "inspect" => inspect(&options),
         "build" => build(&options),
+        "" | "mine" => kit::mine(&options),
         "empty" => empty(&options),
         _ => bail!("{USAGE}"),
     }
@@ -116,15 +124,64 @@ fn collect(folder: &Path, place: &str, entries: &mut Vec<Entry>) -> Result<()> {
     Ok(())
 }
 
+/// What an image is made of.
+struct Parts<'a> {
+    kernel: Vec<u8>,
+    init: Vec<u8>,
+    modules: &'a str,
+    deny: &'a str,
+    allow: Option<&'a str>,
+    /// Programs and firmware in `petrel/system`, and what PID 1 does with them.
+    system: Option<(Vec<Entry>, String)>,
+    cmdline: &'a str,
+}
+
+struct Made {
+    kernel: Vec<u8>,
+    image: Vec<u8>,
+    /// What there is to say about it.
+    notes: Vec<String>,
+}
+
 fn build(options: &BTreeMap<String, String>) -> Result<()> {
-    let mut image = read(required(options, "kernel")?)?;
-    let init = read(required(options, "init")?)?;
-    check_init(&init)?;
-    let wanted = String::from_utf8(read(required(options, "modules")?)?)?;
-    let deny = String::from_utf8(read(required(options, "deny")?)?)?;
-    let deny = modules::DenyList::parse(&deny, options.get("allow").map(String::as_str))?;
+    let text =
+        |name: &str| Ok::<_, anyhow::Error>(String::from_utf8(read(required(options, name)?)?)?);
+    let system = match options.get("system") {
+        Some(folder) => {
+            let mut entries = Vec::new();
+            collect(Path::new(folder), SYSTEM, &mut entries)?;
+            Some((entries, text("start")?))
+        }
+        None => None,
+    };
+    let made = make(Parts {
+        kernel: read(required(options, "kernel")?)?,
+        init: read(required(options, "init")?)?,
+        modules: &text("modules")?,
+        deny: &text("deny")?,
+        allow: options.get("allow").map(String::as_str),
+        system,
+        cmdline: options.get("cmdline").map_or("", String::as_str),
+    })?;
+    let (sum, notes) = made.notes.split_last().context("no notes")?;
+    for note in notes {
+        println!("{note}");
+    }
+    if let Some(path) = options.get("kernel-out") {
+        fs::write(path, &made.kernel).with_context(|| format!("cannot write {path}"))?;
+    }
     let out = PathBuf::from(required(options, "out")?);
-    let cmdline = options.get("cmdline").map_or("", String::as_str);
+    fs::write(&out, &made.image).with_context(|| format!("cannot write {}", out.display()))?;
+    println!("{}: {sum}", out.display());
+    Ok(())
+}
+
+fn make(parts: Parts) -> Result<Made> {
+    let mut image = parts.kernel;
+    check_init(&parts.init)?;
+    let wanted = parts.modules;
+    let deny = modules::DenyList::parse(parts.deny, parts.allow)?;
+    let mut notes = Vec::new();
 
     let layer = kernel::find_layer(&image)?;
     let mut old: BTreeMap<String, Vec<u8>> = cpio::read(&kernel::unpack_layer(&image, layer)?)?
@@ -148,30 +205,29 @@ fn build(options: &BTreeMap<String, String>) -> Result<()> {
         &text("k618_batch.load")?,
     );
     let module_options = text("modules.options")?;
-    let groups = modules::groups(&wanted)?;
-    let mut renames = modules::renames(&wanted)?;
-    let mut idle = modules::idle(&wanted);
+    let groups = modules::groups(wanted)?;
+    let mut renames = modules::renames(wanted)?;
+    let mut idle = modules::idle(wanted);
 
     let mut entries = vec![
         Entry::dir("dev"),
         // The kernel opens the console before init runs, when nothing has filled /dev yet.
         Entry::char_device("dev/console", 0o600, 5, 1),
         Entry::char_device("dev/null", 0o666, 1, 3),
-        Entry::file("init", 0o755, init),
+        Entry::file("init", 0o755, parts.init),
         Entry::dir("petrel"),
         Entry::dir(MODULES.trim_end_matches('/')),
     ];
-    if let Some(folder) = options.get("system") {
-        entries.push(Entry::dir("petrel/system"));
-        collect(Path::new(folder), "petrel/system", &mut entries)?;
-        let steps = read(required(options, "start")?)?;
-        entries.push(Entry::file("petrel/start", 0o644, steps));
+    if let Some((files, steps)) = parts.system {
+        entries.push(Entry::dir(SYSTEM));
+        entries.extend(files);
+        entries.push(Entry::file("petrel/start", 0o644, steps.into_bytes()));
     }
     deny.check(&available)?;
     let mut done = BTreeSet::new();
     for (group, chosen) in &groups {
         let mut load = String::new();
-        for line in modules::marked(&wanted, group) {
+        for line in modules::marked(wanted, group) {
             // petrel-init does this before it loads anything of the group.
             writeln!(load, "{line}")?;
         }
@@ -183,7 +239,7 @@ fn build(options: &BTreeMap<String, String>) -> Result<()> {
             let mut data = old.remove(file).context("module listed twice")?;
             for rename in renames.extract_if(.., |rename| rename.module == module) {
                 rename.apply(&mut data)?;
-                println!("{file}: changed ({rename}), signature removed");
+                notes.push(format!("{file}: changed ({rename}), signature removed"));
             }
             entries.push(Entry::file(&format!("{MODULES}{file}"), 0o644, data));
             load += file;
@@ -224,19 +280,16 @@ fn build(options: &BTreeMap<String, String>) -> Result<()> {
 
     let archive = cpio::write(&entries)?;
     let packed = kernel::replace_layer(&mut image, layer, &archive)?;
-    if let Some(path) = options.get("kernel-out") {
-        fs::write(path, &image).with_context(|| format!("cannot write {path}"))?;
-    }
-    fs::write(&out, boot_image(&image, cmdline)?)
-        .with_context(|| format!("cannot write {}", out.display()))?;
-    println!(
-        "{}: {} modules, initramfs {} bytes compressed (room for {})",
-        out.display(),
+    notes.push(format!(
+        "{} modules, initramfs {packed} bytes compressed (room for {})",
         done.len(),
-        packed,
         layer.room()
-    );
-    Ok(())
+    ));
+    Ok(Made {
+        image: boot_image(&image, parts.cmdline)?,
+        kernel: image,
+        notes,
+    })
 }
 
 /// A static AArch64 program: anything else would leave the phone without a working PID 1.
