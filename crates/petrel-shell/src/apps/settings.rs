@@ -26,6 +26,7 @@ enum Page {
     Wallpaper,
     Look,
     Home,
+    Tiles,
     Movement,
     Lock,
     Passcode,
@@ -51,6 +52,8 @@ pub(crate) struct Settings {
     bluetooth: BluetoothPages,
     /// The line for the lock screen.
     message: Writing,
+    /// The place for a tile that is being changed.
+    slot: usize,
 }
 
 enum Step {
@@ -71,6 +74,7 @@ impl Settings {
             wifi: WifiPages::default(),
             bluetooth: BluetoothPages::default(),
             message: Writing::default(),
+            slot: 0,
         }
     }
 
@@ -86,6 +90,7 @@ impl Settings {
             Page::Wallpaper => ("Wallpaper", Self::wallpaper),
             Page::Look => ("Look", Self::look),
             Page::Home => ("Home screen", Self::home),
+            Page::Tiles => ("Controls", Self::tiles),
             Page::Movement => ("Movement", Self::movement),
             Page::Lock => ("Lock screen", Self::lock),
             Page::Passcode => ("Passcode", Self::passcode),
@@ -134,7 +139,7 @@ impl Settings {
         let mut to = None;
         let radio = ui.system.wifi.present;
         let blue = ui.system.blue.state.present;
-        ui.card(5 + usize::from(radio) + usize::from(blue));
+        ui.card(6 + usize::from(radio) + usize::from(blue));
         if radio {
             let state = wifi::state(&ui.system.wifi);
             let state = wifi::fit(ui.p, &state, 15.5, REGULAR, 196.0);
@@ -170,6 +175,14 @@ impl Settings {
             0x6A5A8C,
             "Home screen",
             shape,
+        ));
+        to = to.or(link(
+            ui,
+            Page::Tiles,
+            icons::CONTROLS,
+            0x3F6E9A,
+            "Controls",
+            "",
         ));
         to = to.or(link(
             ui,
@@ -335,6 +348,10 @@ impl Settings {
 
     fn home(&mut self, ui: &mut Ui) {
         style::home(ui);
+    }
+
+    fn tiles(&mut self, ui: &mut Ui) {
+        style::tiles(ui, &mut self.slot);
     }
 
     fn movement(&mut self, ui: &mut Ui) {
@@ -680,6 +697,7 @@ impl App for Settings {
             "display" => Page::Display,
             "look" => Page::Look,
             "looks" => Page::Home,
+            "tiles" => Page::Tiles,
             "wallpaper" => Page::Wallpaper,
             "movement" => Page::Movement,
             "locking" => Page::Lock,

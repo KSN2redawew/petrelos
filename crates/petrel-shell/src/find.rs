@@ -22,7 +22,14 @@ const FIELD: Id = id("find field");
 
 /// The pages of the settings: what they are called, what else somebody may call them, and how the
 /// settings know them.
-const PAGES: [(&str, &str, &str, Icon, u32); 14] = [
+const PAGES: [(&str, &str, &str, Icon, u32); 15] = [
+    (
+        "Controls",
+        "tiles quick settings torch silence",
+        "tiles",
+        icons::CONTROLS,
+        0x3F6E9A,
+    ),
     (
         "Wi-Fi",
         "wifi wlan network internet password",

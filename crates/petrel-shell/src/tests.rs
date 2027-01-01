@@ -923,6 +923,13 @@ fn without_a_radio_there_is_no_wifi() {
         assert_eq!(without.scene.len(), told.scene.len(), "{pose}");
         told.shell.set_wifi(radio());
         told.rest();
+        if pose == "settings" {
+            // The list is longer than the screen, so it is the first row that tells.
+            told.tap((200.0, 177.0));
+            told.rest();
+            assert!(told.shell.system.watches_wifi);
+            continue;
+        }
         let more = told.scene.len() > without.scene.len();
         assert_eq!(more, pose != "home", "{pose}");
         told.shell.set_time(told.now + 60.0, None);
@@ -1822,4 +1829,30 @@ fn searching_finds_opens_and_goes_away() {
     phone.shell.lock();
     phone.rest();
     assert_eq!(phone.showing(), "lock");
+}
+
+#[test]
+fn tiles_can_be_others() {
+    let mut phone = Phone::new("tiles");
+    phone.rest();
+    // The second place, and then a kind that was not there. Later one that was.
+    let second = (WIDTH / 2.0 - 46.0, 200.0);
+    phone.tap(second);
+    phone.rest();
+    let before = phone.shell.system.taste.tiles;
+    let row = |i: usize| (WIDTH / 2.0, 148.0 + 196.0 + 14.0 + 29.0 + i as f32 * 58.0);
+    phone.tap(row(4));
+    phone.rest();
+    let after = phone.shell.system.taste.tiles;
+    assert_eq!((after[1], after[4]), (before[4], before[1]));
+    phone.shell.system.taste.tiles = [11, 12, 13, 0, 1, 2, 3, 4];
+    phone.swipe((200.0, 10.0), (200.0, 500.0), 0.2);
+    phone.rest();
+    for slot in 0..3 {
+        phone.tap(controls::tile(slot).center());
+        phone.rest();
+    }
+    let taste = &phone.shell.system.taste;
+    assert!(taste.quiet && taste.tone == 3 && taste.warm == taste::When::Always);
+    assert_eq!(phone.showing(), "controls");
 }

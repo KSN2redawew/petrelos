@@ -11,6 +11,7 @@ use std::str::{FromStr, SplitWhitespace};
 use crate::alarm::{self, Alarm};
 use crate::android::{AndroidCommand, GUESTS};
 use crate::apps::{ALL, APPS};
+use crate::controls::{KINDS, SLOTS};
 use crate::files::FileCommand;
 use crate::system::{ACCENTS, LANDS, LIGHTS, PACES, System, Timer};
 use crate::taste::{CLOCKS, PAINTS, SHAPES, SIZES, TONES, WHENS};
@@ -108,6 +109,7 @@ fn system(s: &System, page: &mut Page) {
     let warm = WHENS.iter().position(|when| when.1 == taste.warm);
     page.put("warm", warm.unwrap_or(0));
     page.put("follows-night", taste.follows_night);
+    page.put("tiles", taste.tiles.map(|i| i.to_string()).join(" "));
     page.put("quiet", taste.quiet);
     page.put("tells-locked", taste.tells_locked);
     if let (Some(path), Some(_)) = (&taste.picture_path, &taste.picture) {
@@ -201,6 +203,19 @@ fn take(s: &mut System, name: &str, value: &str) {
             set(&mut taste.warm, when);
         }
         "follows-night" => set(&mut taste.follows_night, flag(value)),
+        "tiles" => {
+            let known = |i: &usize| KINDS.contains(i);
+            let mut tiles: Vec<usize> =
+                words.filter_map(|i| i.parse().ok()).filter(known).collect();
+            if let Ok(all) = <[usize; SLOTS]>::try_from(tiles.as_slice()) {
+                tiles.sort_unstable();
+                tiles.dedup();
+                // None can be there twice.
+                if tiles.len() == SLOTS {
+                    taste.tiles = all;
+                }
+            }
+        }
         "quiet" => set(&mut taste.quiet, flag(value)),
         "tells-locked" => set(&mut taste.tells_locked, flag(value)),
         "picture" => {
@@ -356,6 +371,7 @@ mod tests {
         s.passcode = Some("2580".to_owned());
         (s.taste.shape, s.taste.hue, s.taste.clock) = (2, Some(0.25), 3);
         s.taste.message = "Two\nlines \\ and more ".to_owned();
+        s.taste.tiles = [11, 12, 13, 0, 1, 2, 3, 4];
         s.taste.warm = crate::taste::When::AtNight;
         s.timer = Timer::Paused {
             left: 61.5,
@@ -368,6 +384,7 @@ mod tests {
         let t = &other.shell.system;
         assert!(t.dark && t.accent == 3 && t.zone == 180 && t.timeout == 300);
         assert_eq!(t.taste.hue, Some(0.25));
+        assert_eq!(t.taste.tiles, [11, 12, 13, 0, 1, 2, 3, 4]);
         assert_eq!(t.alarms.list, phone.shell.system.alarms.list);
         assert_eq!(t.timer, phone.shell.system.timer);
         assert!(t.stopwatch.since.is_some() && t.stopwatch.laps == [1.5, 2.25]);
@@ -395,6 +412,7 @@ mod tests {
             "timer\ntimer runs\ntimer runs NaN 3\ntimer paused inf 3\nstopwatch x y",
             "place\nplace x Clock\nplace 9999 Clock\nplace 3 Nothing\nplace 3 guest-999999",
             "guest\nguest 99 /x\nguest x /x\napp\napp Nothing text\nwarmth 7\nhue -3",
+            "tiles 1 1 1 1 1 1 1 1\ntiles 8 9 1 2 3 4 5 6\ntiles 1 2",
             "passcode 12\npasscode abcd\nunknown 7\n\\",
         ] {
             let phone = after(kept);

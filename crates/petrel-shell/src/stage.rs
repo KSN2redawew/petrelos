@@ -1927,11 +1927,10 @@ impl Stage {
             "clock" | "stopwatch" | "timer" | "alarm" | "alarm-edit" => Some(0),
             "notes" | "writing" => Some(1),
             "draw" => Some(2),
-            "settings" | "display" | "look" | "looks" | "wallpaper" | "movement" | "locking"
-            | "passcode" | "time" | "wifi" | "wifi-password" | "bluetooth" | "gadget"
-            | "pairing" | "pairing-code" | "pairing-type" | "developer" | "about" | "power" => {
-                Some(3)
-            }
+            "settings" | "display" | "look" | "looks" | "tiles" | "wallpaper" | "movement"
+            | "locking" | "passcode" | "time" | "wifi" | "wifi-password" | "bluetooth"
+            | "gadget" | "pairing" | "pairing-code" | "pairing-type" | "developer" | "about"
+            | "power" => Some(3),
             "calendar" => Some(4),
             "calculator" | "opening" | "lifting" | "covering" => Some(5),
             "monitor" => Some(6),
