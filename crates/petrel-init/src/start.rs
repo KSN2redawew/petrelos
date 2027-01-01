@@ -16,7 +16,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -65,6 +65,12 @@ static STATE: Mutex<State> = Mutex::new(State {
     programs: Vec::new(),
     strays: Vec::new(),
 });
+
+/// A program has ended.
+static ENDED: Condvar = Condvar::new();
+
+/// How often it looks whether the interface still gives signs, if nothing happens.
+const LOOK: Duration = Duration::from_secs(2);
 
 /// The interface cannot be started, or not any more.
 static GIVEN_UP: AtomicBool = AtomicBool::new(false);
@@ -140,7 +146,7 @@ fn steps(text: &str) -> io::Result<()> {
                 stop(interface::PROGRAM);
             }
             keep_running();
-            thread::sleep(Duration::from_millis(250));
+            wait();
         }
     });
     keeper?;
@@ -211,6 +217,20 @@ fn signal<'a>(state: &'a mut State, name: &str, signal: Signal) -> Option<&'a mu
     Some(program)
 }
 
+/// Until a program has to be started, but not for long.
+fn wait() {
+    // Not since the state was locked last: a program that ended in between is among these.
+    let state = state();
+    let now = Instant::now();
+    let idle = state
+        .programs
+        .iter()
+        .filter(|p| p.process.is_none() && !p.given_up);
+    let next = idle.map(|p| p.after.saturating_duration_since(now)).min();
+    let time = next.map_or(LOOK, |next| next.min(LOOK));
+    drop(ENDED.wait_timeout(state, time));
+}
+
 /// Starts what does not run.
 fn keep_running() {
     let now = Instant::now();
@@ -248,7 +268,10 @@ pub fn ended(process: u32, fine: bool) {
     let mut state = state();
     let program = (state.programs.iter_mut()).find(|p| p.process == Some(process));
     match program {
-        Some(program) => program.ended(fine),
+        Some(program) => {
+            program.ended(fine);
+            ENDED.notify_all();
+        }
         None => {
             state.strays.insert(0, (process, fine));
             state.strays.truncate(16);

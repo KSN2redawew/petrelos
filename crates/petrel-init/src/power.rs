@@ -108,6 +108,17 @@ fn power_key_state(event: &[u8]) -> Option<bool> {
     }
 }
 
+/// Lets a child that ends interrupt `PowerKey::wait`, so that the wait can be long. The kernel gives
+/// the signal to the main thread. If it came a moment before the wait, that only takes longer.
+pub fn wake_for_children() {
+    extern "C" fn nothing(_: libc::c_int) {}
+    // SAFETY: the handler does nothing. Programs that are started begin without it.
+    let before = unsafe { libc::signal(libc::SIGCHLD, nothing as *const () as libc::sighandler_t) };
+    if before == libc::SIG_ERR {
+        log!("children: {}", std::io::Error::last_os_error());
+    }
+}
+
 pub fn reap_children() {
     while let Ok(Some((process, status))) = wait(WaitOptions::NOHANG) {
         log!("process {process} ended: {status:?}");
