@@ -16,7 +16,7 @@ use crate::folder::Folder;
 use crate::vulkan::{Context, host_buffer};
 
 const SIZE: (u32, u32) = (1440, 3168);
-const STATES: [&str; 81] = [
+const STATES: [&str; 84] = [
     "event",
     "tiles",
     "looks",
@@ -51,6 +51,9 @@ const STATES: [&str; 81] = [
     "calendar",
     "calculator",
     "calculator-used",
+    "folder",
+    "folder-open",
+    "folder-name",
     "monitor",
     "glide",
     "test",

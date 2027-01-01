@@ -14,6 +14,10 @@ An alarm or a reminder lights up the screen and vibrates. There is no sound yet,
 
 Notices and the next event on the lock screen have one switch. Five wrong passcodes lock the keypad for 30 seconds, and every further one for twice as long. The passcode keeps other people out of the interface. It encrypts nothing.
 
+## 2027-01-01: Folders on the home screen
+
+An icon that is dropped onto another makes a folder with it, and one that is held beside another for a moment takes its place, as before. An app in a folder keeps a hidden place of its own on the pages, so nothing has to be made when it leaves, and the last app gets the folder's place. Up to 8 folders with 12 apps each. An open folder is the same icon grown into a panel, so an app that closes flies back into it.
+
 ## 2027-01-01: Lists move
 
 A list that changes keeps its rows apart by a key (`flow.rs`). New rows make room, those that leave close the gap, and the others slide when the order changes. A row that leaves cannot be touched any more. Folders with many files do the same with one spring for all lines, and draw only what is seen.

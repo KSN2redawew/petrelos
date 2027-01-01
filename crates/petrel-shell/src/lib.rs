@@ -14,6 +14,7 @@ mod events;
 mod files;
 mod find;
 mod flow;
+mod folder;
 mod home;
 mod icons;
 mod keep;
