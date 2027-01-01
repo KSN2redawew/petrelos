@@ -33,6 +33,9 @@ pub const PLACE: &str = "/run/dev";
 /// A program that fails this often within `WINDOW` is not started again.
 const FAILURES: usize = 5;
 const WINDOW: Duration = Duration::from_secs(60);
+/// A program that ran for this long has worked. One that hangs takes too long to fail `FAILURES` times
+/// within `WINDOW`, so what counts there is how often it hung without having worked in between.
+const STEADY: Duration = Duration::from_secs(120);
 
 struct Program {
     name: String,
@@ -41,6 +44,12 @@ struct Program {
     /// When it may start again.
     after: Instant,
     failures: Vec<Instant>,
+    /// When its last process started.
+    started: Instant,
+    /// That process was stopped because it hung.
+    hung: bool,
+    /// How often that happened in a row.
+    hangs: usize,
     given_up: bool,
 }
 
@@ -120,21 +129,14 @@ fn steps(text: &str) -> io::Result<()> {
                 }
             }
             Step::Extra(group) => extras.push(group.to_owned()),
-            Step::Program(name, arguments) => state().programs.push(Program {
-                name: name.to_owned(),
-                arguments: arguments.into_iter().map(str::to_owned).collect(),
-                process: None,
-                after: Instant::now(),
-                failures: Vec::new(),
-                given_up: false,
-            }),
+            Step::Program(name, arguments) => state().programs.push(Program::new(name, arguments)),
         }
     }
     // On a thread of its own: starting a program can hang, and the main thread must not.
     let keeper = thread::Builder::new().name("programs".into()).spawn(|| {
         let mut watch = Watch::new();
         loop {
-            if watch.is_silent() {
+            if watch.is_silent(process_of(interface::PROGRAM)) {
                 stop(interface::PROGRAM);
             }
             keep_running();
@@ -178,18 +180,29 @@ fn move_files(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Ends a program that hangs. As that is a failure, it is started again.
-fn stop(name: &str) {
+fn process_of(name: &str) -> Option<u32> {
     let state = state();
     let program = state.programs.iter().find(|program| program.name == name);
-    let process = program.and_then(|program| program.process);
-    // Still locked, so nobody can have been told yet that it ended.
-    if let Some(process) = process.and_then(|process| Pid::from_raw(process.cast_signed())) {
-        log!("{name}: silent for too long, stopping it");
-        if let Err(error) = kill_process(process, Signal::KILL) {
-            log!("{name}: {error}");
-        }
+    program.and_then(|program| program.process)
+}
+
+/// Ends a program that hangs. As that is a failure, it is started again.
+fn stop(name: &str) {
+    log!("{name}: silent for too long, stopping it");
+    if let Some(program) = signal(&mut state(), name, Signal::KILL) {
+        program.hung = true;
     }
+}
+
+/// Returns the program if it runs.
+fn signal<'a>(state: &'a mut State, name: &str, signal: Signal) -> Option<&'a mut Program> {
+    let program = state.programs.iter_mut().find(|p| p.name == name)?;
+    // The state is locked, so nobody can have been told yet that it ended.
+    let process = Pid::from_raw(program.process?.cast_signed())?;
+    if let Err(error) = kill_process(process, signal) {
+        log!("{name}: {error}");
+    }
+    Some(program)
 }
 
 /// Starts what does not run.
@@ -210,6 +223,7 @@ fn keep_running() {
                 let over = state.strays.iter().position(|stray| stray.0 == process);
                 let over = over.map(|at| state.strays.remove(at));
                 let program = &mut state.programs[i];
+                (program.started, program.hung) = (Instant::now(), false);
                 match over {
                     Some((_, fine)) => program.ended(fine),
                     None => program.process = Some(process),
@@ -237,9 +251,30 @@ pub fn ended(process: u32, fine: bool) {
 }
 
 impl Program {
+    fn new(name: &str, arguments: Vec<&str>) -> Self {
+        Self {
+            name: name.to_owned(),
+            arguments: arguments.into_iter().map(str::to_owned).collect(),
+            process: None,
+            after: Instant::now(),
+            failures: Vec::new(),
+            started: Instant::now(),
+            hung: false,
+            hangs: 0,
+            given_up: false,
+        }
+    }
+
     fn ended(&mut self, fine: bool) {
-        let now = Instant::now();
+        self.ended_at(fine, Instant::now());
+    }
+
+    fn ended_at(&mut self, fine: bool, now: Instant) {
         self.process = None;
+        if fine || now.duration_since(self.started) >= STEADY {
+            self.hangs = 0;
+        }
+        self.hangs += usize::from(!fine && self.hung);
         if fine {
             // It made room for a new version.
             self.after = now + Duration::from_millis(100);
@@ -252,7 +287,7 @@ impl Program {
         self.after = now + Duration::from_secs(1);
         self.failures.retain(|&at| now.duration_since(at) < WINDOW);
         self.failures.push(now);
-        if self.failures.len() >= FAILURES {
+        if self.failures.len() >= FAILURES || self.hangs >= FAILURES {
             log!("{}: failed {FAILURES} times, giving up", self.name);
             self.given_up = true;
             GIVEN_UP.store(true, Ordering::Relaxed);
@@ -301,14 +336,7 @@ mod tests {
     #[test]
     fn gives_up_only_after_failures_in_a_row() {
         let start = Instant::now();
-        let mut program = Program {
-            name: "test".to_owned(),
-            arguments: Vec::new(),
-            process: None,
-            after: start,
-            failures: Vec::new(),
-            given_up: false,
-        };
+        let mut program = Program::new("test", Vec::new());
         for minute in 0..10 {
             program.failed(start + WINDOW * minute);
         }
@@ -319,6 +347,39 @@ mod tests {
             program.failed(later + Duration::from_secs(second));
         }
         assert!(program.given_up);
+    }
+
+    /// Starts it `start` seconds after the beginning, and ends it after `ran` seconds.
+    fn run(program: &mut Program, start: u64, ran: u64, hung: bool, fine: bool) {
+        let begin = program.after.max(Instant::now()) + Duration::from_secs(start);
+        (program.started, program.hung) = (begin, hung);
+        program.ended_at(fine, begin + Duration::from_secs(ran));
+    }
+
+    #[test]
+    fn gives_up_when_it_only_ever_hangs() {
+        // Some hang at the start and some a little later, and one just fails in between.
+        let mut program = Program::new("test", Vec::new());
+        for (ran, hung) in [(40, true), (25, true), (1, false), (60, true), (40, true)] {
+            run(&mut program, 1, ran, hung, false);
+            assert!(!program.given_up);
+        }
+        run(&mut program, 1, 40, true, false);
+        assert!(program.given_up);
+    }
+
+    #[test]
+    fn a_hang_now_and_then_is_no_reason_to_give_up() {
+        let mut program = Program::new("test", Vec::new());
+        for _ in 0..20 {
+            for _ in 0..4 {
+                run(&mut program, 1, 40, true, false);
+            }
+            // It works again, until it hangs, too, or makes room for a new version.
+            run(&mut program, 1, 600, true, false);
+            run(&mut program, 1, 5, false, true);
+        }
+        assert!(!program.given_up);
     }
 
     #[test]
