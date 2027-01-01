@@ -6,6 +6,7 @@ use std::sync::Arc;
 use petrel_render::{Color, Land, Photo, rgb};
 
 use crate::android::Guests;
+use crate::bluetooth::Blue;
 use crate::files::{Asker, FileAnswer, FileCommand, Work};
 
 /// The colours to choose from for what stands out.
@@ -273,6 +274,7 @@ pub(crate) struct System {
     /// The page with the networks is on the screen.
     pub watches_wifi: bool,
     pub next_scan: f64,
+    pub blue: Blue,
     /// Whether there is somebody who does what the shell asks for with files.
     pub has_files: bool,
     /// What copies, moves or deletes.
@@ -328,6 +330,7 @@ impl System {
             wifi_commands: Vec::new(),
             watches_wifi: false,
             next_scan: 0.0,
+            blue: Blue::default(),
             has_files: false,
             work: None,
             photo: None,

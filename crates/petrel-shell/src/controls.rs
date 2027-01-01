@@ -7,6 +7,7 @@
 use petrel_motion::{Spring, rubber_band};
 use petrel_render::{Align, Color, Glass, Icon, Light, Look, Painter, Rect, rgb};
 
+use crate::bluetooth::{self, BluetoothCommand};
 use crate::system::{Link, System, WifiCommand};
 use crate::ui::{Feel, Id, Kind, Ui, id, nth};
 use crate::{
@@ -37,6 +38,8 @@ pub(crate) const RESTART: usize = 6;
 pub(crate) const POWER_OFF: usize = 7;
 /// Has a row of its own above the others, so that they look the same without it.
 pub(crate) const WIFI: usize = 8;
+/// Shares that row, if there are both.
+pub(crate) const BLUETOOTH: usize = 9;
 /// The first four stay on or off. The others do something once.
 const TILES: [(&str, Icon); 8] = [
     ("Dark apps", icons::MOON),
@@ -56,6 +59,7 @@ fn is_on(system: &System, i: usize) -> bool {
         STAY_ON => system.stay_on,
         FAST => system.hertz > 60,
         WIFI => system.wifi.on,
+        BLUETOOTH => system.blue.state.is_on(),
         _ if system.can_light => system.torch,
         _ => system.frames,
     }
@@ -70,7 +74,7 @@ pub(crate) enum Part {
 }
 
 pub(crate) fn tile(i: usize) -> Rect {
-    if i == WIFI {
+    if i == WIFI || i == BLUETOOTH {
         return Rect::new(MARGIN, WIFI_Y, WIDTH - MARGIN * 2.0, WIFI_H);
     }
     let (column, row) = ((i % 4) as f32, (i / 4) as f32);
@@ -107,11 +111,13 @@ pub(crate) struct Controls {
     lights: bool,
     /// What goes on with Wi-Fi, and the bars of the network that is joined. None without a radio.
     wifi: Option<(String, Option<u8>)>,
+    /// The same for Bluetooth.
+    bluetooth: Option<String>,
 }
 
 impl Controls {
     pub fn new() -> Self {
-        let toggles = (0..=WIFI).map(|i| Toggle {
+        let toggles = (0..=BLUETOOTH).map(|i| Toggle {
             light: Spring::new(0.0, 0.34, 0.9),
             press: Spring::new(0.0, 0.16, 1.0),
             from: tile(i).center(),
@@ -126,6 +132,7 @@ impl Controls {
             asking: None,
             lights: false,
             wifi: None,
+            bluetooth: None,
         }
     }
 
@@ -138,8 +145,10 @@ impl Controls {
             };
             (wifi::state(&system.wifi), bars)
         });
+        let blue = &system.blue.state;
+        self.bluetooth = blue.present.then(|| bluetooth::state(blue));
         for (i, toggle) in self.toggles.iter_mut().enumerate() {
-            if i > FRAMES && i != WIFI {
+            if i > FRAMES && i < WIFI {
                 continue;
             }
             toggle
@@ -189,12 +198,29 @@ impl Controls {
         }
     }
 
+    /// Where the tile of a radio is. Both share a row.
+    pub fn radio(&self, i: usize) -> Option<Rect> {
+        let (here, other) = match i {
+            WIFI => (self.wifi.is_some(), self.bluetooth.is_some()),
+            _ => (self.bluetooth.is_some(), self.wifi.is_some()),
+        };
+        let row = tile(i);
+        let half = Rect::new(row.x, row.y, (row.w - GAP) / 2.0, row.h);
+        here.then(|| match (other, i) {
+            (false, _) => row,
+            (true, WIFI) => half,
+            _ => Rect::new(half.x + half.w + GAP, half.y, half.w, half.h),
+        })
+    }
+
     pub fn hit(&self, x: f32, y: f32) -> Option<Part> {
         if TRACK.grow(5.0).contains(x, y) {
             return Some(Part::Brightness);
         }
-        if self.wifi.is_some() && tile(WIFI).grow(5.0).contains(x, y) {
-            return Some(Part::Toggle(WIFI));
+        for i in [WIFI, BLUETOOTH] {
+            if self.radio(i).is_some_and(|r| r.grow(4.0).contains(x, y)) {
+                return Some(Part::Toggle(i));
+            }
         }
         (0..TILES.len())
             .find(|&i| tile(i).grow(GAP / 2.0).contains(x, y))
@@ -238,6 +264,10 @@ impl Controls {
                 DARK_APPS => system.dark = !system.dark,
                 STAY_ON => system.stay_on = !system.stay_on,
                 WIFI => system.ask_wifi(WifiCommand::On(!system.wifi.on)),
+                BLUETOOTH => {
+                    let on = system.blue.state.is_on();
+                    system.ask_bluetooth(BluetoothCommand::On(!on));
+                }
                 FAST => system.hertz = if system.hertz > 60 { 60 } else { 120 },
                 _ if system.can_light => system.torch = !system.torch,
                 _ => system.frames = !system.frames,
@@ -292,9 +322,15 @@ impl Controls {
         p.group((0.0, 0.0), 1.0, (0.0, 0.0), part(pull, 0.72, 1.0), |p| {
             p.text(28.0, 176.0, day, 19.0, MEDIUM, FOAM, Align::Left)
         });
-        if self.wifi.is_some() {
-            row(p, 3.0, &mut |p| self.wifi(p));
-        }
+        row(p, 3.0, &mut |p| {
+            if let (Some(base), Some((state, bars))) = (self.radio(WIFI), &self.wifi) {
+                self.wide(p, WIFI, base, ("Wi-Fi", icons::WIFI), state, *bars);
+            }
+            if let (Some(base), Some(state)) = (self.radio(BLUETOOTH), &self.bluetooth) {
+                let name = ("Bluetooth", icons::BLUETOOTH);
+                self.wide(p, BLUETOOTH, base, name, state, None);
+            }
+        });
         row(p, 2.0, &mut |p| self.level(p));
         row(p, 1.0, &mut |p| self.tiles(p, 0));
         row(p, 0.0, &mut |p| self.tiles(p, 1));
@@ -358,11 +394,17 @@ impl Controls {
         }
     }
 
-    fn wifi(&self, p: &mut Painter) {
-        let (Some((state, bars)), toggle) = (&self.wifi, &self.toggles[WIFI]) else {
-            return;
-        };
-        let base = tile(WIFI);
+    /// A tile with its state written in it.
+    fn wide(
+        &self,
+        p: &mut Painter,
+        i: usize,
+        base: Rect,
+        (name, icon): (&str, Icon),
+        state: &str,
+        bars: Option<u8>,
+    ) {
+        let toggle = &self.toggles[i];
         let size = 1.0 - toggle.press.value() as f32 * 0.03;
         let r = base.scaled(size, base.center());
         p.shape(r, Look::glass(DARK, RADIUS, Glass::OfVeil));
@@ -375,14 +417,14 @@ impl Controls {
         let mut write = |area: Rect, color| {
             p.clipped(area, |p| {
                 p.group((0.0, 0.0), size, base.center(), 1.0, |p| {
-                    let (x, y) = (base.x + 62.0, base.center().1);
-                    p.icon(base.x + 34.0, y, icons::WIFI, 29.0, color);
-                    p.text(x, y - 3.0, "Wi-Fi", 16.0, BOLD, color, Align::Left);
-                    let mut wide = base.w - 62.0 - 22.0;
+                    let (x, y) = (base.x + 58.0, base.center().1);
+                    p.icon(base.x + 32.0, y, icon, 29.0, color);
+                    p.text(x, y - 3.0, name, 16.0, BOLD, color, Align::Left);
+                    let mut wide = base.w - 58.0 - 16.0;
                     if let Some(bars) = bars {
-                        let at = (base.x + base.w - 22.0, y + 8.0);
-                        wifi::bars(p, at, 17.0, f32::from(*bars), color);
-                        wide -= 36.0;
+                        let at = (base.x + base.w - 18.0, y + 8.0);
+                        wifi::bars(p, at, 17.0, f32::from(bars), color);
+                        wide -= 30.0;
                     }
                     let state = wifi::fit(p, state, 14.0, MEDIUM, wide);
                     let soft = faded(color, 0.78);

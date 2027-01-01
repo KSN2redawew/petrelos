@@ -4,7 +4,9 @@
 use petrel_render::{Align, Look, Rect, rgb};
 
 use crate::apps::App;
+use crate::apps::bluetooth::{self, BluetoothPages, Way};
 use crate::apps::wifi::{COLOR, FIELD, WifiPages};
+use crate::bluetooth::BluetoothCommand;
 use crate::system::{ACCENTS, LANDS, LIGHTS, PACES, RATES, Request, TIMES};
 use crate::ui::{Feel, ROW, Stack, Style, Ui, id, nth};
 use crate::{
@@ -16,6 +18,9 @@ enum Page {
     Main,
     Wifi,
     WifiPassword,
+    Bluetooth,
+    Gadget,
+    Pairing,
     Display,
     Wallpaper,
     Look,
@@ -41,6 +46,7 @@ pub(crate) struct Settings {
     step: Option<Step>,
     tried: bool,
     wifi: WifiPages,
+    bluetooth: BluetoothPages,
 }
 
 enum Step {
@@ -59,6 +65,7 @@ impl Settings {
             step: None,
             tried: false,
             wifi: WifiPages::default(),
+            bluetooth: BluetoothPages::default(),
         }
     }
 
@@ -67,6 +74,9 @@ impl Settings {
             Page::Main => ("Settings", Self::main),
             Page::Wifi => ("Wi-Fi", Self::wifi),
             Page::WifiPassword => ("Password", Self::wifi_password),
+            Page::Bluetooth => ("Bluetooth", Self::bluetooth),
+            Page::Gadget => ("Device", Self::gadget),
+            Page::Pairing => ("Pairing", Self::pairing),
             Page::Display => ("Display", Self::display),
             Page::Wallpaper => ("Wallpaper", Self::wallpaper),
             Page::Look => ("Look", Self::look),
@@ -113,11 +123,18 @@ impl Settings {
         };
         let mut to = None;
         let radio = ui.system.wifi.present;
-        ui.card(if radio { 5 } else { 4 });
+        let blue = ui.system.blue.state.present;
+        ui.card(4 + usize::from(radio) + usize::from(blue));
         if radio {
             let state = wifi::state(&ui.system.wifi);
             let state = wifi::fit(ui.p, &state, 15.5, REGULAR, 196.0);
             to = to.or(link(ui, Page::Wifi, icons::WIFI, COLOR, "Wi-Fi", &state));
+        }
+        if blue {
+            let state = crate::bluetooth::state(&ui.system.blue.state);
+            let state = wifi::fit(ui.p, &state, 15.5, REGULAR, 170.0);
+            let (page, icon) = (Page::Bluetooth, icons::BLUETOOTH);
+            to = to.or(link(ui, page, icon, bluetooth::COLOR, "Bluetooth", &state));
         }
         to = to.or(link(
             ui,
@@ -222,6 +239,24 @@ impl Settings {
 
     fn wifi_password(&mut self, ui: &mut Ui) {
         if self.wifi.password(ui) {
+            self.step = Some(Step::Back);
+        }
+    }
+
+    fn bluetooth(&mut self, ui: &mut Ui) {
+        if let Some(Way::Gadget) = self.bluetooth.list(ui) {
+            self.go(Page::Gadget);
+        }
+    }
+
+    fn gadget(&mut self, ui: &mut Ui) {
+        if let Some(Way::Back) = self.bluetooth.gadget(ui) {
+            self.step = Some(Step::Back);
+        }
+    }
+
+    fn pairing(&mut self, ui: &mut Ui) {
+        if self.bluetooth.pairing(ui) {
             self.step = Some(Step::Back);
         }
     }
@@ -604,12 +639,15 @@ impl App for Settings {
     fn closed(&mut self) {
         self.pages.jump(&[Page::Main]);
         self.wifi.forget();
+        self.bluetooth.forget();
     }
 
     fn visit(&mut self, page: &str) {
         self.closed();
         if page == "wifi" {
             self.pages.jump(&[Page::Main, Page::Wifi]);
+        } else if page == "bluetooth" {
+            self.pages.jump(&[Page::Main, Page::Bluetooth]);
         }
     }
 
@@ -629,11 +667,26 @@ impl App for Settings {
                 ui.focus(FIELD);
             }
         }
+        let blue = &ui.system.blue.state;
+        match before {
+            Page::Bluetooth | Page::Gadget | Page::Pairing if !blue.present => {
+                pages.jump(&[Page::Main]);
+            }
+            Page::Bluetooth if blue.pairing.is_some() => pages.push(Page::Pairing),
+            Page::Pairing if blue.pairing.is_none() => pages.pop(),
+            Page::Gadget if self.bluetooth.chosen(ui).is_none() => pages.pop(),
+            _ => {}
+        }
         pages.show(ui, |ui, page| self.page(ui, page));
         match self.step.take() {
             Some(Step::To(page)) => pages.push(page),
             Some(Step::Back) => pages.pop(),
             None => {}
+        }
+        let asks = ui.system.blue.state.pairing.is_some();
+        if before == Page::Pairing && pages.front() != before && asks {
+            // Whoever goes back does not want it.
+            ui.system.ask_bluetooth(BluetoothCommand::Agree(false));
         }
         if before == Page::WifiPassword && pages.front() != before {
             self.wifi.forget();
@@ -653,6 +706,15 @@ impl App for Settings {
             "wifi" => Page::Wifi,
             "wifi-password" => {
                 let pages = [Page::Main, Page::Wifi, Page::WifiPassword];
+                return self.pages.jump(&pages);
+            }
+            "bluetooth" => Page::Bluetooth,
+            "gadget" => {
+                let pages = [Page::Main, Page::Bluetooth, Page::Gadget];
+                return self.pages.jump(&pages);
+            }
+            "pairing" | "pairing-code" | "pairing-type" => {
+                let pages = [Page::Main, Page::Bluetooth, Page::Pairing];
                 return self.pages.jump(&pages);
             }
             "display" => Page::Display,

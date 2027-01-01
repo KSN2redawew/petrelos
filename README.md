@@ -21,7 +21,8 @@ Named after the petrel, a seabird that glides just above the waves.
 | Volume keys | Written, not tested on the phone |
 | Simple Android apps (`.apk`), run by our own code | Some work on a PC ([which](crates/petrel-apk/README.md)) |
 | Wi-Fi with WPA2 | Works on the phone, but a PC still has to start it |
-| Sound, Bluetooth, calls, storage | Not there yet |
+| Bluetooth for keyboards, mice and game controllers | Written, with its pages in the settings. Tested only with pretended devices in a virtual machine |
+| Sound, calls, storage | Not there yet |
 
 To try the interface on a Linux PC with Vulkan: `cargo run --release -p petrel-window`.
 

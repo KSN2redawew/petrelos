@@ -11,7 +11,7 @@ pub(crate) const BOTTOM: f32 = HEIGHT - 8.0;
 
 pub(crate) struct Phone {
     pub shell: Shell,
-    scene: Scene,
+    pub scene: Scene,
     text: Text,
     pub now: f64,
     /// Without one there are no files.
@@ -464,7 +464,7 @@ fn a_cancelled_touch_is_not_a_tap() {
     assert_eq!(phone.showing(), "home");
 }
 
-const POSES: [&str; 38] = [
+const POSES: [&str; 44] = [
     "lock",
     "asking",
     "unlocking",
@@ -502,6 +502,12 @@ const POSES: [&str; 38] = [
     "wifi",
     "wifi-password",
     "controls-wifi",
+    "controls-radios",
+    "bluetooth",
+    "gadget",
+    "pairing",
+    "pairing-code",
+    "pairing-type",
     "files",
 ];
 

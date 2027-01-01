@@ -993,14 +993,24 @@ impl Stage {
         }
     }
 
-    /// A finger that rests on the Wi-Fi tile opens the page about it.
+    /// A finger that rests on the tile of Wi-Fi or Bluetooth opens the page about it.
     fn held_tile(&mut self, ui: &mut Ui) {
         let Some(touch) = &self.touch else {
             return;
         };
-        let part = Some(Part::Toggle(controls::WIFI));
-        let on_it = matches!(touch.grip, Grip::Pull { from, part: on } if on == part && from > 0.5);
-        if !on_it || touch.moved || self.lock.target() == 0.0 {
+        let Grip::Pull {
+            from: 0.5..,
+            part: Some(Part::Toggle(tile)),
+        } = touch.grip
+        else {
+            return;
+        };
+        let page = match tile {
+            controls::WIFI => "wifi",
+            controls::BLUETOOTH => "bluetooth",
+            _ => return,
+        };
+        if touch.moved || self.lock.target() == 0.0 {
             return;
         }
         ui.keep_moving(); // it has to notice when the time is up
@@ -1008,10 +1018,10 @@ impl Stage {
             return;
         }
         self.touch = None;
-        self.controls.press(controls::WIFI, false);
+        self.controls.press(tile, false);
         self.pull.release(0.0);
         self.pull.set_target(0.0);
-        self.apps[SETTINGS].visit("wifi");
+        self.apps[SETTINGS].visit(page);
         self.open(SETTINGS);
         ui.feel(Feel::Click);
     }
@@ -1576,7 +1586,8 @@ impl Stage {
             "notes" | "writing" => Some(1),
             "draw" => Some(2),
             "settings" | "display" | "look" | "wallpaper" | "movement" | "locking" | "passcode"
-            | "time" | "wifi" | "wifi-password" | "developer" | "about" | "power" => Some(3),
+            | "time" | "wifi" | "wifi-password" | "bluetooth" | "gadget" | "pairing"
+            | "pairing-code" | "pairing-type" | "developer" | "about" | "power" => Some(3),
             "calendar" => Some(4),
             "calculator" | "opening" | "lifting" | "covering" => Some(5),
             "monitor" => Some(6),
@@ -1611,12 +1622,19 @@ impl Stage {
                 lock = 0.0;
             }
             "pulling" | "covering" => pull = far.unwrap_or(0.5),
-            "controls" | "controls-wifi" | "lighting" | "sliding" => pull = 1.0,
+            "controls" | "controls-wifi" | "controls-radios" | "lighting" | "sliding" => pull = 1.0,
             _ if app.is_some() => {}
             _ => return false,
         }
-        if matches!(name, "wifi" | "wifi-password" | "controls-wifi") {
+        if matches!(
+            name,
+            "wifi" | "wifi-password" | "controls-wifi" | "controls-radios"
+        ) {
             system.pose_wifi();
+        }
+        let blue = ["bluetooth", "gadget", "pairing", "controls-radios"];
+        if blue.iter().any(|blue| name.starts_with(blue)) {
+            system.pose_bluetooth(name);
         }
         self.touch = None;
         self.lock.jump(lock);

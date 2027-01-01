@@ -16,7 +16,7 @@ use crate::folder::Folder;
 use crate::vulkan::{Context, host_buffer};
 
 const SIZE: (u32, u32) = (1440, 3168);
-const STATES: [&str; 58] = [
+const STATES: [&str; 64] = [
     "lock",
     "asking",
     "unlocking",
@@ -54,6 +54,12 @@ const STATES: [&str; 58] = [
     "wifi",
     "wifi-password",
     "controls-wifi",
+    "controls-radios",
+    "bluetooth",
+    "gadget",
+    "pairing",
+    "pairing-code",
+    "pairing-type",
     "files",
     "files-choose",
     "files-new",

@@ -39,7 +39,7 @@ cargo build --release -p petrel-init --target aarch64-unknown-linux-musl --featu
 - `crates/petrel-haptics`: short vibrations. Its test needs `/dev/uinput`: `cargo test -p petrel-haptics -- --ignored`.
 - `crates/petrel-power`: what is known about the battery. A voltage is never turned into a level.
 - `crates/petrel-wifi`: Wi-Fi: scan, WPA2, DHCP, and a thread for the interface to talk to. `tools/wifi-test.sh` tests it, only in a virtual machine.
-- `crates/petrel-bluetooth`: starts the Bluetooth chip, pairs, and makes keyboards, mice and game controllers work. Not connected to the shell yet. `tools/bluetooth-test.sh` tests it, only in a virtual machine.
+- `crates/petrel-bluetooth`: starts the Bluetooth chip, pairs, and makes keyboards, mice and game controllers work. `petrel-ui` connects it to the shell if the chip and its firmware are there. `tools/bluetooth-test.sh` tests it, only in a virtual machine.
 - `crates/petrel-torch`: the camera light. Whoever restarts the phone switches it off first.
 - `crates/petrel-gpu-demo`: test program for the GPU. `tools/package-gpu.sh` packs it for the phone.
 - `boot/`: which kernel modules an image has, which it must never have, and what it starts by itself.

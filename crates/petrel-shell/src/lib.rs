@@ -7,6 +7,7 @@
 
 mod android;
 mod apps;
+mod bluetooth;
 mod controls;
 mod files;
 mod home;
@@ -30,6 +31,9 @@ use ui::Memory;
 
 pub use android::{
     ANDROID_SIZE, AndroidCommand, AndroidDraw, AndroidFrame, AndroidInfo, AndroidNews, android_face,
+};
+pub use bluetooth::{
+    Bluetooth, BluetoothCommand, BluetoothPower, Gadget, GadgetKind, GadgetLink, PairingAsk,
 };
 pub use files::{
     Asker, Contents, DOCUMENTS, DOWNLOADS, Details, Drawing, DrawnLine, FileAnswer, FileCommand,
@@ -89,6 +93,8 @@ pub struct Shell {
     accent: Color,
     /// Where each finger is, to show it.
     fingers: HashMap<usize, (f32, f32)>,
+    /// Where the arrow of a mouse is.
+    pointer: Option<(f32, f32)>,
 }
 
 impl Default for Shell {
@@ -107,6 +113,7 @@ impl Shell {
             accent: system.accent(),
             system,
             fingers: HashMap::new(),
+            pointer: None,
         }
     }
 
@@ -117,7 +124,7 @@ impl Shell {
         let before = std::mem::replace(&mut self.system.wall, wall);
         self.memory.now = now;
         self.system.now = now;
-        let answered = self.system.check_wifi();
+        let answered = self.system.check_wifi() | self.system.blue.check(now);
         let minute = |time: Option<i64>| time.map(|time| time.div_euclid(60));
         let rings = self.system.check_timer(now);
         rings
@@ -195,7 +202,8 @@ impl Shell {
 
     /// After how many seconds without a touch the screen shall go off, if at all.
     pub fn timeout(&self) -> Option<u64> {
-        let stays_on = self.system.stay_on || self.rings();
+        let pairs = self.system.blue.state.pairing.is_some();
+        let stays_on = self.system.stay_on || self.rings() || pairs;
         (!stays_on).then_some(self.system.timeout)
     }
 
@@ -208,6 +216,20 @@ impl Shell {
     /// asks for a new look at them now and then, so this wants to be called about every second.
     pub fn wifi_commands(&mut self) -> Vec<WifiCommand> {
         self.system.take_wifi_commands()
+    }
+
+    /// The same for Bluetooth. Before the first call there is no sign of it.
+    pub fn set_bluetooth(&mut self, state: Bluetooth) -> bool {
+        self.system.blue.tell(self.system.now, state)
+    }
+
+    pub fn bluetooth_commands(&mut self) -> Vec<BluetoothCommand> {
+        self.system.blue.take(self.system.now)
+    }
+
+    /// Where the arrow of a mouse is, in points. True if the picture changes with it.
+    pub fn set_pointer(&mut self, at: Option<(f32, f32)>) -> bool {
+        std::mem::replace(&mut self.pointer, at) != at
     }
 
     /// What shall be done with files since the last call.
@@ -304,6 +326,7 @@ impl Shell {
     pub fn lock(&mut self) {
         self.fingers.clear();
         self.system.watches_wifi = false;
+        (self.system.blue.watched, self.system.blue.looks) = (false, false);
         self.memory.let_go(self.memory.now);
         self.stage.lock();
         // No frame comes after this one, so apps hear now that nobody sees them.
@@ -343,6 +366,9 @@ impl Shell {
             "wifi",
             "wifi-password",
             "controls-wifi",
+            "bluetooth",
+            "pairing",
+            "pairing-code",
             "files",
         ] {
             go(&mut new(pose));
@@ -436,6 +462,8 @@ impl Shell {
         self.system.wants_health = false;
         self.system.photo = None;
         let watched = std::mem::take(&mut self.system.watches_wifi);
+        let looked = std::mem::take(&mut self.system.blue.looks);
+        self.system.blue.watched = false;
         self.dark.set_target(f64::from(u8::from(self.system.dark)));
         self.dark.advance(dt);
         let mut moving = !self.dark.settled(0.002);
@@ -468,11 +496,19 @@ impl Shell {
         if system.watches_wifi && !watched {
             system.next_scan = 0.0;
         }
+        if system.blue.looks && !looked {
+            system.blue.hurry();
+        }
         if system.touches {
             for &(x, y) in self.fingers.values() {
                 let r = Rect::new(x - 26.0, y - 26.0, 52.0, 52.0);
                 p.shape(r, Look::paint(rgb(0xFF7A4D, 0.35), 26.0));
             }
+        }
+        if let Some((x, y)) = self.pointer {
+            let (x, y) = (x + 7.0, y + 9.0);
+            p.icon(x, y, icons::ARROW, 24.0, FOAM);
+            p.icon(x, y, icons::ARROW_EDGE, 24.0, INK);
         }
         let dark = 1.0 - (self.stage.wake.value() as f32).clamp(0.0, 1.0);
         if dark > 0.001 {
@@ -488,6 +524,8 @@ impl Shell {
 mod filing;
 #[cfg(test)]
 mod monkey;
+#[cfg(test)]
+mod pairing;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

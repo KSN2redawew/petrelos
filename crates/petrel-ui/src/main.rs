@@ -11,10 +11,12 @@
 //! tiled drawing in Turnip. `wait` lets the CPU wait for the GPU instead of the display. `virtual`
 //! takes a virtual screen instead of the built-in one. It ends with the frame times it measured.
 
+mod blue;
 mod feel;
 mod files;
 mod frame;
 mod hand;
+mod mouse;
 mod phone;
 mod radio;
 mod times;
@@ -26,16 +28,18 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use petrel_display::{Fences, Image, Screen, Which};
 use petrel_gpu::{Format, Gpu, LINEAR, Options, SharedImage};
-use petrel_input::{Key, Keys, Touch};
+use petrel_input::{Desk, DeskEvent, Key, Keys, Touch};
 use petrel_shell::{Request, Shell};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::system::{RebootCommand, reboot};
 use rustix::time::{ClockId, clock_settime};
 
+use blue::Blue;
 use feel::{Found, Hardware};
 use files::Files;
 use frame::Painter;
 use hand::Hand;
+use mouse::Mouse;
 use phone::{Backlight, Phone, Speed};
 use radio::Radio;
 use times::Times;
@@ -116,6 +120,9 @@ struct Ui<'a> {
     keys: Option<Keys>,
     phone: Phone,
     radio: Radio,
+    blue: Blue,
+    desk: Desk,
+    mouse: Mouse,
     files: Files,
     torch: bool,
     times: Times,
@@ -171,6 +178,11 @@ fn zone() -> Option<i64> {
     let text = std::fs::read_to_string("/proc/cmdline").ok()?;
     let zone = |word: &str| word.strip_prefix("petrel.zone=")?.parse().ok();
     text.split_whitespace().find_map(zone)
+}
+
+/// A key or a click does something, but not a mouse that somebody only bumped into.
+fn wakes(event: &DeskEvent) -> bool {
+    matches!(event, DeskEvent::Key(_) | DeskEvent::Button(true))
 }
 
 /// The keys at the side, once the one for power is there.
@@ -231,6 +243,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         torch: false,
         phone: Phone::new(format!("{width} x {height}")),
         radio: Radio::new(),
+        blue: Blue::default(),
+        desk: Desk::default(),
+        mouse: Mouse::default(),
         files: Files::new("/".into())?,
         times: Times::new(hertz),
         began: Instant::now(),
@@ -326,6 +341,7 @@ impl Ui<'_> {
                 return Ok(false);
             }
             tell_alive();
+            self.desk.look();
             let second = Timespec {
                 tv_sec: 1,
                 tv_nsec: 0,
@@ -335,15 +351,18 @@ impl Ui<'_> {
             };
             let mut sources: Vec<_> = keys
                 .fds()
+                .chain(self.desk.fds())
                 .map(|fd| PollFd::from_borrowed_fd(fd, PollFlags::IN))
                 .collect();
             rustix::io::retry_on_intr(|| poll(&mut sources, Some(&second)))?;
             // It comes on when the key goes down, and that is all this press does.
             let pressed = self.power().is_some() | self.held.take().is_some();
             self.tell_time();
+            let pressed = pressed | self.desk.events().iter().any(wakes);
             if pressed || self.shell.rings() {
                 self.fingers_changed(); // whatever happened in the dark
                 self.hand.forget();
+                self.mouse = Mouse::default();
                 return Ok(true);
             }
         }
@@ -360,12 +379,17 @@ impl Ui<'_> {
             true
         });
         let touches = |panel: &Touch| panel.fingers().next().is_some();
-        if changed && !self.used && self.touch.as_ref().is_some_and(touches) {
-            // Somebody uses the interface: PID 1 need not restart the phone by itself.
-            self.used = true;
-            let _ = std::fs::write("/run/petrel/used", "1");
+        if changed && self.touch.as_ref().is_some_and(touches) {
+            self.tell_used();
         }
         changed
+    }
+
+    /// Somebody uses the interface: PID 1 need not restart the phone by itself.
+    fn tell_used(&mut self) {
+        if !std::mem::replace(&mut self.used, true) {
+            let _ = std::fs::write("/run/petrel/used", "1");
+        }
     }
 
     fn power(&mut self) -> Option<Press> {
@@ -492,6 +516,7 @@ impl Ui<'_> {
             if now >= second {
                 second = now + Duration::from_secs(1);
                 tell_alive();
+                self.desk.look();
                 if self.over() {
                     return Ok(End::Finished);
                 }
@@ -544,17 +569,21 @@ impl Ui<'_> {
                 None => &mut self.shell,
             };
             stale |= self.radio.exchange(own);
+            stale |= self.blue.exchange(own);
             // A shell that is only measured gets no files: its fingers are not real ones.
             stale |= self.files.exchange(&mut self.shell);
             if self.shell.rings() {
                 touched = now; // it stays on until somebody stops it
             }
             let mut press = self.power();
+            let mut events = self.desk.events();
+            let measured_now = self.measuring.is_some();
             if let Some(measuring) = &self.measuring {
                 let touches = |panel: &Touch| panel.fingers().next().is_some();
                 let touched_now = self.touch.as_ref().is_some_and(touches);
                 if press.take().is_some()
                     || touched_now
+                    || events.iter().any(wakes)
                     || now >= measuring.until
                     || measuring.shell.rings()
                 {
@@ -585,7 +614,16 @@ impl Ui<'_> {
                 stale = true;
             }
             stale |= std::mem::take(&mut self.stale);
-            if self.fingers_changed() {
+            let worked = !events.is_empty();
+            if worked {
+                let time = self.began.elapsed().as_secs_f64();
+                for event in events.drain(..).filter(|_| !measured_now) {
+                    self.mouse.take(event, &mut self.shell, time);
+                }
+                self.tell_used();
+                stale = true;
+            }
+            if self.fingers_changed() | worked {
                 touched = now;
                 if std::mem::take(&mut tired) && sinks.take().is_some() {
                     self.shell.rise();
@@ -602,6 +640,11 @@ impl Ui<'_> {
                 stale |= self.tell_time();
                 let fingers = self.touch.iter().flat_map(|touch| touch.fingers());
                 stale |= self.hand.guide(&mut self.shell, fingers, time);
+                if self.measuring.is_none() {
+                    let touches = |panel: &Touch| panel.fingers().next().is_some();
+                    let finger = self.touch.as_ref().is_some_and(touches);
+                    stale |= self.mouse.guide(&mut self.shell, finger, time);
+                }
                 for request in self.shell.requests() {
                     match request {
                         _ if self.measuring.is_some() => {}
@@ -685,7 +728,7 @@ impl Ui<'_> {
                 Duration::from_secs(2)
             } else if self.held.is_some() {
                 Duration::from_millis(20)
-            } else if self.arguments.play || self.measuring.is_some() {
+            } else if self.arguments.play || self.measuring.is_some() || self.mouse.scrolls() {
                 Duration::from_millis(4)
             } else if self.touch.is_none() || speed != Speed::Rest {
                 Duration::from_millis(100)
@@ -709,6 +752,8 @@ impl Ui<'_> {
                 }
                 sources.push(PollFd::new(&self.radio, PollFlags::IN));
                 sources.push(PollFd::new(&self.files, PollFlags::IN));
+                let extra = self.blue.fd().into_iter().chain(self.desk.fds());
+                sources.extend(extra.map(|fd| PollFd::from_borrowed_fd(fd, PollFlags::IN)));
                 let keys = self.keys.iter().flat_map(Keys::fds);
                 sources.extend(keys.map(|fd| PollFd::from_borrowed_fd(fd, PollFlags::IN)));
             }

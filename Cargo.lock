@@ -1374,6 +1374,7 @@ version = "0.0.1"
 dependencies = [
  "ash",
  "petrel-android",
+ "petrel-bluetooth",
  "petrel-display",
  "petrel-files",
  "petrel-gpu",
