@@ -7,6 +7,8 @@ use std::time::{Instant, SystemTime};
 
 use evdev::{Device, EventSummary, KeyCode};
 
+use crate::desk::is_outside;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Key {
     Power,
@@ -57,7 +59,7 @@ impl Keys {
             let has = |keys: &evdev::AttributeSetRef<KeyCode>| {
                 Key::ALL.iter().any(|key| keys.contains(key.code()))
             };
-            if device.supported_keys().is_some_and(has) {
+            if !is_outside(&device) && device.supported_keys().is_some_and(has) {
                 device.set_nonblocking(true)?;
                 let held = Held::default();
                 devices.push(Source { device, held });

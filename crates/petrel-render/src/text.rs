@@ -14,7 +14,7 @@ use crate::sheet::Sheet;
 static ARCHIVO: &[u8] = include_bytes!("../fonts/Archivo.ttf");
 /// The atlas: how wide it is, and how tall.
 pub(crate) const ATLAS: u32 = 2048;
-pub(crate) const TALL: u32 = 4096;
+pub(crate) const TALL: u32 = 6144;
 
 /// Weight 100 to 900, width 62 to 125.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Fingers on the touch panel, the power key and the volume keys, through the kernel's evdev interface.
+//! Fingers on the touch panel, the phone's own keys, and keyboards and mice from outside, through the kernel's evdev interface.
 
+mod desk;
 mod keys;
 
+pub use desk::{Desk, DeskEvent, Stroke};
 pub use keys::{Key, KeyEvent, Keys, PowerKey};
 
 use std::io;
@@ -26,7 +28,9 @@ pub struct Touch {
 impl Touch {
     pub fn open() -> io::Result<Self> {
         for (_, device) in evdev::enumerate() {
-            if let Some(tracker) = Tracker::new(&device)? {
+            if !desk::is_outside(&device)
+                && let Some(tracker) = Tracker::new(&device)?
+            {
                 device.set_nonblocking(true)?;
                 return Ok(Self { device, tracker });
             }

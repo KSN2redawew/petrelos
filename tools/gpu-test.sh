@@ -39,9 +39,19 @@ press=("$bin/examples/finger" 10 power)
 if [ -d /run/systemd/system ]; then
 	press=(systemd-inhibit --what=handle-power-key --who=gpu-test --why="tests the power key" "${press[@]}")
 fi
+there() { # Waits until there is an input device with this name.
+	for _ in {1..50}; do
+		grep -q "$1" /proc/bus/input/devices && return
+		sleep 0.1
+	done
+}
 "${press[@]}" > /dev/null &
-sleep 1
+there "petrel test key"
 run "the power key switches the screen off and on" "^screen off" "$bin/petrel-ui" virtual seconds=8 hertz=60
 if [ "$(grep -cE '^screen (on|off)$' "$log")" != 3 ]; then echo "FAILED  screen on, off, on"; failed=1; fi
+wait
+"$bin/examples/finger" 9 desk > /dev/null &
+run "a mouse and a keyboard from outside" "^input: a mouse" "$bin/petrel-ui" virtual seconds=7 hertz=60
+if ! grep -q "^input: a keyboard" "$log"; then echo "FAILED  the keyboard"; failed=1; fi
 wait
 exit "$failed"
