@@ -978,10 +978,7 @@ impl Home {
                 let color = faded(FOAM, 1.0 - shown);
                 ui.p.text(x, y + 7.0, &text, 20.0, BOLD, color, Align::Center);
                 if ui.tap(nth(NAME, 1), field) {
-                    self.name = Writing {
-                        cursor: folder.name.len(),
-                        text: folder.name.clone(),
-                    };
+                    self.name = Writing::of(folder.name.clone());
                     self.naming = Some(f);
                     ui.focus(NAME);
                 }

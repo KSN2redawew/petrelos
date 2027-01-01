@@ -2,6 +2,17 @@
 
 Newest first. Each entry says what was decided, why, and what it rests on.
 
+## 2027-01-01: One way to select text, and a clipboard that stays in memory
+
+Every text that can be written selects in the same way, because one part draws it (`marking.rs`): a tap places the cursor, a held word gets two handles, and a bar offers to cut, copy, paste and select all. The app only says where its letters are. Web pages can be selected too, from one paragraph to the next.
+
+- **Out of the way.** The bar is above the selection, or below it if there is no room, and never under the keyboard or the clock. It goes while a finger holds something and while the page scrolls. A lens above the finger shows the line.
+- **Clipboard.** It is one text in the memory of the interface. It is not written to the file that outlives a restart, and nothing empties it without being asked. What is typed as a password is never copied from its field, not even with Ctrl+C.
+- **Undo.** Notes remember changes and not copies of the text: up to 400 of them, and what was typed is taken back word by word. This is not kept when the interface restarts. Files have no undo yet.
+- **Real keyboards.** Ctrl with C, X, V, A, Z and Y.
+
+Tested on the PC.
+
 ## 2027-01-01: The battery page says only what was measured
 
 `battery.rs` keeps what the phone said about its battery since it started, and when the screen was on. The page in the settings draws exactly that. Voltage, temperature and the like are left out if the phone does not name them, and there is no "health" and no share for each app, because nothing measures those.

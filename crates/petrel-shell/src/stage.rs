@@ -12,6 +12,7 @@ use crate::controls::{self, Controls, Part};
 use crate::find::{Find, TRAVEL};
 use crate::home::Home;
 use crate::keyboard::Keyboard;
+use crate::marking;
 use crate::notices::{Goal, IN_CONTROLS, ON_LOCK, Scene};
 use crate::system::{Bell, Charge, LIGHTS, Link, Request, System, Timer};
 use crate::taste::CLOCKS;
@@ -1467,6 +1468,7 @@ impl Stage {
             if Keyboard::hides(ui) {
                 ui.unfocus();
             }
+            marking::show(ui);
             self.keyboard.show(ui);
             ui.front = false;
             self.names_folder = self.home.is_naming() || ui.memory.board.value() > 0.002;
@@ -1667,6 +1669,7 @@ impl Stage {
                     if Keyboard::hides(ui) {
                         ui.unfocus();
                     }
+                    marking::show(ui);
                     self.keyboard.show(ui);
                 }
             });
@@ -1769,6 +1772,7 @@ impl Stage {
         if Keyboard::hides(ui) {
             ui.unfocus();
         }
+        marking::show(ui);
         self.keyboard.show(ui);
         (ui.front, ui.deaf, ui.theme) = (false, false, theme);
         if goal.is_some() {

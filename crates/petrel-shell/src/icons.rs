@@ -74,6 +74,7 @@ pub const TRASH: Icon = line(
     "M4.500 6.500h15M9 6.500V5a1.500 1.500 0 0 1 1.500-1.500h3A1.500 1.500 0 0 1 15 5v1.500M6.500 6.500l.800 12a2 2 0 0 0 2 1.900h5.400a2 2 0 0 0 2-1.900l.800-12M10.200 10.500v6M13.800 10.500v6",
 );
 pub const UNDO: Icon = line("M8.500 5 4.500 9l4 4M4.500 9h9a5.500 5.500 0 0 1 0 11H9");
+pub const REDO: Icon = line("M15.500 5l4 4-4 4M19.500 9h-9a5.500 5.500 0 0 0 0 11H15");
 pub const DOWN: Icon = line("M5.500 9.500 12 16l6.500-6.500");
 pub const SHIFT: Icon = line("M12 4l7 8h-3.700v6.500H8.700V12H5z");
 pub const CAPITALS: Icon = Icon {

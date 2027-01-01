@@ -20,6 +20,7 @@ mod home;
 mod icons;
 mod keep;
 mod keyboard;
+mod marking;
 mod meter;
 mod net;
 mod notices;
@@ -31,6 +32,7 @@ mod taste;
 mod time;
 mod ui;
 mod wifi;
+mod writing;
 
 use std::collections::HashMap;
 use std::path::PathBuf;

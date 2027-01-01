@@ -19,6 +19,7 @@ Named after the petrel, a seabird that glides just above the waves.
 | Search, notices, several home pages, folders, your own look, keyboards for ten languages | Work on a PC |
 | Weather, and a web reader with downloads | Work on a PC. Pages are read, not run: no scripts, no logins |
 | A battery page with a graph and an honest estimate, and a battery saver | Work on a PC |
+| Selecting, copying and pasting text, and undo in Notes | Work on a PC |
 | Starting the interface without a PC | Works in QEMU |
 | Vibration, torch, battery level | Work on the phone |
 | Volume keys, and screenshots with power and volume down | Work in a virtual machine |

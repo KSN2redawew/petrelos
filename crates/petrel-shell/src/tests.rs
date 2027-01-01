@@ -2239,3 +2239,112 @@ fn the_battery_in_the_controls_leads_to_its_page() {
     assert_eq!(phone.showing(), "Settings");
     assert!(phone.shell.system.watches_battery);
 }
+
+/// Holds a finger still until what it holds is picked up, and lifts it.
+fn press_long(phone: &mut Phone, (x, y): (f32, f32)) {
+    phone.shell.touch(0, Phase::Down, x, y, phone.now);
+    phone.frames(60);
+    phone.shell.touch(0, Phase::Up, x, y, phone.now);
+    phone.rest();
+}
+
+fn write(phone: &mut Phone, keys: &[Key]) {
+    for &key in keys {
+        phone.shell.write(key);
+        phone.frame();
+    }
+    phone.rest();
+}
+
+#[test]
+fn a_held_word_is_copied_cut_and_pasted() {
+    let mut phone = Phone::new("writing");
+    press_long(&mut phone, (100.0, 160.0));
+    write(&mut phone, &[Key::Copy]);
+    assert_eq!(phone.shell.memory.marking.clip, "glide");
+    // Cut is the first thing in the bar, which is above the word.
+    let bar = phone.shell.memory.marking.place();
+    assert!(bar.y + bar.h < 150.0 && bar.y > 50.0, "{bar:?}");
+    phone.tap((bar.x + 24.0, bar.center().1));
+    phone.rest();
+    let text = phone.shell.stage.text(1);
+    assert!(text.contains("Petrels  on the air"), "{text}");
+    write(&mut phone, &[Key::Undo]);
+    assert!(phone.shell.stage.text(1).contains("Petrels glide on"));
+    write(&mut phone, &[Key::Redo, Key::Paste, Key::Paste]);
+    let text = phone.shell.stage.text(1);
+    assert!(text.contains("Petrels glideglide on"), "{text}");
+    write(&mut phone, &[Key::All, Key::Char('x')]);
+    assert!(!phone.shell.stage.text(1).contains("Petrels"));
+    // It is not among what is kept.
+    assert!(!phone.shell.keep().contains("glideglide"));
+}
+
+#[test]
+fn handles_follow_the_finger_past_each_other() {
+    let mut phone = Phone::new("writing");
+    press_long(&mut phone, (100.0, 160.0));
+    let copied = |phone: &mut Phone| {
+        write(phone, &[Key::Copy]);
+        phone.shell.memory.marking.clip.clone()
+    };
+    assert_eq!(copied(&mut phone), "glide");
+    // The right handle, to the end of the line below.
+    let (left, right) = (85.0, 127.0);
+    phone.swipe((right + 8.0, 186.0), (400.0, 213.0), 0.4);
+    phone.rest();
+    let long = copied(&mut phone);
+    assert!(
+        long.starts_with("glide on the air") && long.len() > 40,
+        "{long}"
+    );
+    press_long(&mut phone, (100.0, 160.0));
+    phone.swipe((right + 8.0, 186.0), (left - 40.0, 186.0), 0.4);
+    phone.rest();
+    let before = copied(&mut phone);
+    assert!(
+        "Petrels ".ends_with(&before) && !before.is_empty(),
+        "{before}"
+    );
+}
+
+#[test]
+fn a_password_is_never_copied() {
+    let mut phone = Phone::new("wifi-password");
+    phone.shell.memory.marking.clip = "from before".to_owned();
+    write(&mut phone, &[Key::All, Key::Copy, Key::Cut]);
+    assert_eq!(phone.shell.memory.marking.clip, "from before");
+    assert!(
+        phone
+            .shell
+            .stage
+            .text(apps::SETTINGS)
+            .contains("example-only")
+    );
+    write(&mut phone, &[Key::Paste]);
+    assert!(
+        phone
+            .shell
+            .stage
+            .text(apps::SETTINGS)
+            .contains("from before")
+    );
+}
+
+#[test]
+fn a_page_of_the_web_can_be_copied() {
+    let mut phone = Phone::new("web-page");
+    phone.rest();
+    let mut words = Vec::new();
+    for y in [300.0, 340.0, 420.0, 520.0] {
+        press_long(&mut phone, (120.0, y));
+        let bar = phone.shell.memory.marking.place();
+        // Nothing can be cut, so copying comes first.
+        phone.tap((bar.x + 24.0, bar.center().1));
+        phone.rest();
+        words.push(std::mem::take(&mut phone.shell.memory.marking.clip));
+    }
+    words.retain(|word| !word.is_empty());
+    assert!(words.len() > 1, "{words:?}");
+    assert!(words.iter().all(|word| !word.contains(' ')), "{words:?}");
+}

@@ -7,7 +7,7 @@ use crate::filing::Disk;
 use crate::system::{TIMES, Timer};
 use crate::tests::{BOTTOM, Phone};
 use crate::visiting::invite;
-use crate::{Charge, HEIGHT, Phase, Request, WIDTH, apps::APPS, keyboard};
+use crate::{Charge, HEIGHT, Key, Phase, Request, WIDTH, apps::APPS, keyboard};
 
 struct Random(u64);
 
@@ -219,6 +219,20 @@ impl Monkey {
                     let finger = self.press(key);
                     self.some_frames(3);
                     self.lift(finger);
+                }
+                // A word is held, and something is done with it, as from a real keyboard.
+                let at = self.random.place();
+                let finger = self.press(at);
+                for _ in 0..55 {
+                    self.frame();
+                }
+                self.lift(finger);
+                for _ in 0..self.random.below(4) {
+                    let letter = ['c', 'x', 'v', 'a', 'z', 'y'][self.random.below(6)];
+                    self.phone
+                        .shell
+                        .write(Key::command(letter).expect("it is one of them"));
+                    self.some_frames(4);
                 }
             }
             14 | 15 => {

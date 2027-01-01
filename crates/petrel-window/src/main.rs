@@ -71,6 +71,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         tick: None,
         cursor: (0.0, 0.0),
         down: false,
+        commands: false,
         power: None,
         asleep: false,
         error: None,
@@ -109,6 +110,8 @@ struct App {
     tick: Option<Instant>,
     cursor: (f32, f32),
     down: bool,
+    /// Ctrl is down.
+    commands: bool,
     /// Since when the power key is down.
     power: Option<Instant>,
     /// The phone's screen would be off.
@@ -144,6 +147,9 @@ impl App {
             Pressed::Named(NamedKey::ArrowLeft) => vec![Key::Left],
             Pressed::Named(NamedKey::ArrowRight) => vec![Key::Right],
             Pressed::Named(NamedKey::Space) => vec![Key::Char(' ')],
+            Pressed::Character(text) if self.commands => {
+                text.chars().filter_map(Key::command).collect()
+            }
             Pressed::Character(text) => text.chars().map(Key::Char).collect(),
             _ => Vec::new(),
         };
@@ -277,6 +283,7 @@ impl ApplicationHandler for App {
         match event {
             WindowEvent::CloseRequested => events.exit(),
             WindowEvent::KeyboardInput { event, .. } => self.key(&event),
+            WindowEvent::ModifiersChanged(now) => self.commands = now.state().control_key(),
             WindowEvent::RedrawRequested => {
                 if let Err(error) = self.draw() {
                     self.error = Some(error);
