@@ -16,6 +16,7 @@ use crate::controls::{KINDS, SLOTS};
 use crate::events::{self, Event, REMINDS, REPEATS};
 use crate::files::FileCommand;
 use crate::keyboard::LAYOUTS;
+use crate::shortcuts::{PLACES, Shortcut};
 use crate::system::{ACCENTS, LANDS, LIGHTS, PACES, System, Timer};
 use crate::taste::{CLOCKS, PAINTS, SHAPES, SIZES, TONES, WHENS};
 use crate::{Shell, WALLPAPER, folder};
@@ -125,6 +126,10 @@ fn system(s: &System, page: &mut Page) {
     page.put("keyboard", taste.layout);
     page.put("full-stop", taste.full_stop);
     page.put("quiet", taste.quiet);
+    page.put("double-tap", s.shortcuts.taps);
+    for (i, (_, place)) in PLACES.iter().enumerate() {
+        page.put(&format!("shortcut-{place}"), s.shortcuts.of[i].name());
+    }
     page.put("tells-locked", taste.tells_locked);
     if let (Some(path), Some(_)) = (&taste.picture_path, &taste.picture) {
         page.put("picture", path.to_string_lossy());
@@ -273,6 +278,13 @@ fn take(s: &mut System, name: &str, value: &str) {
         }
         "full-stop" => set(&mut taste.full_stop, flag(value)),
         "quiet" => set(&mut taste.quiet, flag(value)),
+        "double-tap" => set(&mut s.shortcuts.taps, flag(value)),
+        name if let Some(place) = name.strip_prefix("shortcut-") => {
+            let i = PLACES.iter().position(|own| own.1 == place);
+            if let (Some(i), Some(shortcut)) = (i, Shortcut::by_name(value)) {
+                s.shortcuts.of[i] = shortcut;
+            }
+        }
         "tells-locked" => set(&mut taste.tells_locked, flag(value)),
         "picture" => {
             taste.picture_path = Some(value.into());
@@ -550,6 +562,8 @@ mod tests {
         s.taste.switch_layout(1);
         s.taste.switch_layout(0);
         s.taste.full_stop = false;
+        s.shortcuts.taps = true;
+        s.shortcuts.of = [Shortcut::App(2), Shortcut::Nothing, Shortcut::Torch];
         s.taste.tiles = [11, 12, 13, 0, 1, 2, 3, 4];
         s.saver.at = 2;
         s.saver.switch(true);
@@ -566,6 +580,7 @@ mod tests {
         assert!(t.dark && t.accent == 3 && t.zone == 180 && t.timeout == 300);
         assert_eq!(t.taste.hue, Some(0.25));
         assert_eq!(t.events.list, phone.shell.system.events.list);
+        assert_eq!(t.shortcuts, phone.shell.system.shortcuts);
         let keys = |taste: &crate::taste::Taste| (taste.layouts, taste.layout, taste.full_stop);
         assert_eq!(keys(&t.taste), keys(&phone.shell.system.taste));
         assert_eq!(t.taste.layout, 1);

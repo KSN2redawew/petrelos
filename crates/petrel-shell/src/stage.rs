@@ -14,6 +14,7 @@ use crate::home::Home;
 use crate::keyboard::Keyboard;
 use crate::marking;
 use crate::notices::{Goal, IN_CONTROLS, ON_LOCK, Scene};
+use crate::shortcuts::{CORNERS, PLACES, Shortcut};
 use crate::system::{Bell, Charge, LIGHTS, Link, Request, System, Timer};
 use crate::taste::CLOCKS;
 use crate::ui::{Feel, Kind, Memory, Style, Theme, Ui, id, nth};
@@ -168,6 +169,8 @@ pub(crate) struct Stage {
     names_folder: bool,
     /// The message at the top that something is over.
     alert: Spring,
+    /// When and where the last tap was that hit nothing.
+    tapped: Option<(f64, f32, f32)>,
     /// Where a notice leads that was tapped before the passcode was typed.
     then: Goal,
     /// How many wrong passcodes were typed in a row, and until when there is no other try.
@@ -217,6 +220,14 @@ fn past(v: f64, room: f64) -> f64 {
 /// Whose touches and pages are whose.
 fn scope(i: usize) -> crate::ui::Id {
     nth(id("app"), i)
+}
+
+/// How large the shortcuts on the lock screen are.
+const CORNER: f32 = 54.0;
+
+fn corner(place: usize) -> (f32, f32) {
+    let x = if place == CORNERS { 52.0 } else { WIDTH - 52.0 };
+    (x, HEIGHT - 62.0)
 }
 
 /// How many wrong passcodes in a row are for free.
@@ -284,6 +295,7 @@ impl Stage {
             names_folder: false,
             alert: Spring::new(0.0, 0.42, 0.78),
             then: None,
+            tapped: None,
             wrong: 0,
             barred: 0.0,
             bell: Bell::Timer,
@@ -327,6 +339,45 @@ impl Stage {
             self.lock.release(0.0);
             self.lock.set_target(1.0);
             system.visit = goal;
+        }
+    }
+
+    /// Does what was chosen for a place. An app on the lock screen asks for the passcode first.
+    pub fn run(&mut self, place: usize, system: &mut System) {
+        match system.shortcuts.of[place] {
+            Shortcut::Torch if system.can_light => system.torch = !system.torch,
+            Shortcut::App(app) => {
+                // Whatever is in front makes way.
+                self.pull.set_target(0.0);
+                self.search.set_target(0.0);
+                self.follow(Some((app, None)), system);
+            }
+            _ => {}
+        }
+    }
+
+    /// The shortcut in a corner of the lock screen under a finger.
+    fn corner(&self, system: &System, x: f32, y: f32) -> Option<usize> {
+        let free = self.pad.target() == 0.0 && self.pad.value() < 0.3;
+        let hit = |&place: &usize| {
+            let (cx, cy) = corner(place);
+            (x - cx).hypot(y - cy) < CORNER / 2.0 + 8.0
+        };
+        let places = (CORNERS..PLACES.len()).filter(|_| free);
+        let mut there = places.filter(|&i| system.shortcuts.of[i].icon(system).is_some());
+        there.find(hit)
+    }
+
+    /// A tap where nothing is. The second one shortly after the first switches the screen off.
+    fn tap_nothing(&mut self, system: &mut System, (x, y): (f32, f32), time: f64) {
+        let last = self.tapped.take();
+        let twice = last
+            .is_some_and(|(since, x0, y0)| time - since < 0.35 && (x - x0).hypot(y - y0) < 48.0);
+        if !system.shortcuts.taps {
+        } else if twice {
+            system.requests.push(Request::ScreenOff);
+        } else {
+            self.tapped = Some((time, x, y));
         }
     }
 
@@ -1105,6 +1156,16 @@ impl Stage {
         let tapped = !touch.moved && !cancelled;
         match touch.grip {
             Grip::Lock { .. } => {
+                if tapped {
+                    match self.corner(system, touch.x0, touch.y0) {
+                        Some(place) => {
+                            memory.feels.push(Feel::Click);
+                            self.run(place, system);
+                            return;
+                        }
+                        None => self.tap_nothing(system, (touch.x0, touch.y0), time),
+                    }
+                }
                 if system.passcode.is_some() {
                     settle(&mut self.pad, -vy / LOCK_TRAVEL);
                     self.typed.clear();
@@ -1209,6 +1270,7 @@ impl Stage {
                 }
             }
             Grip::Pages { from } => self.home.let_go(system, from, vx),
+            Grip::Home if tapped => self.tap_nothing(system, (touch.x0, touch.y0), time),
             Grip::Home => {}
         }
     }
@@ -1556,11 +1618,38 @@ impl Stage {
                     soft,
                     Align::Center,
                 );
+                self.corners(ui, clear);
                 if pad > 0.002 {
                     self.ask(ui, pad);
                 }
             },
         );
+    }
+
+    /// Two round shortcuts at the bottom of the lock screen.
+    fn corners(&mut self, ui: &mut Ui, clear: f32) {
+        let held = self
+            .touch
+            .as_ref()
+            .filter(|touch| matches!(touch.grip, Grip::Lock { .. }) && !touch.moved);
+        let held = held.and_then(|touch| self.corner(ui.system, touch.x0, touch.y0));
+        for place in CORNERS..PLACES.len() {
+            let shortcut = ui.system.shortcuts.of[place];
+            let Some(icon) = shortcut.icon(ui.system) else {
+                continue;
+            };
+            let key = nth(id("corner"), place);
+            let down = ui.to(key, f32::from(u8::from(held == Some(place))), 0.12, 1.0);
+            let lit = shortcut == Shortcut::Torch && ui.system.torch;
+            let lit = ui.to(nth(key, 1), f32::from(u8::from(lit)), 0.2, 1.0);
+            let (x, y) = corner(place);
+            let size = CORNER * (1.0 - 0.08 * down);
+            let r = Rect::new(x - size / 2.0, y - size / 2.0, size, size);
+            let back = faded(FOAM, lerp(0.16, 0.95, lit.max(down * 0.2)) * clear);
+            ui.p.shape(r, Look::paint(back, size / 2.0));
+            let color = mix(FOAM, rgb(0x0A222C, 1.0), lit);
+            ui.p.icon(x, y, icon, 25.0, faded(color, clear));
+        }
     }
 
     fn ask(&mut self, ui: &mut Ui, pad: f32) {
@@ -2009,9 +2098,9 @@ impl Stage {
             "notes" | "writing" => Some(1),
             "draw" => Some(2),
             "settings" | "display" | "look" | "looks" | "tiles" | "wallpaper" | "movement"
-            | "locking" | "passcode" | "time" | "wifi" | "wifi-password" | "bluetooth"
-            | "gadget" | "pairing" | "pairing-code" | "pairing-type" | "developer" | "about"
-            | "power" | "battery" => Some(3),
+            | "gestures" | "shortcut" | "locking" | "passcode" | "time" | "wifi"
+            | "wifi-password" | "bluetooth" | "gadget" | "pairing" | "pairing-code"
+            | "pairing-type" | "developer" | "about" | "power" | "battery" => Some(3),
             "calendar" | "event" => Some(4),
             "calculator" | "calculator-used" | "opening" | "lifting" | "covering" => Some(5),
             "monitor" => Some(6),

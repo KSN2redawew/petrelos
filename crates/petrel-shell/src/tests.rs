@@ -483,7 +483,7 @@ fn a_cancelled_touch_is_not_a_tap() {
     assert_eq!(phone.showing(), "home");
 }
 
-const POSES: [&str; 45] = [
+const POSES: [&str; 47] = [
     "lock",
     "asking",
     "unlocking",
@@ -512,6 +512,8 @@ const POSES: [&str; 45] = [
     "look",
     "wallpaper",
     "movement",
+    "gestures",
+    "shortcut",
     "locking",
     "passcode",
     "time",
@@ -2347,4 +2349,55 @@ fn a_page_of_the_web_can_be_copied() {
     words.retain(|word| !word.is_empty());
     assert!(words.len() > 1, "{words:?}");
     assert!(words.iter().all(|word| !word.contains(' ')), "{words:?}");
+}
+
+#[test]
+fn two_taps_switch_the_screen_off_if_that_was_chosen() {
+    for pose in ["lock", "home"] {
+        let mut phone = Phone::new(pose);
+        let empty = (300.0, 300.0);
+        phone.tap(empty);
+        phone.tap(empty);
+        phone.rest();
+        assert_eq!(phone.shell.requests(), [], "{pose}");
+        phone.shell.system.shortcuts.taps = true;
+        phone.tap(empty);
+        phone.frames(60);
+        phone.tap(empty);
+        phone.rest();
+        assert_eq!(phone.shell.requests(), [], "{pose}: too slow");
+        phone.frames(60);
+        phone.tap(empty);
+        phone.tap(empty);
+        assert_eq!(phone.shell.requests(), [Request::ScreenOff], "{pose}");
+    }
+}
+
+#[test]
+fn the_corners_of_the_lock_screen() {
+    let (left, right) = ((52.0, HEIGHT - 62.0), (WIDTH - 52.0, HEIGHT - 62.0));
+    let mut phone = Phone::new("lock");
+    phone.shell.set_can_light();
+    phone.tap(left);
+    phone.rest();
+    assert!(phone.shell.torch() && phone.showing() == "lock");
+    // A finger that only begins there unlocks as usual.
+    phone.swipe(left, (60.0, 300.0), 0.1);
+    phone.rest();
+    assert!(phone.shell.torch() && phone.showing() == "home");
+
+    let mut phone = Phone::new("lock");
+    phone.shell.system.passcode = Some("2580".to_owned());
+    phone.tap(right);
+    phone.rest();
+    assert_eq!(phone.showing(), "passcode");
+    phone.enter("2580");
+    phone.rest();
+    assert_eq!(phone.showing(), "Notes");
+
+    phone.shell.system.shortcuts.of[0] = crate::shortcuts::Shortcut::App(0);
+    assert!(phone.shell.has_double_press());
+    phone.shell.press_twice();
+    phone.rest();
+    assert_eq!(phone.showing(), "Clock");
 }

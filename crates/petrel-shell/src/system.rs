@@ -13,6 +13,7 @@ use crate::bluetooth::Blue;
 use crate::events::Events;
 use crate::files::{Asker, FileAnswer, FileCommand, View, Work};
 use crate::net::{Net, Sky};
+use crate::shortcuts::Shortcuts;
 use crate::taste::{Taste, hued};
 
 /// The colours to choose from for what stands out.
@@ -264,6 +265,7 @@ pub(crate) struct System {
     pub measurement: String,
     pub rush: String,
     pub torch: bool,
+    pub shortcuts: Shortcuts,
     pub passcode: Option<String>,
     pub timer: Timer,
     pub alarms: Alarms,
@@ -344,6 +346,7 @@ impl System {
             measurement: String::new(),
             rush: String::new(),
             torch: false,
+            shortcuts: Shortcuts::default(),
             passcode: None,
             timer: Timer::Off,
             alarms: Alarms::default(),

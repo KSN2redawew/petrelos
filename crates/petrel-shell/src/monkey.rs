@@ -4,6 +4,7 @@
 //! `MONKEY=5000 cargo test -p petrel-shell monkey` plays more rounds than usual.
 
 use crate::filing::Disk;
+use crate::shortcuts::Shortcut;
 use crate::system::{TIMES, Timer};
 use crate::tests::{BOTTOM, Phone};
 use crate::visiting::invite;
@@ -201,6 +202,12 @@ impl Monkey {
                 self.touch(finger, Phase::Move, (to.0 + by, to.1));
                 self.some_frames(40);
                 self.lift(finger);
+            }
+            10 if self.random.below(4) == 0 => {
+                self.phone.shell.system.shortcuts.taps ^= true;
+                self.phone.shell.system.shortcuts.of[0] =
+                    Shortcut::App(self.random.below(APPS.len()));
+                self.phone.shell.press_twice();
             }
             10 if self.random.below(2) == 0 => self.phone.shell.show_power_menu(),
             10 => self.lock(),

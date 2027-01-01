@@ -11,6 +11,7 @@ use crate::apps::style;
 use crate::apps::wifi::{COLOR, FIELD, WifiPages};
 use crate::bluetooth::BluetoothCommand;
 use crate::keyboard::LAYOUTS;
+use crate::shortcuts::{CORNERS, PLACES, Shortcut};
 use crate::system::{LANDS, Link, PACES, RATES, Request, System, TIMES};
 use crate::taste::SHAPES;
 use crate::ui::{Feel, ROW, Stack, Style, Ui, id, nth};
@@ -31,6 +32,8 @@ enum Page {
     Home,
     Tiles,
     Movement,
+    Gestures,
+    Shortcut,
     Lock,
     Passcode,
     Time,
@@ -43,6 +46,8 @@ enum Page {
 
 pub(crate) struct Settings {
     pages: Stack<Page>,
+    /// The place that a shortcut is chosen for.
+    place: usize,
     /// The passcode that is being typed, and the first try once it has to be repeated.
     typed: String,
     first: Option<String>,
@@ -71,6 +76,7 @@ impl Settings {
     pub fn new() -> Self {
         Self {
             pages: Stack::new(Page::Main),
+            place: 0,
             typed: String::new(),
             first: None,
             differs: false,
@@ -101,6 +107,8 @@ impl Settings {
             Page::Tiles => ("Controls", Self::tiles),
             Page::Movement => ("Movement", Self::movement),
             Page::Lock => ("Lock screen", Self::lock),
+            Page::Gestures => ("Gestures", Self::gestures),
+            Page::Shortcut => ("Shortcut", Self::shortcut),
             Page::Passcode => ("Passcode", Self::passcode),
             Page::Time => ("Date and time", Self::time),
             Page::Keyboard => ("Keyboard", Self::keyboard),
@@ -151,7 +159,7 @@ impl Settings {
         let mut to = None;
         let radio = ui.system.wifi.present;
         let blue = ui.system.blue.state.present;
-        ui.card(7 + usize::from(radio) + usize::from(blue));
+        ui.card(8 + usize::from(radio) + usize::from(blue));
         if radio {
             let state = wifi::state(&ui.system.wifi);
             let state = wifi::fit(ui.p, &state, 15.5, REGULAR, 196.0);
@@ -211,6 +219,14 @@ impl Settings {
             0x4F7D78,
             "Movement",
             pace,
+        ));
+        to = to.or(link(
+            ui,
+            Page::Gestures,
+            icons::HAND,
+            0xA2603A,
+            "Gestures",
+            "",
         ));
         ui.space(14.0);
         ui.card(if can_vibrate { 4 } else { 3 });
@@ -472,6 +488,74 @@ impl Settings {
         }
         ui.space(6.0);
         ui.note("The passcode is forgotten when PetrelOS restarts. It keeps curious hands away, and does not encrypt anything.");
+    }
+
+    fn gestures(&mut self, ui: &mut Ui) {
+        ui.card_of(72.0);
+        let on = ui.system.shortcuts.taps;
+        let detail = "On an empty part of the home or lock screen";
+        if ui.switch(
+            id("double tap"),
+            "Two taps switch the screen off",
+            detail,
+            on,
+        ) {
+            ui.system.shortcuts.taps = !on;
+        }
+        let mut place = None;
+        ui.space(14.0);
+        ui.card(1);
+        for (i, (name, _)) in PLACES.iter().enumerate() {
+            if i == CORNERS {
+                ui.space(14.0);
+                ui.heading("On the lock screen");
+                ui.card(PLACES.len() - CORNERS);
+            }
+            let value = ui.system.shortcuts.of[i].name();
+            if ui.link(nth(id("place"), i), None, name, value) {
+                place = Some(i);
+            }
+        }
+        ui.space(6.0);
+        ui.note("With a passcode, an app that is opened from the lock screen asks for it first. The torch does not.");
+        if let Some(place) = place {
+            self.place = place;
+            self.go(Page::Shortcut);
+        }
+    }
+
+    /// What a shortcut does: one of all apps, the torch, or nothing.
+    fn shortcut(&mut self, ui: &mut Ui) {
+        ui.heading(PLACES[self.place].0);
+        let all: Vec<_> = Shortcut::all(ui.system.can_light).collect();
+        ui.card(all.len());
+        for (i, shortcut) in all.into_iter().enumerate() {
+            let key = nth(id("shortcut"), i);
+            let r = ui.next_row(ROW);
+            ui.row_light(key, r);
+            if ui.tap(key, r) {
+                ui.system.shortcuts.of[self.place] = shortcut;
+                ui.feel(Feel::Tick);
+            }
+            let on = ui.system.shortcuts.of[self.place] == shortcut;
+            let t = ui.theme;
+            let (x, y) = (r.x + 18.0, r.center().1);
+            ui.p.text(
+                x,
+                y + 6.0,
+                shortcut.name(),
+                17.0,
+                MEDIUM,
+                t.ink,
+                Align::Left,
+            );
+            let on = ui.to(nth(key, 1), f32::from(u8::from(on)), 0.24, 0.8);
+            if on > 0.01 {
+                let size = 22.0 * on;
+                let color = faded(t.accent, on.min(1.0));
+                ui.p.icon(r.x + r.w - 30.0, y, icons::CHECK, size, color);
+            }
+        }
     }
 
     fn passcode(&mut self, ui: &mut Ui) {
@@ -758,6 +842,8 @@ impl App for Settings {
             "tiles" => Page::Tiles,
             "wallpaper" => Page::Wallpaper,
             "movement" => Page::Movement,
+            "gestures" => Page::Gestures,
+            "shortcut" => Page::Shortcut,
             "locking" => Page::Lock,
             "passcode" => Page::Passcode,
             "time" => Page::Time,

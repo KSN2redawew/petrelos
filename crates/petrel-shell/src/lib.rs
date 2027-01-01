@@ -25,6 +25,7 @@ mod meter;
 mod net;
 mod notices;
 mod reading;
+mod shortcuts;
 mod shot;
 mod stage;
 mod system;
@@ -569,6 +570,18 @@ impl Shell {
         if self.memory.focus.is_some() {
             self.memory.typed.push(key);
         }
+    }
+
+    /// Whether pressing the power key twice does something.
+    pub fn has_double_press(&self) -> bool {
+        let shortcut = self.system.shortcuts.of[shortcuts::POWER];
+        shortcut.icon(&self.system).is_some()
+    }
+
+    /// The power key was pressed twice.
+    pub fn press_twice(&mut self) {
+        self.stage.run(shortcuts::POWER, &mut self.system);
+        self.memory.wake();
     }
 
     /// Offers to switch off, restart or lock, for when the power key is held.

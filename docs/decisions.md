@@ -2,6 +2,15 @@
 
 Newest first. Each entry says what was decided, why, and what it rests on.
 
+## 2027-01-01: Shortcuts are chosen, and the lock still counts
+
+A page "Gestures" in the settings says what quick presses do: two taps on an empty part of the home or lock screen switch the screen off (off at first), the power key pressed twice does nothing, lights the torch or opens an app, and so do two round buttons at the bottom of the lock screen. An app that is opened from there asks for the passcode first; the torch does not.
+
+- **No delay.** The first press of the power key lets the picture sink at once, as before. If a second one comes within half a second, the picture comes back and the action follows, also if the screen was dark by then.
+- **Left out.** A one-handed mode needs a second set of coordinates for fingers, hits and the blurred layers, so it is a work of its own. Holding both volume keys does nothing, because one of them already takes part in screenshots.
+
+Tested on the PC. The double press was only compiled for the phone, and not pressed on it.
+
 ## 2027-01-01: One way to select text, and a clipboard that stays in memory
 
 Every text that can be written selects in the same way, because one part draws it (`marking.rs`): a tap places the cursor, a held word gets two handles, and a bar offers to cut, copy, paste and select all. The app only says where its letters are. Web pages can be selected too, from one paragraph to the next.

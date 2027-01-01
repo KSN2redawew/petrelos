@@ -148,6 +148,10 @@ struct Ui<'a> {
     measuring: Option<Measuring>,
     /// Since when the picture sinks, because the screen shall go off.
     sinks: Option<Instant>,
+    /// When the power key was pressed last.
+    pressed: Option<Instant>,
+    /// It was pressed twice, the second time in the dark.
+    twice: bool,
 }
 
 /// While smoothness is measured, a fresh shell is on the screen and the user's own one waits here.
@@ -165,6 +169,9 @@ const HEAVY: f64 = 0.6;
 
 /// So many pictures after a new speed, their times tell about that speed.
 const SETTLED: u32 = 6;
+
+/// Two presses of the power key within this time belong together.
+const TWICE: Duration = Duration::from_millis(500);
 
 /// The screen goes off after this time, even if the picture is still sinking.
 const SINK: Duration = Duration::from_millis(500);
@@ -266,6 +273,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         used: false,
         measuring: None,
         sinks: None,
+        pressed: None,
+        twice: false,
         arguments,
     };
     if ui.arguments.measure {
@@ -385,6 +394,9 @@ impl Ui<'_> {
             rustix::io::retry_on_intr(|| poll(&mut sources, Some(&second)))?;
             // It comes on when the key goes down, and that is all this press does.
             let pressed = !self.power().is_empty() | self.buttons.forget();
+            if pressed {
+                self.twice = self.pressed_twice(); // or it is the first of two
+            }
             self.tell_time();
             let pressed = pressed | self.desk.events().iter().any(wakes);
             if pressed || self.shell.rings() || self.shell.lights_up() {
@@ -431,6 +443,17 @@ impl Ui<'_> {
         if !std::mem::replace(&mut self.used, true) {
             let _ = std::fs::write("/run/petrel/used", "1");
         }
+    }
+
+    /// The power key was pressed. True if that was the second time in a row, and if that does something.
+    fn pressed_twice(&mut self) -> bool {
+        let now = Instant::now();
+        let last = self.pressed.take();
+        let twice = last.is_some_and(|last| now - last < TWICE) && self.shell.has_double_press();
+        if !twice {
+            self.pressed = Some(now);
+        }
+        twice
     }
 
     /// What the power key did since the last call, in order.
@@ -649,6 +672,10 @@ impl Ui<'_> {
             if self.shell.rings() {
                 touched = now; // it stays on until somebody stops it
             }
+            if std::mem::take(&mut self.twice) {
+                self.shell.press_twice();
+                stale = true;
+            }
             let mut presses = self.power();
             let mut events = self.desk.events();
             let measured_now = self.measuring.is_some();
@@ -665,6 +692,14 @@ impl Ui<'_> {
             }
             for press in presses {
                 match press {
+                    Press::Short if self.pressed_twice() => {
+                        if self.sinks.take().is_some() {
+                            self.shell.rise();
+                        }
+                        self.shell.press_twice();
+                        touched = now;
+                        stale = true;
+                    }
                     // A second press while it sinks brings it back.
                     Press::Short if self.sinks.take().is_some() => {
                         self.shell.rise();
