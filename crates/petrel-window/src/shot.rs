@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Pictures without a window.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::error::Error;
 use std::fs::{File, copy, create_dir_all, remove_file, write};
@@ -13,10 +14,12 @@ use petrel_render::{Renderer, Scene, Target, Text};
 use petrel_shell::{Charge, HEIGHT, Health, Phase, Shell, Verb, WIDTH, Work};
 
 use crate::folder::Folder;
+use crate::live::Live;
+use crate::utc;
 use crate::vulkan::{Context, host_buffer};
 
 const SIZE: (u32, u32) = (1440, 3168);
-const STATES: [&str; 65] = [
+const STATES: [&str; 73] = [
     "lock",
     "asking",
     "unlocking",
@@ -82,6 +85,14 @@ const STATES: [&str; 65] = [
     "files-nowhere",
     "writing-saved",
     "draw-saved",
+    "weather",
+    "weather-empty",
+    "weather-places",
+    "weather-search",
+    "weather-hour",
+    "weather-snow",
+    "weather-sun",
+    "weather-trouble",
 ];
 
 /// A finger on the glass: where, and for how many frames.
@@ -300,7 +311,13 @@ pub fn save(folder: &Path, states: &[String]) -> Result<(), Box<dyn Error>> {
                 Some((_, folder)) if package.is_some() => Some(folder.android(|| {})?),
                 _ => None,
             };
+            let live = named.strip_prefix("net:");
             let pose = match named.split_once('-') {
+                _ if let Some(words) = live => match (words.split(':').next(), state != named) {
+                    (Some("weather"), true) => "dark-weather-empty",
+                    (Some("weather"), false) => "weather-empty",
+                    _ => "home",
+                },
                 _ if package.is_some() => state.split_once("apk:").map_or("files", |(dark, _)| {
                     if dark.is_empty() {
                         "files"
@@ -316,6 +333,8 @@ pub fn save(folder: &Path, states: &[String]) -> Result<(), Box<dyn Error>> {
             if !shell.pose(pose) {
                 return Err(format!("there is no state {state}").into());
             }
+            // As if there were a connection. Nothing is asked.
+            shell.set_net(Vec::new());
             // The same moment in every picture, and examples of what a phone measures.
             shell.set_time(0.0, Some(1_798_744_500));
             shell.set_readings(
@@ -337,10 +356,12 @@ pub fn save(folder: &Path, states: &[String]) -> Result<(), Box<dyn Error>> {
             }));
             // What comes in with a movement has arrived.
             let mut now = 0.0;
+            let clock = if live.is_some() { utc() } else { 1_798_744_500 };
+            let moves = Cell::new(false);
             let mut frames = |shell: &mut Shell, scene: &mut Scene, count: usize| {
                 for _ in 0..count {
                     now += 1.0 / 120.0;
-                    shell.set_time(now, Some(1_798_744_500));
+                    shell.set_time(now, Some(clock));
                     if let Some((files, _)) = &files {
                         files.exchange(shell);
                         if named == "files-work" {
@@ -360,11 +381,18 @@ pub fn save(folder: &Path, states: &[String]) -> Result<(), Box<dyn Error>> {
                     if let Some(android) = &mut android {
                         android.exchange(shell);
                     }
-                    shell.frame(1.0 / 120.0, scene, &mut text, SIZE);
+                    moves.set(shell.frame(1.0 / 120.0, scene, &mut text, SIZE));
                 }
                 now
             };
             let mut time = frames(&mut shell, &mut scene, 90);
+            if let Some(words) = live {
+                let mut draw = |shell: &mut Shell| {
+                    time = frames(shell, &mut scene, 1);
+                    (moves.get(), time)
+                };
+                Live::new().play(&mut shell, words, &mut draw)?;
+            }
             let mut way = way(named);
             let mut swipes = HashMap::new();
             if let Some(mut words) = package {
@@ -453,7 +481,7 @@ pub fn save(folder: &Path, states: &[String]) -> Result<(), Box<dyn Error>> {
             device.queue_wait_idle(context.queue)?;
             let pixels = std::slice::from_raw_parts(map, bytes);
             let name = state.rsplit('/').next().unwrap_or(state);
-            let name = name.replace([':', '>'], "_");
+            let name = name.replace([':', '>', '|', '?', '\n'], "_");
             let path = folder.join(format!("{name}.png"));
             let mut encoder = png::Encoder::new(File::create(&path)?, SIZE.0, SIZE.1);
             encoder.set_color(png::ColorType::Rgba);

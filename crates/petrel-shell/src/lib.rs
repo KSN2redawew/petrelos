@@ -14,6 +14,7 @@ mod home;
 mod icons;
 mod keyboard;
 mod meter;
+mod net;
 mod shot;
 mod stage;
 mod system;
@@ -44,6 +45,7 @@ pub use files::{
     bytes, label,
 };
 pub use meter::Meter;
+pub use net::{Day, Hour, NetAnswer, NetCommand, Now, Spot, Weather};
 pub use petrel_render::{Photo, Stamp};
 pub use system::{Charge, Health, Link, Network, Problem, Request, Security, Wifi, WifiCommand};
 pub use ui::{Feel, Key};
@@ -276,6 +278,22 @@ impl Shell {
     /// offers it. True if the picture changes with it.
     pub fn set_android(&mut self, news: Vec<AndroidNews>) -> bool {
         self.system.android.tell(news)
+    }
+
+    /// What shall be asked of the internet since the last call.
+    pub fn net_commands(&mut self) -> Vec<(Asker, NetCommand)> {
+        self.system.net.take()
+    }
+
+    /// What came back. Before the first call there is no internet for the shell. True if the picture
+    /// changes with it.
+    pub fn set_net(&mut self, answers: Vec<(Asker, NetAnswer)>) -> bool {
+        self.system.net.tell(answers)
+    }
+
+    /// Whether the time can be relied on, or nobody is going to set it.
+    pub fn is_time_good(&self) -> bool {
+        self.system.is_time_good()
     }
 
     /// Tells that the phone has a motor that works.
@@ -570,6 +588,8 @@ impl Shell {
 mod filing;
 #[cfg(test)]
 mod monkey;
+#[cfg(test)]
+mod online;
 #[cfg(test)]
 mod pairing;
 #[cfg(test)]

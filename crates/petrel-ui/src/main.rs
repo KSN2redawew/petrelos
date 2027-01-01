@@ -17,6 +17,7 @@ mod files;
 mod frame;
 mod hand;
 mod mouse;
+mod net;
 mod phone;
 mod radio;
 mod shots;
@@ -41,6 +42,7 @@ use files::Files;
 use frame::Painter;
 use hand::Hand;
 use mouse::Mouse;
+use net::Net;
 use phone::{Backlight, Phone, Speed};
 use radio::Radio;
 use shots::Shots;
@@ -127,6 +129,7 @@ struct Ui<'a> {
     mouse: Mouse,
     shots: Shots,
     files: Files,
+    net: Net,
     torch: bool,
     times: Times,
     began: Instant,
@@ -256,6 +259,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         low: false,
         mouse: Mouse::default(),
         files: Files::new("/".into())?,
+        net: Net::new()?,
         times: Times::new(hertz),
         began: Instant::now(),
         stale: false,
@@ -605,6 +609,7 @@ impl Ui<'_> {
                 None => &mut self.shell,
             };
             stale |= self.radio.exchange(own);
+            stale |= self.net.exchange(own);
             stale |= self.blue.exchange(own);
             // A shell that is only measured gets no files: its fingers are not real ones.
             stale |= self.files.exchange(&mut self.shell);
@@ -787,7 +792,7 @@ impl Ui<'_> {
                 tv_sec: most.as_secs() as i64,
                 tv_nsec: most.subsec_nanos().into(),
             };
-            let mut sources = Vec::with_capacity(7);
+            let mut sources = Vec::with_capacity(8);
             // The screen only answers to a queued picture, and a finger can wait until it is shown.
             if queued {
                 sources.push(PollFd::new(&screen, PollFlags::IN));
@@ -797,6 +802,7 @@ impl Ui<'_> {
                 }
                 sources.push(PollFd::new(&self.radio, PollFlags::IN));
                 sources.push(PollFd::new(&self.files, PollFlags::IN));
+                sources.push(PollFd::new(&self.net, PollFlags::IN));
                 let extra = self.blue.fd().into_iter().chain(self.desk.fds());
                 sources.extend(extra.map(|fd| PollFd::from_borrowed_fd(fd, PollFlags::IN)));
                 let keys = self.keys.iter().flat_map(Keys::fds);

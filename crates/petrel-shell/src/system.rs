@@ -8,6 +8,7 @@ use petrel_render::{Color, Land, Photo, rgb};
 use crate::android::Guests;
 use crate::bluetooth::Blue;
 use crate::files::{Asker, FileAnswer, FileCommand, Work};
+use crate::net::Net;
 
 /// The colours to choose from for what stands out.
 pub(crate) const ACCENTS: [(&str, u32); 6] = [
@@ -284,6 +285,7 @@ pub(crate) struct System {
     /// The picture from a file that is shown in this frame.
     pub photo: Option<Arc<Photo>>,
     pub android: Guests,
+    pub net: Net,
     file_commands: Vec<(Asker, FileCommand)>,
     file_answers: Vec<(Asker, FileAnswer)>,
     asked: u64,
@@ -337,6 +339,7 @@ impl System {
             work: None,
             photo: None,
             android: Guests::default(),
+            net: Net::default(),
             file_commands: Vec::new(),
             file_answers: Vec::new(),
             asked: 0,
