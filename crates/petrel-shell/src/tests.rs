@@ -863,6 +863,7 @@ fn radio() -> Wifi {
             network("Example Office", 2, Security::Unsupported),
         ],
         link: Link::None,
+        timed: false,
     }
 }
 

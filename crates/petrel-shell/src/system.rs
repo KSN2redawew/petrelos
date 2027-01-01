@@ -137,6 +137,8 @@ pub struct Wifi {
     pub scanning: bool,
     pub networks: Vec<Network>,
     pub link: Link,
+    /// The clock was set by the internet since the start.
+    pub timed: bool,
 }
 
 /// What the shell asks the radio to do.
@@ -433,7 +435,7 @@ impl System {
         let old = std::mem::replace(&mut self.wifi, new);
         let new = &self.wifi;
         let looks = |wifi: &Wifi| wifi.networks.is_empty() && wifi.scanning;
-        let state = |wifi: &Wifi| (wifi.present, wifi.on);
+        let state = |wifi: &Wifi| (wifi.present, wifi.on, wifi.timed);
         state(&old) != state(new)
             || old.link != new.link
             || self.watches_wifi && (old.networks != new.networks || looks(&old) != looks(new))
@@ -482,6 +484,7 @@ impl System {
                 bars: 3,
                 address: "192.0.2.17".to_owned(),
             },
+            timed: true,
         };
         self.told = self.wifi.clone();
     }
